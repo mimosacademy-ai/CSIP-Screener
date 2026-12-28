@@ -36,6 +36,7 @@ export const NETWORK = Object.freeze({
   maxHistoryEntries: 300,
   concurrency: 5,
   timeoutMs: 10_000,
+  settleMs: 2_000, // Pionex masih mengubah candle sejurus selepas tutup
   minIntervalMs: 110, // jarak antara permintaan supaya tidak melepasi had kadar
   cacheMs: 30_000,
 });

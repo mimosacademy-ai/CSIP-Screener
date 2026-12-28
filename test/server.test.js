@@ -7,6 +7,7 @@ import path from 'node:path';
 import { createServer, parseSymbols } from '../server.js';
 import { normalizeKlines, createClient } from '../src/pionex.js';
 import { createScanner } from '../src/scan.js';
+import { isCrypto } from '../src/universe.js';
 import { NETWORK } from '../src/config.js';
 import { ema } from '../src/indicators.js';
 import { DUR, T0, walk, series } from './helpers.js';
@@ -57,12 +58,13 @@ function fakeClient({ fail = () => false } = {}) {
     tickers: async () => [
       { symbol: 'LOW_USDT_PERP', close: '1', amount: '1' },
       { symbol: 'BTC_USDT_PERP', close: '5', amount: '9' },
+      { symbol: 'NVDAX_USDT_PERP', close: '5', amount: '999' },
       { symbol: 'BTC_USDC_PERP', close: '5', amount: '99' },
     ],
     klines: async (symbol, interval) => {
       calls++;
       if (fail(symbol)) throw new Error('rangkaian');
-      return [...bySize[interval]].reverse();
+      return { rows: bySize[interval], asOf: NOW + 5000 };
     },
   };
 }
@@ -94,6 +96,7 @@ test('scan: data lapuk menjadi NO_DATA', async () => {
 test('semua simbol gagal dihubungi: scan ditolak', async () => {
   const scan = createScanner({ client: fakeClient({ fail: () => true }), clock: () => NOW });
   await assert.rejects(scan(['BTC', 'ETH']));
+  await assert.rejects(scan(['BTC', 'NVDAX'])); // simbol yang dilangkau tidak menyembunyikan kegagalan
 });
 
 async function withServer(opts, fn) {
@@ -153,23 +156,28 @@ test('klines: sejarah berhalaman, cache, candle terbuka diganti, jurang dimuat s
     const last = q.has('endTime') ? Math.floor((Number(q.get('endTime')) - T0) / DUR.m15) : end;
     const klines = [];
     for (let i = last; i > last - Number(q.get('limit')) && i >= 0; i--) klines.push(raw(i, { close: i === end ? version : 'x' }));
-    return { ok: true, status: 200, json: async () => ({ result: true, data: { klines } }) };
+    return { ok: true, status: 200, json: async () => ({ result: true, data: { klines }, timestamp: 777 }) };
   };
   const client = createClient({ fetchFn, minIntervalMs: 0, limit: 4, pages: 2 });
   const index = (rows) => rows.map((r) => (r.time - T0) / DUR.m15);
-  assert.deepEqual(index(await client.klines('S', '15M', DUR.m15)), [2, 3, 4, 5, 6, 7, 8, 9]);
+  assert.deepEqual(index((await client.klines('S', '15M')).rows), [2, 3, 4, 5, 6, 7, 8, 9]);
   assert.deepEqual(requests, [null, String(T0 + 6 * DUR.m15 - 1)]);
 
   end = 10;
   version = 'b';
-  const next = await client.klines('S', '15M', DUR.m15);
+  const { rows: next, asOf } = await client.klines('S', '15M');
+  assert.equal(asOf, 777);
   assert.deepEqual(index(next), [3, 4, 5, 6, 7, 8, 9, 10]);
   assert.deepEqual(next.slice(-2).map((r) => r.close), ['x', 'b']);
   assert.equal(requests.length, 3);
 
-  end = 30;
-  assert.deepEqual(index(await client.klines('S', '15M', DUR.m15)), [23, 24, 25, 26, 27, 28, 29, 30]);
+  end = 14; // halaman terkini 11..14 bersebelahan dengan cache tetapi tidak bertindih
+  assert.deepEqual(index((await client.klines('S', '15M')).rows), [7, 8, 9, 10, 11, 12, 13, 14]);
   assert.equal(requests.length, 5);
+
+  end = 30;
+  assert.deepEqual(index((await client.klines('S', '15M')).rows), [23, 24, 25, 26, 27, 28, 29, 30]);
+  assert.equal(requests.length, 7);
 });
 
 test('EMA 200 stabil apabila tetingkap 1000 candle bergerak', () => {
@@ -177,4 +185,33 @@ test('EMA 200 stabil apabila tetingkap 1000 candle bergerak', () => {
   const wide = ema(closes, 200).at(-1);
   const windowed = ema(closes.slice(-NETWORK.klineLimit * NETWORK.historyPages), 200).at(-1);
   assert.ok(Math.abs(windowed / wide - 1) < 1e-4);
+});
+
+test('anti-repainting: imbasan merentasi sempadan tidak menerima candle terbuka', async () => {
+  const close = data.m15.at(-1).time + DUR.m15; // juga penutup H1 dan H4
+  const lastClosed = data.m15.at(-2).time + DUR.m15;
+  const scanWith = (asOf) => createScanner({
+    client: { ...fakeClient(), klines: async (s, i) => ({ rows: bySize[i], asOf: asOf[i] }) },
+    clock: () => close + 20_000, // muat turun selesai selepas sempadan
+  })(['BTC']);
+  const before = (await scanWith({ '15M': close - 5000, '60M': close - 5000, '4H': close - 5000 })).results[0];
+  assert.equal(Date.parse(before.candleCloseTime), lastClosed);
+  // M15 diambil selepas sempadan, H1/H4 sebelum: titik masa paling awal diguna untuk semua
+  const mixed = (await scanWith({ '15M': close + 2000, '60M': close - 50, '4H': close - 50 })).results[0];
+  assert.deepEqual(mixed, before);
+  // dalam tempoh settleMs candle belum dianggap muktamad
+  const settling = (await scanWith({ '15M': close + 1999, '60M': close + 1999, '4H': close + 1999 })).results[0];
+  assert.deepEqual(settling, before);
+  const after = (await scanWith({ '15M': close + 2000, '60M': close + 2000, '4H': close + 2000 })).results[0];
+  assert.equal(Date.parse(after.candleCloseTime), close);
+});
+
+test('kripto sahaja: saham, ETF, komoditi dan pra-IPO dikecualikan', async () => {
+  for (const c of ['BTC', 'AVAX', 'TRX', 'SPX', 'ZEC']) assert.ok(isCrypto(c), c);
+  for (const c of ['NVDAX', 'SPYX', 'SPCX', 'BARUX', 'PAXG', 'XAUT', 'XAU', 'WTI', 'OPENAI', 'SMSN']) assert.ok(!isCrypto(c), c);
+  const client = fakeClient();
+  const [r] = (await createScanner({ client, clock: () => NOW })(['NVDAX'])).results;
+  assert.equal(r.status, 'NO_DATA');
+  assert.match(r.reason, /Bukan kripto/);
+  assert.equal(client.calls, 0);
 });

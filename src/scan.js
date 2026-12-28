@@ -1,6 +1,7 @@
 import { CONFIG, INTERVALS, NETWORK } from './config.js';
 import { createClient, normalizeKlines, ApiError } from './pionex.js';
 import { evaluate, emptyResult } from './signal.js';
+import { isCrypto } from './universe.js';
 
 const SUFFIX = '_USDT_PERP';
 const MAX_CACHE_ENTRIES = 100;
@@ -11,12 +12,16 @@ export function createScanner({ client = createClient(), cfg = CONFIG, clock = D
   const cache = new Map();
 
   async function scanSymbol(symbol, volume24h) {
+    if (!isCrypto(symbol.slice(0, -SUFFIX.length))) {
+      return { result: { symbol, volume24h, ...emptyResult('Bukan kripto; di luar skop saringan.') }, skipped: true };
+    }
     try {
-      const entries = await Promise.all(Object.entries(INTERVALS).map(async ([key, { api, ms }]) => {
-        const rows = await client.klines(symbol, api, ms);
-        return [key, normalizeKlines(rows, ms, clock())];
-      }));
-      const { m15, h1, h4 } = Object.fromEntries(entries);
+      const entries = await Promise.all(Object.entries(INTERVALS).map(async ([key, { api, ms }]) => (
+        { key, ms, ...await client.klines(symbol, api) })));
+      // Satu titik masa untuk ketiga-tiga timeframe: masa ambilan paling awal. Candle yang masih
+      // terbuka semasa diambil tidak boleh dianggap tutup walaupun imbasan merentasi sempadan.
+      const asOf = Math.min(...entries.map((e) => e.asOf)) - NETWORK.settleMs;
+      const { m15, h1, h4 } = Object.fromEntries(entries.map((e) => [e.key, normalizeKlines(e.rows, e.ms, asOf)]));
       const { ms } = INTERVALS.m15;
       const stale = m15.length && m15.at(-1).time + ms < Math.floor(clock() / ms) * ms - ms;
       const result = stale ? emptyResult('Data M15 lapuk (pasaran mungkin tidak aktif).') : evaluate(m15, h1, h4, cfg);
@@ -42,14 +47,16 @@ export function createScanner({ client = createClient(), cfg = CONFIG, clock = D
     const symbols = requested
       ? requested.map((base) => base + SUFFIX)
       : tickers
-        .filter((t) => typeof t.symbol === 'string' && t.symbol.endsWith(SUFFIX) && numberOrNull(t.amount) !== null)
+        .filter((t) => typeof t.symbol === 'string' && t.symbol.endsWith(SUFFIX)
+          && isCrypto(t.symbol.slice(0, -SUFFIX.length)) && numberOrNull(t.amount) !== null)
         .sort((a, b) => Number(b.amount) - Number(a.amount))
         .slice(0, cfg.universeSize)
         .map((t) => t.symbol);
     if (!symbols.length) throw new Error('Tiada simbol daripada Pionex');
 
     const scanned = await Promise.all(symbols.map((s) => scanSymbol(s, numberOrNull(bySymbol.get(s)?.amount))));
-    if (scanned.every((s) => s.unreachable)) throw new Error('Semua permintaan ke Pionex gagal');
+    const attempted = scanned.filter((s) => !s.skipped);
+    if (attempted.length && attempted.every((s) => s.unreachable)) throw new Error('Semua permintaan ke Pionex gagal');
     return {
       generatedAt: new Date(clock()).toISOString(),
       source: 'pionex',

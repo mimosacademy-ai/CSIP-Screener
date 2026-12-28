@@ -138,3 +138,17 @@ test('silang MACD/WaveTrend yang sudah berbalik tidak dikira sebagai pencetus', 
   }
   assert.ok(checked > 0);
 });
+
+test('SL melepasi hujung candle pencetus', () => {
+  let checked = 0;
+  for (const [set, sign] of [[long, 1], [short, -1]]) {
+    for (const t of hits) {
+      const { plan } = run(set, t);
+      for (const c of set.m15.slice(t - CONFIG.triggerLookback + 1, t + 1)) {
+        checked++;
+        assert.ok(sign * ((sign === 1 ? c.low : c.high) - plan.stop) > 0, `t=${t}`);
+      }
+    }
+  }
+  assert.ok(checked > 0);
+});

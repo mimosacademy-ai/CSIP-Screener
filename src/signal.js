@@ -145,7 +145,12 @@ export function evaluate(m15All, h1All, h4All, cfg = CONFIG, t = m15All.length -
 
   const long = direction === 'LONG';
   const swing = lastSwing(long ? s.lows : s.highs, last, (p) => (long ? p < price : p > price));
-  const plan = computePlan(direction, price, atrValue, swing?.price, cfg);
+  // SL juga mesti melepasi hujung candle pencetus, contohnya sumbu sweep
+  const recent = m15.slice(-cfg.triggerLookback);
+  const level = swing && (long
+    ? Math.min(swing.price, ...recent.map((c) => c.low))
+    : Math.max(swing.price, ...recent.map((c) => c.high)));
+  const plan = computePlan(direction, price, atrValue, level, cfg);
   if (!plan) {
     result.reason = `Bias ${direction} dengan ${count} pencetus, tetapi tiada SL struktur yang sah dalam ${cfg.slMaxAtr} ATR.`;
     return result;

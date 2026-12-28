@@ -19,7 +19,9 @@ Node >= 22, ES modules, tanpa dependensi atau langkah bina. Ujian: `npm test` (`
 - `GET .../market/tickers?type=PERP` memulangkan `data.tickers[{symbol, close, amount, ...}]`; `amount` ialah volum 24 jam dalam mata wang sebut harga. Tapis akhiran `_USDT_PERP`.
 - Interval: `15M`, `60M`, `4H`.
 - Sejarah: 2 halaman (1000 candle) melalui `endTime`, supaya seed EMA 200 tidak mengubah bias apabila tetingkap bergerak. Sejarah dicache; imbasan seterusnya mengambil halaman terkini sahaja.
-- Normalisasi: susun menaik, tukar ke nombor, buang candle dengan `time + tempoh > now`, tolak nilai bukan terhingga. Jurang masa menghasilkan `NO_DATA`.
+- Normalisasi: susun menaik, tukar ke nombor, tolak nilai bukan terhingga, dan buang candle dengan `time + tempoh > asOf - settleMs`. Jurang masa menghasilkan `NO_DATA`.
+- `asOf` ialah `timestamp` respons Pionex yang paling awal antara tiga timeframe, bukan jam selepas muat turun selesai. `settleMs` (2 s) diperlukan kerana Pionex masih mengubah candle sejurus selepas tutup.
+- **Kripto sahaja:** saham, ETF, komoditi (termasuk token bersandar emas) dan pra-IPO bertoken dikecualikan melalui `src/universe.js`. Simbol baharu berakhir `X` dikecualikan sehingga disahkan; saham baharu tanpa akhiran `X` perlu ditambah secara manual.
 
 ## Parameter (`src/config.js`, semua bernama)
 
@@ -30,7 +32,7 @@ Semua nilai ini ialah titik mula yang belum diuji keuntungannya.
 
 1. **Bias wajib:** close H4, H1 dan M15 di sebelah EMA 200 masing-masing yang sama. Candle HTF hanya digunakan jika masa tutupnya <= masa tutup candle M15 yang dinilai.
 2. **Pencetus** dalam `triggerLookback` candle terakhir, sekurang-kurangnya `minTriggers` daripada: `macd` (histogram bersilang sifar searah), `wavetrend` (WT1 bersilang WT2 searah, dengan WT1 di zon oversold bagi LONG / overbought bagi SHORT pada candle silang atau sebelumnya), `structure` (liquidity sweep swing yang sudah disahkan, atau BOS, searah). Silang `macd` dan `wavetrend` mesti masih sah pada candle yang dinilai.
-3. **SL:** LONG = swing low sah terkini di bawah entry - `slAtrBuffer` x ATR. Jika jaraknya < `slMinAtr` x ATR, lebarkan kepada `slMinAtr` x ATR. Jika > `slMaxAtr` x ATR atau tiada swing, tiada isyarat. SHORT ialah cerminan.
+3. **SL:** LONG = nilai terendah antara swing low sah terkini di bawah entry dan low `triggerLookback` candle terakhir, ditolak `slAtrBuffer` x ATR. Jika jaraknya < `slMinAtr` x ATR, lebarkan kepada `slMinAtr` x ATR. Jika > `slMaxAtr` x ATR atau tiada swing, tiada isyarat. SHORT ialah cerminan.
 4. **Sasaran:** `targetR` x jarak SL, sebelum fee, slippage dan funding.
 
 OB dan FVG yang belum dimitigasi dipaparkan sebagai konteks dan tidak mengubah keputusan.

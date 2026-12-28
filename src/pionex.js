@@ -29,6 +29,7 @@ export function createClient({
   concurrency = NETWORK.concurrency,
   timeoutMs = NETWORK.timeoutMs,
   minIntervalMs = NETWORK.minIntervalMs,
+  clock = Date.now,
   limit = NETWORK.klineLimit,
   pages = NETWORK.historyPages,
 } = {}) {
@@ -55,38 +56,44 @@ export function createClient({
 
   const get = (path, params) => limited(async () => {
     const url = `${NETWORK.baseUrl}/${path}?${new URLSearchParams(params)}`;
+    const requestedAt = clock();
     const res = await fetchFn(url, { signal: AbortSignal.timeout(timeoutMs) });
     if (!res.ok) throw new Error(`Pionex HTTP ${res.status}`);
     const body = await res.json();
     if (!body?.result) throw new ApiError(`Pionex: ${body?.code ?? 'ralat tidak diketahui'}`);
-    return body.data;
+    // masa pelayan Pionex; jika tiada, masa permintaan (sentiasa lebih awal daripada data)
+    const asOf = Number.isFinite(body.timestamp) ? body.timestamp : requestedAt;
+    return { data: body.data, asOf };
   });
 
   async function page(symbol, interval, endTime) {
     const params = { symbol, interval, limit };
     if (endTime !== undefined) params.endTime = endTime;
-    const data = await get('klines', params);
+    const { data, asOf } = await get('klines', params);
     if (!Array.isArray(data?.klines)) throw new Error('Format klines Pionex tidak dijangka');
-    return data.klines.toSorted((a, b) => a.time - b.time);
+    return { rows: data.klines.toSorted((a, b) => a.time - b.time), asOf };
   }
 
   return {
     async tickers() {
-      const data = await get('tickers', { type: 'PERP' });
+      const { data } = await get('tickers', { type: 'PERP' });
       if (!Array.isArray(data?.tickers)) throw new Error('Format tickers Pionex tidak dijangka');
       return data.tickers;
     },
-    /** Sehingga `limit * pages` candle, menaik. Sejarah dicache, jadi imbasan seterusnya mengambil halaman terkini sahaja. */
-    async klines(symbol, interval, ms) {
+    /**
+     * `{ rows, asOf }`: sehingga `limit * pages` candle menaik, dan masa halaman terkini diambil.
+     * Hanya candle yang tutup pada atau sebelum `asOf` adalah muktamad. Sejarah dicache, jadi imbasan seterusnya mengambil halaman terkini sahaja.
+     */
+    async klines(symbol, interval) {
       const key = `${symbol}|${interval}`;
-      const latest = await page(symbol, interval);
+      const { rows: latest, asOf } = await page(symbol, interval);
       let older = history.get(key) ?? [];
-      const connected = older.length && latest.length && older.at(-1).time + ms >= latest[0].time;
+      const connected = older.length && latest.length && older.at(-1).time >= latest[0].time;
       if (!connected) {
         older = [];
         let first = latest;
         for (let i = 1; i < pages && first.length === limit; i++) {
-          first = await page(symbol, interval, first[0].time - 1);
+          ({ rows: first } = await page(symbol, interval, first[0].time - 1));
           older = [...first, ...older];
         }
       }
@@ -95,7 +102,7 @@ export function createClient({
       history.delete(key);
       history.set(key, rows);
       if (history.size > NETWORK.maxHistoryEntries) history.delete(history.keys().next().value);
-      return rows;
+      return { rows, asOf };
     },
   };
 }
