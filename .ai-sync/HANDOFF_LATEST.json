@@ -1,0 +1,27 @@
+{
+  "schema": "csip-handoff-v1",
+  "handoff_id": "HO-20261229-01",
+  "task_id": "T-01",
+  "from_agent": "chief",
+  "to_agent": "scouter",
+  "status": "pending",
+  "objective": "Imbas struktur repo secara baca-sahaja dan laporkan peta, stack, risiko dan jurang.",
+  "context_files": ["CLAUDE.md", ".ai-sync/PROJECT_STATE.md"],
+  "constraints": [
+    "Baca sahaja: Read, Glob, Grep",
+    "Tiada perubahan kod aplikasi sebelum kelulusan pengguna"
+  ],
+  "acceptance_criteria": [
+    "Semua fail repo dipetakan",
+    "Jurang untuk T-02 hingga T-04 disenaraikan"
+  ],
+  "open_questions": [
+    "Lokasi atau kandungan fail AI_COMMAND_CENTER",
+    "Platform sasaran: Pine Script, aplikasi web, atau kedua-duanya",
+    "Maksud ASI 10"
+  ],
+  "drive_sync": {
+    "status": "pending",
+    "reason": "Folder AI_COMMAND_CENTER tidak ditemui"
+  }
+}
