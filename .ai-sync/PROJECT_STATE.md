@@ -1,7 +1,7 @@
 # PROJECT_STATE: CSIP-Screener
 
 - Kemas kini: 2026-12-29
-- Fasa: 0 (bootstrap)
+- Fasa: 1 (T-02 hingga T-04 diluluskan, aplikasi web)
 - Kod aplikasi: belum ada
 
 ## Memori Drive
