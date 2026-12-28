@@ -27,7 +27,11 @@ export async function GET(req: Request) {
     eq(backtestResults.strategyVersion, STRATEGY_VERSION),
   ];
   if (symbol) conds.push(eq(backtestResults.symbol, symbol));
-  const rows = await db.select().from(backtestResults).where(and(...conds)).orderBy(desc(backtestResults.sampleSize));
+  const stored = await db.select().from(backtestResults).where(and(...conds)).orderBy(desc(backtestResults.sampleSize));
+  // Once a run has the comparison with chance, pairs left over from older runs would
+  // only block it, so they are left out until they are tested again.
+  const compared = (r: (typeof stored)[number]) => Boolean((r.metrics as BacktestMetrics).chance);
+  const rows = stored.some(compared) ? stored.filter((r) => compared(r) || !r.sufficientData) : stored;
   await runningJobId();
   const jobs = await db.select().from(backtestJobs).orderBy(desc(backtestJobs.startedAt)).limit(5);
 
@@ -37,7 +41,7 @@ export async function GET(req: Request) {
         mergeRuns(
           usable.map((r) => {
             const m = r.metrics as BacktestMetrics;
-            return { trades: (r.trades ?? []) as ReplayTrade[], signals: m.totalSignals, unfilled: m.unfilled, openAtEnd: m.openAtEnd, funnel: m.funnel };
+            return { trades: (r.trades ?? []) as ReplayTrade[], signals: m.totalSignals, unfilled: m.unfilled, openAtEnd: m.openAtEnd, funnel: m.funnel, chance: m.chance };
           }),
         ),
         settings,

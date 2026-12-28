@@ -55,6 +55,7 @@ The score measures how complete a setup is. It is not a probability of winning.
 | `src/lib/engine/confluence.ts` | the strategy, shared by scanner and backtest |
 | `src/lib/engine/trade.ts` | entry, stop, targets and costs, shared by both |
 | `src/lib/engine/replay.ts` | the backtest |
+| `src/lib/engine/chance.ts` | the backtest's comparison with the same trades at other times |
 | `src/lib/engine/v3scanner.ts` | the live scanner and signal tracking |
 | `src/lib/providers/` | Pionex (default), Binance, Bybit, OKX |
 

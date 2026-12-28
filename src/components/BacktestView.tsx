@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import type { BacktestMetrics, BacktestRow } from "@/lib/types";
 import type { ReplayTrade } from "@/lib/engine/replay";
 import { BacktestStats } from "./BacktestStats";
+import { ChancePanel } from "./ChancePanel";
 import { EquityCurve } from "./EquityCurve";
 import { price, Side, signed, StatusBadge, tone, utc } from "./ui";
 
@@ -111,6 +112,16 @@ export function BacktestView() {
             </h2>
             <BacktestStats m={m} />
           </section>
+
+          {m.closedTrades > 0 && (
+            <section className="panel min-w-0 p-4 sm:p-5">
+              <h2>Compared with chance</h2>
+              <p className="text-muted mb-4 max-w-[80ch]">
+                The same setups, with the same direction, stop size and costs, moved together to other times in the period.
+              </p>
+              <ChancePanel m={m} />
+            </section>
+          )}
 
           <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)] gap-3">
             {m.closedTrades > 0 && (

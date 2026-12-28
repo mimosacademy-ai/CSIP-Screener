@@ -9,7 +9,8 @@
 import { type AppSettings, type Direction, type Timeframe } from "@/lib/config";
 import { type CandleLike, closes, ema } from "@/lib/indicators/core";
 import { buildSeries, emaSideAt, evaluateConfluence, HTF_CONFIRMATION, planFrom, readLeg, type ConfluenceResult } from "./confluence";
-import { newTrade, roundTripCostPct, stepTrade, type TradeState } from "./trade";
+import { chanceDraws, mergeDraws, type ChanceDraws } from "./chance";
+import { newTrade, roundTripCostPct, stepTrade, type TradePlan, type TradeState } from "./trade";
 
 export type ReplayTrade = {
   symbol: string;
@@ -67,6 +68,8 @@ export type BacktestMetrics = {
   segments: Segment[];
   ambiguousCandles: number;
   funnel: FunnelStep[];
+  /** The same setups at other times. Missing in results stored before it was added. */
+  chance?: ChanceDraws | null;
   assumptions: string[];
 };
 
@@ -113,13 +116,14 @@ export type ReplayInput = {
   fromMs?: number;
 };
 
-export type ReplayResult = { trades: ReplayTrade[]; signals: number; unfilled: number; openAtEnd: number; funnel: FunnelStep[] };
+export type ReplayResult = { trades: ReplayTrade[]; signals: number; unfilled: number; openAtEnd: number; funnel: FunnelStep[]; chance?: ChanceDraws | null };
 
 export function replay({ symbol, tf, candles, htf, settings: s, fromMs = 0 }: ReplayInput): ReplayResult {
   const series = buildSeries(candles, s);
   const sides = HTF_CONFIRMATION[tf].map((t) => ({ tf: t, at: htfSideLookup(htf[t] ?? [], s) }));
   const cost = roundTripCostPct(s);
   const trades: ReplayTrade[] = [];
+  const setups: Array<{ index: number; plan: TradePlan }> = [];
   const reached = new Map<string, number>(); // anchor -> furthest funnel step
   const used = new Set<string>();
   let signals = 0;
@@ -143,6 +147,7 @@ export function replay({ symbol, tf, candles, htf, settings: s, fromMs = 0 }: Re
       used.add(key);
       signals++;
       const plan = planFrom(result, tf, candles[i].closeTimeMs + 1, s);
+      setups.push({ index: i, plan });
       let st: TradeState = newTrade();
       let j = i;
       while (st.phase !== "CLOSED" && j + 1 < candles.length) {
@@ -168,6 +173,7 @@ export function replay({ symbol, tf, candles, htf, settings: s, fromMs = 0 }: Re
   return {
     trades, signals, unfilled, openAtEnd,
     funnel: FUNNEL.map((f, k) => ({ name: f.name, count: depths.filter((d) => d > k).length })),
+    chance: chanceDraws(candles, series.atr, setups, fromMs, s),
   };
 }
 
@@ -248,6 +254,7 @@ export function summarize(run: ReplayResult, s: AppSettings, fromMs: number, toM
     segments,
     ambiguousCandles: trades.filter((t) => t.ambiguous).length,
     funnel: run.funnel,
+    chance: run.chance ?? null,
     assumptions: [
       "Setups are judged on closed candles; the earliest fill is the next candle's open.",
       `A setup waits ${s.entryExpiryCandles} candles for price to trade in its entry zone, then expires.`,
@@ -268,5 +275,6 @@ export function mergeRuns(runs: ReplayResult[]): ReplayResult {
     unfilled: runs.reduce((a, r) => a + r.unfilled, 0),
     openAtEnd: runs.reduce((a, r) => a + r.openAtEnd, 0),
     funnel: FUNNEL.map((f, k) => ({ name: f.name, count: runs.reduce((a, r) => a + (r.funnel[k]?.count ?? 0), 0) })),
+    chance: mergeDraws(runs.map((r) => r.chance)),
   };
 }

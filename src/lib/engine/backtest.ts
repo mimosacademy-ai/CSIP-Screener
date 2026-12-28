@@ -51,11 +51,11 @@ export async function runBacktestForSymbol(
   const toMs = candles[candles.length - 1]?.closeTimeMs ?? endMs;
   const run: ReplayResult = sufficientData
     ? replay({ symbol, tf, candles, htf, settings, fromMs })
-    : { trades: [], signals: 0, unfilled: 0, openAtEnd: 0, funnel: [] };
+    : { trades: [], signals: 0, unfilled: 0, openAtEnd: 0, funnel: [], chance: null };
   const metrics = summarize(run, settings, fromMs, toMs);
 
   if (opts.persist !== false) {
-    const only = (d: Direction): ReplayResult => ({ ...run, trades: run.trades.filter((t) => t.direction === d) });
+    const only = (d: Direction): ReplayResult => ({ ...run, chance: null, trades: run.trades.filter((t) => t.direction === d) });
     for (const direction of ["BOTH", "LONG", "SHORT"] as const) {
       const m = direction === "BOTH" ? metrics : summarize(only(direction), settings, fromMs, toMs);
       const values = {

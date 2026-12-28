@@ -2,6 +2,7 @@
 import "./env.mts";
 import { DEFAULT_SETTINGS, PRESETS, TF_MS, type AppSettings } from "../src/lib/config";
 import { buildSeries, evaluateConfluence, readLeg, type LegState } from "../src/lib/engine/confluence";
+import { chanceDraws, compareWithChance, DRAWS, mergeDraws } from "../src/lib/engine/chance";
 import { applyPresetToSettings } from "../src/lib/engine/presets";
 import { htfSideLookup, replay, summarize, wilson, type ReplayTrade } from "../src/lib/engine/replay";
 import { nextAlignedScan } from "../src/lib/engine/scheduler";
@@ -237,9 +238,19 @@ console.log("Replay");
   const sorted = [...r.trades].sort((a, b) => a.entryMs - b.entryMs);
   check("positions never overlap", sorted.every((a, i) => i === 0 || a.entryMs >= sorted[i - 1].exitMs));
   check("the funnel only narrows", r.funnel.every((f, i) => i === 0 || f.count <= r.funnel[i - 1].count), r.funnel);
+  const buildAtr = buildSeries(m, loose).atr;
   const half = replay({ symbol: "TEST", tf: "1h", candles: m.slice(0, 4000), htf: { "4h": h4.slice(0, 1000) }, settings: loose });
   const key = (a: ReplayTrade) => `${a.signalMs}:${a.r}`;
   check("adding later data does not change earlier trades", half.trades.every((a, i) => key(a) === key(r.trades[i])), half.trades.length);
+  const plans = r.trades.map((a) => {
+    const index = m.findIndex((c) => c.closeTimeMs + 1 === a.signalMs);
+    const tol = loose.entryToleranceAtr * buildAtr[index];
+    const entry = m[index].close;
+    return { index, plan: { direction: a.direction, entry, zoneLow: entry - tol, zoneHigh: entry + tol, stop: a.stop, tp: a.tp, confirmedMs: a.signalMs, entryExpiresMs: a.signalMs + loose.entryExpiryCandles * HOUR, maxHoldMs: loose.maxHoldBars * HOUR } };
+  });
+  const still = chanceDraws(m, buildAtr, plans, 0, loose, [0]);
+  check("setups moved by nothing give the strategy's own result", still.counts[0] === r.trades.length && near(still.sums[0], x.totalR), [still, x.totalR]);
+  check("the comparison is repeatable and complete", r.chance?.sums.length === DRAWS && r.chance.counts.every((n) => n > 0 && n <= x.totalSignals), r.chance?.counts.slice(0, 5));
   check("without the higher frame there are no trades", replay({ symbol: "TEST", tf: "1h", candles: m, htf: {}, settings: loose }).trades.length === 0);
 }
 {
@@ -247,6 +258,15 @@ console.log("Replay");
   const x = summarize({ trades: [mk(1.5, 3, "TP3_HIT", 0), mk(-1, 0, "STOP_LOSS_HIT", 1), mk(-1, 0, "STOP_LOSS_HIT", 2), mk(0.2, 0, "CLOSED_TIME", 3)], signals: 4, unfilled: 0, openAtEnd: 0, funnel: [] }, s, 0, 10);
   check("known trades: win rate 33.3%, PF 0.85, drawdown 2R, total -0.3R", near(x.winRateTp1, 100 / 3) && near(x.profitFactor, 0.85) && near(x.maxDrawdownR, 2) && near(x.totalR, -0.3), x);
   check("Wilson interval for 10 of 20 is about 30% to 70%", near(wilson(10, 20)![0], 29.93, 0.01) && near(wilson(10, 20)![1], 70.07, 0.01), wilson(10, 20));
+}
+
+console.log("Comparison with chance");
+{
+  const a = { sums: [1, -2, 0, 4], counts: [2, 2, 0, 2] };
+  const c = compareWithChance(0.5, a)!;
+  check("averages skip empty draws and ties count as as good", c.averages.join() === "-1,0.5,2" && near(c.mean, 0.5) && near(c.asGood, 2 / 3), c);
+  check("pairs add up", JSON.stringify(mergeDraws([a, a])) === JSON.stringify({ sums: [2, -4, 0, 8], counts: [4, 4, 0, 4] }));
+  check("a pair without draws means no comparison", mergeDraws([a, null]) === null && mergeDraws([]) === null && compareWithChance(1, null) === null);
 }
 
 /* ---------- small pieces ---------- */
