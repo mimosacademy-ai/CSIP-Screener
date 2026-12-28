@@ -1,0 +1,27 @@
+# One-click hosting on render.com: the app and its Postgres database.
+# The free plans sleep after 15 minutes without visitors, which also stops
+# scanning, and the free database expires after 30 days. Use paid plans to
+# scan around the clock.
+services:
+  - type: web
+    name: confluence-signals
+    runtime: node
+    region: singapore
+    plan: free
+    buildCommand: npm ci --include=dev && npm run build
+    startCommand: npm run db:push && npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: DATABASE_URL
+        fromDatabase:
+          name: confluence-db
+          property: connectionString
+      # Made by Render. Read it under Environment to sign in.
+      - key: APP_PASSWORD
+        generateValue: true
+databases:
+  - name: confluence-db
+    region: singapore
+    plan: free

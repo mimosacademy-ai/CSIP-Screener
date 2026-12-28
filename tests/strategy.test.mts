@@ -12,6 +12,7 @@ import { evaluateEntryValidity, type StoredSignal } from "../src/lib/engine/vali
 import { fromPionexSymbol, toPionexSymbol } from "../src/lib/providers/pionex";
 import { latestClosedOpenTime } from "../src/lib/engine/candles";
 import { fromQuery, NO_FILTERS, runScreen, sortRows, toCsv, toQuery, type ScreenRow } from "../src/lib/screener";
+import { passwordMatches } from "../src/proxy";
 import { findDivergences, fractalize } from "../src/lib/indicators/wavetrend";
 import type { CandleLike } from "../src/lib/indicators/core";
 
@@ -314,6 +315,12 @@ check("Pionex symbols convert both ways", toPionexSymbol("BTCUSDT") === "BTC_USD
 check("at 12:00:05 the newest closed 1h candle opened at 11:00", latestClosedOpenTime("1h", 12 * HOUR + 5_000) === 11 * HOUR);
 check("at 12:00:01 the exchange may not have published it yet", latestClosedOpenTime("1h", 12 * HOUR + 1_000) === 10 * HOUR);
 check("scans start 5 s after each 5-minute mark", nextAlignedScan(0, 300) === 5_000 && nextAlignedScan(6_000, 300) === 305_000 && nextAlignedScan(299_000, 300) === 305_000);
+
+{
+  const basic = (v: string) => `Basic ${Buffer.from(v).toString("base64")}`;
+  check("the password works with any user name, colons included", passwordMatches(basic("me:a:b"), "a:b") && passwordMatches(basic(":a:b"), "a:b"));
+  check("anything else is refused", ![null, "", "Bearer x", basic("me:"), basic("me:A:b"), basic("a:b:c")].some((h) => passwordMatches(h, "a:b")));
+}
 
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

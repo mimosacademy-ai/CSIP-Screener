@@ -23,6 +23,17 @@ Open http://localhost:3000. The first scan starts by itself; later scans run
 every 5 minutes while the server is up. The build downloads the Archivo font
 from Google Fonts, so it needs internet access.
 
+## Put it online
+
+[Deploy to Render](https://render.com/deploy?repo=https://github.com/mimosacademy-ai/csip-screener)
+creates the app and its database from `render.yaml`. The browser asks for a
+password: use any user name, and the `APP_PASSWORD` value from the service's
+Environment page. On the free plans the app sleeps after 15 minutes without
+visitors, which stops scanning, and the database expires after 30 days.
+
+On any other host, set `DATABASE_URL` and `APP_PASSWORD`. Without
+`APP_PASSWORD` anyone who can reach the app can change its settings.
+
 ## The strategy
 
 A signal is published on a closed candle only when all of these hold:
