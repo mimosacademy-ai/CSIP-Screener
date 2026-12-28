@@ -12,7 +12,7 @@ process.env.DISABLE_SCHEDULER = "1";
 import { ratingForScore, RATING_THRESHOLDS, PRESETS, ENTRY_STATUSES, TERMINAL_ENTRY_STATUSES, OPEN_SIGNAL_STATUSES, isPresetId, type AppSettings } from "../src/lib/config";
 import { validityLabel } from "../src/lib/engine/validity";
 import { compareSignals, RATING_ORDER, decideSignalForTimeframe } from "../src/lib/engine/signal";
-import { activePresetConfig, setActivePreset, getEffectiveSettings, applyPresetToSettings, minRatingScore, presetDefinitions } from "../src/lib/engine/presets";
+import { activePresetConfig, activePresetId, loadActivePreset, setActivePreset, getEffectiveSettings, applyPresetToSettings, minRatingScore, presetDefinitions } from "../src/lib/engine/presets";
 import { runV3Scan, scanProgress, monitorEntryValidity } from "../src/lib/engine/v3scanner";
 import { ratingPerformance, signalHistory, EVALUATION_METHOD } from "../src/lib/engine/analytics";
 import { getSettings } from "../src/lib/settings";
@@ -22,7 +22,7 @@ import { refreshUniverse } from "../src/lib/engine/universe";
 import { analyzeMultiTimeframe } from "../src/lib/engine/mtf";
 import { eq } from "drizzle-orm";
 import { db } from "../src/db";
-import { scanTasks, signals } from "../src/db/schema";
+import { scanTasks, signalCandidates, signals } from "../src/db/schema";
 
 let pass = 0;
 let fail = 0;
@@ -43,23 +43,22 @@ const section = (t: string) => console.log(`\n== ${t} ==`);
 
 section("1. Signal rating model");
 {
-  check("thresholds are A=80, B=65, C=50", RATING_THRESHOLDS.A === 80 && RATING_THRESHOLDS.B === 65 && RATING_THRESHOLDS.C === 50);
-  check("score 94 -> A", ratingForScore(94) === "A");
+  check("bands start at 90, 80 and 70", RATING_THRESHOLDS["A+"] === 90 && RATING_THRESHOLDS.A === 80 && RATING_THRESHOLDS.B === 70);
+  check("score 90 -> A+ (boundary inclusive)", ratingForScore(90) === "A+");
+  check("score 89 -> A", ratingForScore(89) === "A");
   check("score 80 -> A (boundary inclusive)", ratingForScore(80) === "A");
   check("score 79 -> B", ratingForScore(79) === "B");
-  check("score 65 -> B (boundary inclusive)", ratingForScore(65) === "B");
-  check("score 64 -> C", ratingForScore(64) === "C");
-  check("score 50 -> C (boundary inclusive)", ratingForScore(50) === "C");
-  check("score 49 -> NONE (WAIT / LOW CONFIDENCE)", ratingForScore(49) === "NONE");
+  check("score 70 -> B (boundary inclusive)", ratingForScore(70) === "B");
+  check("score 69 -> NONE, not actionable", ratingForScore(69) === "NONE");
   check("score 0 -> NONE", ratingForScore(0) === "NONE");
-  check("score 100 -> A", ratingForScore(100) === "A");
-  check("rating buckets are ordered A<B<C<NONE", RATING_ORDER.A === 0 && RATING_ORDER.B === 1 && RATING_ORDER.C === 2 && RATING_ORDER.NONE === 3);
+  check("score 100 -> A+", ratingForScore(100) === "A+");
+  check("ratings are ordered A+, A, B, NONE", ["A+", "A", "B", "NONE"].every((k, i) => RATING_ORDER[k] === i));
 }
 
 {
   // ranking: rating bucket -> score -> entry validity -> RR -> freshness
   const mk = (o: Partial<Parameters<typeof compareSignals>[0]>) => ({
-    rating: "C",
+    rating: "NONE",
     score: 50,
     entryStatus: "WAITING_FOR_ENTRY",
     rrTp1: 1,
@@ -71,8 +70,8 @@ section("1. Signal rating model");
   check("equal score: VALID_ENTRY ranks above WAITING", compareSignals(mk({ rating: "B", score: 70, entryStatus: "VALID_ENTRY" }), mk({ rating: "B", score: 70, entryStatus: "WAITING_FOR_ENTRY" })) < 0);
   check("equal everything: higher RR ranks first", compareSignals(mk({ rating: "B", score: 70, entryStatus: "VALID_ENTRY", rrTp1: 3 }), mk({ rating: "B", score: 70, entryStatus: "VALID_ENTRY", rrTp1: 1.5 })) < 0);
   check("equal everything: fresher signal ranks first", compareSignals(mk({ detectedAtMs: 5000 }), mk({ detectedAtMs: 1000 })) < 0);
-  const list = [mk({ rating: "C", score: 55 }), mk({ rating: "A", score: 94 }), mk({ rating: "B", score: 76 }), mk({ rating: "B", score: 89 })].sort(compareSignals);
-  check("full sort produces A, B(89), B(76), C", list.map((x) => x.rating).join(",") === "A,B,B,C" && list[1].score === 89 && list[2].score === 76);
+  const list = [mk({ rating: "NONE", score: 55 }), mk({ rating: "A", score: 94 }), mk({ rating: "B", score: 76 }), mk({ rating: "B", score: 89 })].sort(compareSignals);
+  check("full sort produces A, B(89), B(76), NONE", list.map((x) => x.rating).join(",") === "A,B,B,NONE" && list[1].score === 89 && list[2].score === 76);
   // stability under repeated sorting
   const s1 = [...list].sort(compareSignals).map((x) => x.score);
   const s2 = [...list].sort(compareSignals).map((x) => x.score);
@@ -93,22 +92,26 @@ const baseSettings = (await getSettings()) as AppSettings;
 
 /* ==================== 3. MULTI-TIMEFRAME SCANNER (450 tasks) ==================== */
 
+let presetBefore: ReturnType<typeof activePresetId> = "scalper";
 section("3. Multi-timeframe scanner");
 {
+  // The active preset is put back at the end; the scan tests need the default one.
+  presetBefore = await loadActivePreset().then(() => activePresetId());
+  await setActivePreset("scalper");
   const preset = await activePresetConfig();
-  check("the default preset scans 1h and 4h", preset.signalTimeframes.join() === "1h,4h", preset.signalTimeframes.join(","));
+  check("the default preset looks for signals on 15m", preset.signalTimeframes.join() === "15m", preset.signalTimeframes.join(","));
 
   const t0 = Date.now();
   const summary = await runV3Scan({ trigger: "test", maxPairs: 12, forceRefresh: true });
   const wall = Date.now() - t0;
   check(`scan completed (${summary.status})`, ["COMPLETED", "PARTIAL_FAILURE"].includes(summary.status), summary.status);
-  check("totalTasks == pairs x timeframes", summary.totalTasks === summary.totalPairs * 2, `${summary.totalPairs} x 2 = ${summary.totalTasks}`);
+  check("totalTasks == pairs x timeframes", summary.totalTasks === summary.totalPairs, `${summary.totalPairs} x 1 = ${summary.totalTasks}`);
   check("all tasks reached a terminal state", summary.completedTasks === summary.totalTasks, `${summary.completedTasks}/${summary.totalTasks}`);
   check("successful + failed == completed", summary.successfulTasks + summary.failedTasks === summary.completedTasks);
   check("a pair is complete only when all its TF tasks finished", summary.completedPairs === summary.totalPairs || summary.failedTasks > 0);
-  check("signals are counted per rating bucket", ["A", "B", "C", "NONE"].every((k) => typeof summary.signalsByRating[k] === "number"), JSON.stringify(summary.signalsByRating));
+  check("signals are counted per rating bucket", ["A+", "A", "B", "NONE"].every((k) => typeof summary.signalsByRating[k] === "number"), JSON.stringify(summary.signalsByRating));
   check(`scan duration measured (${(wall / 1000).toFixed(1)}s wall)`, summary.durationMs > 0);
-  console.log(`    12 pairs / 24 tasks in ${(summary.durationMs / 1000).toFixed(1)}s -> ${summary.signalsDetected} new signals, ratings ${JSON.stringify(summary.signalsByRating)}`);
+  console.log(`    12 pairs in ${(summary.durationMs / 1000).toFixed(1)}s -> ${summary.signalsDetected} new signals, ratings ${JSON.stringify(summary.signalsByRating)}`);
 
   const progress = await scanProgress();
   check("scan progress is persisted", Boolean(progress), progress ? `${progress.status}` : "none");
@@ -140,7 +143,7 @@ section("3. Multi-timeframe scanner");
 section("4. Rating performance analytics");
 {
   const perf = await ratingPerformance({});
-  check("A/B/C buckets are always returned", ["A", "B", "C", "NONE"].every((r) => perf.buckets.some((b) => b.rating === r)));
+  check("A+, A and B buckets are always returned", ["A+", "A", "B", "NONE"].every((r) => perf.buckets.some((b) => b.rating === r)));
   check("every win rate carries a sample size", perf.buckets.every((b) => typeof b.sampleSize === "number"));
   check("small samples are flagged", perf.buckets.every((b) => typeof b.smallSample === "boolean"));
   check("win rate == wins / (wins + losses) x 100", perf.buckets.every((b) => {
@@ -177,20 +180,19 @@ section("5. Trading presets");
   check("intraday: H1 preferred, 0.35 ATR tolerance, 4-candle expiry, RR 2.0", PRESETS.intraday.preferredTimeframe === "1h" && PRESETS.intraday.entryToleranceAtr === 0.35 && PRESETS.intraday.expiryCandles === 4 && PRESETS.intraday.minRiskReward === 2);
   check("swing: H4 preferred, 0.50 ATR tolerance, 6-candle expiry, RR 2.5", PRESETS.swing.preferredTimeframe === "4h" && PRESETS.swing.entryToleranceAtr === 0.5 && PRESETS.swing.expiryCandles === 6 && PRESETS.swing.minRiskReward === 2.5);
   check("only the scalper scans 15m", presetDefinitions().every((p) => p.signalTimeframes.includes("15m") === (p.id === "scalper")));
-  check("preset weights sum to 100", presetDefinitions().every((p) => Object.values(p.weights).reduce((a, b) => a + b, 0) === 100), presetDefinitions().map((p) => `${p.id}=${Object.values(p.weights).reduce((a, b) => a + b, 0)}`).join(" "));
+  check("score weights sum to 100", Object.values(baseSettings.scoreWeights).reduce((a, b) => a + b, 0) === 100);
   check("presets are versioned", presetDefinitions().every((p) => p.version >= 1));
   check("min rating is B for all built-ins", presetDefinitions().every((p) => p.minRating === "B"));
-  check("minRatingScore maps B -> 65", minRatingScore(PRESETS.intraday) === 65);
+  check("minRatingScore maps B -> 70", minRatingScore(PRESETS.intraday) === 70);
   check("emphasis is documented for transparency", presetDefinitions().every((p) => p.emphasis.length > 0));
 
-  const before = await activePresetConfig();
   await setActivePreset("scalper");
   const scalper = await activePresetConfig();
   check("preset selection persists in memory", scalper.id === "scalper");
   check("scalper tolerance is applied", scalper.entryToleranceAtr === 0.2);
   const applied = applyPresetToSettings(scalper, baseSettings);
   check("preset overrides engine settings", applied.slAtrBuffer === PRESETS.scalper.slAtrBuffer && applied.tpR[2] === PRESETS.scalper.tpR[2]);
-  check("the scalper keeps all three timeframes", applied.signalTimeframes.length === 3);
+  check("the scalper looks for signals on 15m only", applied.signalTimeframes.join() === "15m");
   await setActivePreset("intraday");
   const back = await activePresetConfig();
   check("switching presets restores that preset's config", back.id === "intraday" && back.entryToleranceAtr === 0.35);
@@ -201,7 +203,7 @@ section("5. Trading presets");
 section("6. MCP tools (read-only) + AI status");
 {
   const names = toolNames();
-  check("9 read-only tools are exposed", names.length === 9, names.join(","));
+  check("16 read-only tools are exposed", names.length === 16, names.join(","));
   check("every tool declares readOnlyHint true", MCP_TOOLS.every((t) => t.readOnlyHint === true));
   check("every tool declares destructiveHint false", MCP_TOOLS.every((t) => t.destructiveHint === false));
   check("every tool has a JSON schema", MCP_TOOLS.every((t) => t.inputSchema.type === "object"));
@@ -210,7 +212,7 @@ section("6. MCP tools (read-only) + AI status");
 
   const discovery = await handleJsonRpc({ jsonrpc: "2.0", id: 1, method: "tools/list" });
   const d = discovery as { result?: { tools?: unknown[] } };
-  check("JSON-RPC tools/list returns all tools", (d.result?.tools?.length ?? 0) === 9);
+  check("JSON-RPC tools/list returns all tools", (d.result?.tools?.length ?? 0) === 16);
   const init = (await handleJsonRpc({ jsonrpc: "2.0", id: 2, method: "initialize" })) as { result?: { protocolVersion?: string; serverInfo?: { name?: string } } };
   check("initialize returns a protocol version and server info", Boolean(init.result?.protocolVersion && init.result?.serverInfo?.name), `${init.result?.protocolVersion}`);
   const unknown = (await handleJsonRpc({ jsonrpc: "2.0", id: 3, method: "nope" })) as { error?: { code: number } };
@@ -220,11 +222,15 @@ section("6. MCP tools (read-only) + AI status");
     const args: Record<string, unknown> =
       t === "get_signal_details"
         ? { signalId: (await signalHistory({ limit: 1 })).rows[0]?.signalId ?? "missing" }
+        : t === "get_agent_consensus" || t === "get_agent_debate"
+          ? { signalId: (await db.select({ id: signalCandidates.signalId }).from(signalCandidates).limit(1))[0]?.id ?? "missing" }
         : t === "get_indicator_analysis"
           ? { symbol: "BTCUSDT", timeframe: "1h" }
           : {};
     const res = await callTool(t, args, "test");
-    check(`tool ${t} executes`, res.ok, res.error?.slice(0, 80));
+    // An empty database has no signal to look up; then the tool must say so.
+    check(`tool ${t} answers`, args.signalId === "missing" ? !res.ok : res.ok, res.error?.slice(0, 80));
+    if (res.ok) check(`tool ${t} says how fresh the data is`, typeof (res.data as { freshness?: { stale?: unknown } }).freshness?.stale === "boolean");
     check(`tool ${t} reports its duration`, typeof res.durationMs === "number" && res.durationMs >= 0);
   }
 
@@ -255,15 +261,15 @@ section("6. MCP tools (read-only) + AI status");
 section("7. Regression (V2 features still intact)");
 {
   const settings = await getEffectiveSettings();
-  check("Pionex is the default exchange", settings.exchange === "PIONEX", settings.exchange);
+  check("Binance futures is the default exchange, with failover", settings.exchange === "BINANCE" && settings.allowProviderFailover, settings.exchange);
   check("six-indicator parameters preserved", settings.macd.fast === 12 && settings.macd.slow === 26 && settings.macd.signal === 9 && settings.atrPeriod === 14 && settings.emaPeriod === 200 && settings.asi.period === 10);
   check("SL buffer and TP multiples preserved", settings.slAtrBuffer === 0.5 && settings.tpR.join(",") === "1,2,3" || settings.slAtrBuffer === 0.5);
-  check("universe size preserved at 150", settings.universeSize === 150);
+  check("30 pairs by default", settings.universeSize === 30);
   check("scan interval preserved at 300s", settings.scanIntervalSeconds === 300);
   check("universe refresh is 30 minutes (spec default)", settings.universeRefreshSeconds === 1800, String(settings.universeRefreshSeconds));
 
   const uni = await refreshUniverse(settings);
-  check("Top-150 universe still refreshes", uni.rows.length > 0, `${uni.rows.length} rows`);
+  check("The pair list still refreshes", uni.rows.length > 0, `${uni.rows.length} rows`);
   check("universe is turnover-ranked", uni.rows.every((r, i) => i === 0 || uni.rows[i - 1].turnover24h >= r.turnover24h));
   check("universe rows are provider-stamped", uni.rows.every((r) => r.provider.length > 0));
 
@@ -291,6 +297,8 @@ section("7. Regression (V2 features still intact)");
     check("WAIT names what is missing", tf15.explanation.length > 1 && tf15.explanation.slice(1).every((e) => e.length > 0), tf15.explanation[0]);
   }
 }
+
+await setActivePreset(presetBefore);
 
 console.log(`\n=== V3 ACCEPTANCE TESTS: ${pass} passed, ${fail} failed ===`);
 if (failures.length) {

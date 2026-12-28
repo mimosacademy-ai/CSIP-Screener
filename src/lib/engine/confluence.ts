@@ -16,11 +16,11 @@
  *                    target must pay the minimum reward after costs.
  */
 import { TF_MS, type AppSettings, type Direction, type Timeframe } from "@/lib/config";
-import { type CandleLike, atrSeries, closes, ema, highs, isNum, lows } from "@/lib/indicators/core";
-import { asiSeries, asiSide, type AsiSeries } from "@/lib/indicators/asi";
-import { macdSeries, type MacdSeries } from "@/lib/indicators/macd";
-import { smcSeries, type SmcSeries } from "@/lib/indicators/smc";
-import { vuManChuSeries, type VuManChuSeries } from "@/lib/indicators/wavetrend";
+import { computeAll, type IndicatorSet } from "@/lib/indicators/adapters";
+import { asiSide } from "@/lib/indicators/asi";
+import { type CandleLike, isNum } from "@/lib/indicators/core";
+import { featureSeries, readFeatures, type FeatureReading, type FeatureSeries } from "@/lib/indicators/features";
+import { NO_FLOW, scoreSetup, type FlowInput, type ScorePart } from "./score";
 import { netRiskReward, roundTripCostPct, type TradePlan } from "./trade";
 
 /** Frames whose EMA200 side must agree with a signal on the given frame. */
@@ -32,27 +32,20 @@ export const HTF_CONFIRMATION: Record<Timeframe, Timeframe[]> = {
   "1d": [],
 };
 
-export type StrategySeries = {
-  candles: CandleLike[];
-  atr: number[];
-  ema: number[];
-  smc: SmcSeries;
-  vmc: VuManChuSeries;
-  asi: AsiSeries;
-  macd: MacdSeries;
+/** Every frame above the given one, for the alignment part of the score. */
+export const HTF_CONTEXT: Record<Timeframe, Timeframe[]> = {
+  "5m": ["15m", "1h", "4h"],
+  "15m": ["1h", "4h", "1d"],
+  "1h": ["4h", "1d"],
+  "4h": ["1d"],
+  "1d": [],
 };
 
+export type StrategySeries = IndicatorSet & { candles: CandleLike[]; features: FeatureSeries };
+
 export function buildSeries(candles: CandleLike[], s: AppSettings): StrategySeries {
-  const c = closes(candles);
-  return {
-    candles,
-    atr: atrSeries(highs(candles), lows(candles), c, s.atrPeriod),
-    ema: ema(c, s.emaPeriod),
-    smc: smcSeries(candles, { ...s.smc, emaLength: s.emaPeriod, tp1Atr: s.tpR[0], tp2Atr: s.tpR[1], tp3Atr: s.tpR[2] }),
-    vmc: vuManChuSeries(candles, s.vuManChu),
-    asi: asiSeries(candles, s.asi),
-    macd: macdSeries(candles, { ...s.macd, signalMa: "sma" }),
-  };
+  const set = computeAll(candles, s);
+  return { candles, ...set, features: featureSeries(candles, set.smc) };
 }
 
 export type VmcTrigger = "DIVERGENCE" | "DOT" | "CROSS";
@@ -81,6 +74,9 @@ export type LegState = {
   ema: { value: number; side: number };
   macd: { value: number; signal: number; agrees: boolean; expanding: boolean };
   asi: { value: number; average: number; agrees: boolean; rising: boolean };
+  features: FeatureReading;
+  /** This candle printed a change of character the other way, which ends a setup still waiting for its entry. */
+  turned: boolean;
 };
 
 function lastTrue(a: boolean[], i: number, within: number): number | null {
@@ -167,13 +163,16 @@ export function readLeg(s: StrategySeries, i: number, direction: Direction, cfg:
       agrees: asiSide(asi.asi, asi.asiSmooth, i, cfg.asi) === sign,
       rising: isNum(slope) && sign * slope > 0,
     },
+    features: readFeatures(s.features, s.candles, i),
+    turned: (long ? smc.bearCHoCH : smc.bullCHoCH)[i],
   };
 }
 
-export type HtfSide = { tf: Timeframe; side: number };
+/** Side of EMA200 and SMC trend of a higher frame; 0 when the reading does not exist. */
+export type HtfSide = { tf: Timeframe; side: number; trend?: number };
 
 export type Gate = { name: string; pass: boolean; reason: string };
-export type ScorePart = { key: string; label: string; weight: number; raw: number; weighted: number; detail: string };
+export type { ScorePart };
 
 export type ConfluenceResult = {
   direction: Direction;
@@ -181,6 +180,8 @@ export type ConfluenceResult = {
   score: number;
   gates: Gate[];
   breakdown: ScorePart[];
+  /** Score inputs the exchange did not supply. */
+  missing: string[];
   entry: number;
   zoneLow: number;
   zoneHigh: number;
@@ -206,7 +207,8 @@ export function fmtPrice(v: number | null | undefined): string {
   return a >= 1000 ? v.toFixed(2) : a >= 1 ? v.toFixed(4) : v.toPrecision(5);
 }
 
-export function evaluateConfluence(leg: LegState, tf: Timeframe, htf: HtfSide[], s: AppSettings): ConfluenceResult {
+/** `context` holds every higher frame for the score; `htf` only those a signal must agree with. */
+export function evaluateConfluence(leg: LegState, tf: Timeframe, htf: HtfSide[], s: AppSettings, flow: FlowInput = NO_FLOW, context: HtfSide[] = htf): ConfluenceResult {
   const long = leg.direction === "LONG";
   const sign = long ? 1 : -1;
   const side = long ? "above" : "below";
@@ -296,22 +298,9 @@ export function evaluateConfluence(leg: LegState, tf: Timeframe, htf: HtfSide[],
   const rrOk = netRr !== null && netRr >= s.minRiskReward;
   gate("Reward after costs", rrOk, netRr === null ? "No setup to size yet" : `${netRr.toFixed(2)}R at TP3, minimum ${s.minRiskReward}R`);
 
-  // Score: how complete the setup is, 0-100.
-  const breakdown: ScorePart[] = [];
-  const add = (key: keyof AppSettings["weights"], label: string, raw: number, detail: string) => {
-    const r = Math.max(0, Math.min(100, raw));
-    breakdown.push({ key, label, weight: s.weights[key], raw: Math.round(r), weighted: (s.weights[key] * r) / 100, detail });
-  };
-  const reason = (name: string) => gates.find((g) => g.name === name)?.reason ?? "";
-  add("smc", "Ultimate SMC", smcOk ? 70 + (leg.smc.choch ? 15 : 0) + (leg.smc.fvg ? 15 : 0) : leg.smc.trendAgrees ? 30 : 0, reason("Ultimate SMC"));
-  const base = leg.vmc.trigger === "DIVERGENCE" ? 100 : leg.vmc.trigger === "DOT" ? 90 : 70;
-  add("vuManChu", "VuManChu Cipher B", vmcOk ? base + (leg.vmc.moneyFlow ? 10 : 0) : leg.vmc.momentum && !blocked ? 30 : 0, reason("VuManChu Cipher B"));
-  add("mtfAlignment", "Higher timeframes", htf.length ? (agreeing / htf.length) * 100 : 100, reason("Higher timeframes"));
-  add("ema200", `EMA${s.emaPeriod}`, emaOk ? 100 : 0, reason(`EMA${s.emaPeriod}`));
-  add("macd", "MACD", leg.macd.agrees ? (leg.macd.expanding ? 100 : 75) : 0, reason("MACD"));
-  add("asi", `ASI(${s.asi.period})`, leg.asi.agrees ? (leg.asi.rising ? 100 : 75) : 0, reason(`ASI(${s.asi.period})`));
-  add("atr", `ATR(${s.atrPeriod})`, ideal ? 100 : atrOk ? 60 : 0, reason(`ATR(${s.atrPeriod})`));
-  const score = Math.round(breakdown.reduce((a, b) => a + b.weighted, 0));
+  const { score, parts: breakdown, missing } = scoreSetup({
+    leg, f: leg.features, frames: context.map((h) => ({ tf: h.tf, side: h.side, trend: h.trend ?? 0 })), flow, netRr, stopAtr, atrIdeal: ideal, atrOk, vmcOk, s,
+  });
   gate("Minimum score", score >= s.minScore, `${score} of 100, minimum ${s.minScore}`);
 
   const tol = isNum(leg.atr) ? s.entryToleranceAtr * leg.atr : 0;
@@ -321,6 +310,7 @@ export function evaluateConfluence(leg: LegState, tf: Timeframe, htf: HtfSide[],
     score,
     gates,
     breakdown,
+    missing,
     entry,
     zoneLow: entry - tol,
     zoneHigh: entry + tol,

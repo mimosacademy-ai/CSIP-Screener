@@ -6,11 +6,12 @@
 import { TF_LABEL, type Direction, type Timeframe } from "@/lib/config";
 import { analyzeTimeframe, type TfAnalysis } from "@/lib/indicators";
 import { getCandles } from "./candles";
+import { regimeOf, type Regime } from "./regime";
 import { buildSeries, emaSideAt, readLeg, type LegState } from "./confluence";
 import type { AppSettings } from "@/lib/config";
 
 /** Snapshot of one frame plus what the strategy needs from it. */
-export type FrameAnalysis = TfAnalysis & { legs: Record<Direction, LegState>; emaSide: number };
+export type FrameAnalysis = TfAnalysis & { legs: Record<Direction, LegState>; emaSide: number; regime: Regime };
 
 export type MtfMatrixRow = {
   tf: Timeframe;
@@ -28,6 +29,7 @@ export type MtfMatrixRow = {
   macd: { macd: number; signal: number; histogram: number; direction: string };
   atr: { value: number; pctOfPrice: number };
   stale: boolean;
+  gaps: number;
 };
 
 export type MtfResult = {
@@ -95,7 +97,9 @@ export async function analyzeMultiTimeframe(
         ...snapshot,
         legs: { LONG: readLeg(series, last, "LONG", settings), SHORT: readLeg(series, last, "SHORT", settings) },
         emaSide: emaSideAt(series, last, settings.confluence.emaWarmupBars),
+        regime: "UNKNOWN",
       };
+      a.regime = regimeOf(a.legs.LONG.features);
     } catch (err) {
       failures.push(`${tf}: indicator error ${(err as Error).message}`);
       continue;
@@ -149,6 +153,7 @@ export async function analyzeMultiTimeframe(
       },
       atr: { value: a.atr.value, pctOfPrice: a.atr.pctOfPrice },
       stale: res.stale,
+      gaps: res.gaps,
     });
   }
 
@@ -191,7 +196,7 @@ export async function analyzeMultiTimeframe(
       evaluated,
       criticalConflict,
       htfBias,
-      summary: `${bullishVotes}/${evaluated} bullish · ${bearishVotes}/${evaluated} bearish · ${neutralVotes}/${evaluated} neutral (1D: ${htf?.direction ?? "NO_DATA"}, 4H: ${h4?.direction ?? "NO_DATA"})`,
+      summary: `${bullishVotes}/${evaluated} bullish, ${bearishVotes}/${evaluated} bearish, ${neutralVotes}/${evaluated} neutral (1D: ${htf?.direction ?? "NO_DATA"}, 4H: ${h4?.direction ?? "NO_DATA"})`,
     },
     provider,
     ...(failures.length ? { failures } : {}),

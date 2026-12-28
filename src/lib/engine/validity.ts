@@ -30,6 +30,7 @@ export type StoredSignal = {
   maxFavorableR: number | null;
   maxAdverseR: number | null;
   trailDistance?: number | null;
+  maxHoldMs?: number | null;
 };
 
 const ms = (d: Date | string | null | undefined): number | null => (d ? new Date(d).getTime() : null);
@@ -46,7 +47,7 @@ export function planOf(sig: StoredSignal, s: AppSettings): TradePlan {
     tp: [sig.tp1, sig.tp2, sig.tp3],
     confirmedMs,
     entryExpiresMs: ms(sig.expiresAt) ?? confirmedMs + s.entryExpiryCandles * step,
-    maxHoldMs: s.maxHoldBars * step,
+    maxHoldMs: sig.maxHoldMs ?? s.maxHoldBars * step,
     trail: sig.trailDistance ?? null,
   };
 }
@@ -92,7 +93,8 @@ const REASONS: Record<EntryStatus, string> = {
   ACTIVE: "Entry filled; the stop and targets are live.",
   MISSED_ENTRY: "Price reached TP1 without trading in the entry zone.",
   EXPIRED: "The entry window closed before price came back to the zone.",
-  INVALIDATED: "Price reached the stop level before entry.",
+  INVALIDATED: "Price reached the stop level, or structure turned, before entry.",
+  CANCELLED: "Withdrawn before entry.",
   TP1_HIT: "TP1 reached: half closed, stop moved to entry.",
   TP2_HIT: "TP2 reached: a quarter still open, stop at entry.",
   TP3_HIT: "TP3 reached: fully closed.",

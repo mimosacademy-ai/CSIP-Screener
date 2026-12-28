@@ -72,3 +72,37 @@ export function LivePrice({ symbol, fallback }: { symbol: string; fallback: numb
     </span>
   );
 }
+
+/** TRENDING_UP becomes "Trending up". */
+export const words = (v: string | null | undefined) => {
+  if (!v) return "–";
+  const t = v.replace(/_/g, " ").toLowerCase();
+  return t.charAt(0).toUpperCase() + t.slice(1);
+};
+export const ago = (ms: number | null | undefined) => {
+  if (ms === null || ms === undefined) return "–";
+  const s = Math.max(0, Math.round(ms / 1000));
+  return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m` : s < 86_400 ? `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m` : `${Math.floor(s / 86_400)}d`;
+};
+const VALIDITY_TONE: Record<string, string> = { "VALID TO ENTER": "bull", ACTIVE: "bull", "WAITING FOR ENTRY": "pending", "NO LIVE DATA": "pending", INVALIDATED: "bear" };
+export const Validity = ({ v, title }: { v: string; title?: string }) => (
+  <span className={`badge badge-${VALIDITY_TONE[v] ?? "neutral"}`} title={title}>
+    {words(v)}
+  </span>
+);
+const STANCE_TONE: Record<string, string> = { LONG: "bull", SHORT: "bear", ALLOWED: "bull", VETO: "bear", REJECT: "bear" };
+export const Stance = ({ v }: { v: string }) => <span className={`badge badge-${STANCE_TONE[v] ?? "neutral"}`}>{v === "LONG" ? "▲ Long" : v === "SHORT" ? "▼ Short" : words(v)}</span>;
+
+export function Figure({ k, v, note, cls = "" }: { k: string; v: string; note?: string; cls?: string }) {
+  return (
+    <div>
+      <dt className="text-muted">{k}</dt>
+      <dd>
+        <span className={`text-[20px] font-semibold ${cls}`} style={{ fontStretch: "88%" }}>
+          {v}
+        </span>
+        {note && <span className="block text-[13px] text-muted">{note}</span>}
+      </dd>
+    </div>
+  );
+}

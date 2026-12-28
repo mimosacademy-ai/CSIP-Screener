@@ -150,8 +150,8 @@ export function WaveTrendPanel({
     <div className="panel-2 p-2">
       <div className="flex items-baseline gap-3 mb-1">
         <span className="text-[13px] text-muted">WaveTrend (WT1 / WT2)</span>
-        <span className="text-[13px]">WT1 {wt1Val?.toFixed(2) ?? "—"} · WT2 {wt2Val?.toFixed(2) ?? "—"}</span>
-        <span className="text-[12px] text-muted ml-auto">OB {obLevel} · OS {osLevel} · VuManChu defaults 9/12/3</span>
+        <span className="text-[13px]">WT1 {wt1Val?.toFixed(2) ?? "—"}, WT2 {wt2Val?.toFixed(2) ?? "—"}</span>
+        <span className="text-[12px] text-muted ml-auto">Overbought {obLevel}, oversold {osLevel}</span>
       </div>
       <svg viewBox={`0 0 ${W} ${H}`} style={{ width: "100%", height: "auto", display: "block" }}>
         <rect x={0} y={y(obLevel)} width={W - 44} height={Math.max(0, y(osLevel) - y(obLevel))} fill="rgba(125,180,230,0.06)" />

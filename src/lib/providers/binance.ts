@@ -24,6 +24,7 @@
  * provider reports `turnoverSource` so the UI can disclose it.
  */
 import { TF_MS, type Timeframe } from "@/lib/config";
+import { finite, levels, readBook, spreadPct, type MarketFlow } from "./flow";
 import { fetchJson, pooledMap, sleep } from "./http";
 import { parseKlineCsv, readZip, type CsvRow } from "./zip";
 import {
@@ -509,6 +510,38 @@ async function getKlines(args: { symbol: string; tf: Timeframe; startMs?: number
   });
 }
 
+async function listSpreads(): Promise<Map<string, number>> {
+  const rows = await fapiFetch<Array<{ symbol: string; bidPrice: string; askPrice: string }>>("/fapi/v1/ticker/bookTicker", {}, 6);
+  return new Map(
+    rows.flatMap((t): Array<[string, number]> => {
+      const spread = spreadPct(Number(t.bidPrice), Number(t.askPrice));
+      return spread === null ? [] : [[t.symbol, spread]];
+    }),
+  );
+}
+
+type Premium = { lastFundingRate: string; markPrice: string; time: number };
+
+async function getFundingRate(symbol: string): Promise<number | null> {
+  return finite((await fapiFetch<Premium>("/fapi/v1/premiumIndex", { symbol }, 6)).lastFundingRate);
+}
+
+/** Futures endpoints only: the spot book is never used in its place. */
+async function getFlow(symbol: string): Promise<MarketFlow> {
+  const [book, premium, oi] = await Promise.all([
+    fapiFetch<{ bids: Array<[string, string]>; asks: Array<[string, string]>; E?: number }>("/fapi/v1/depth", { symbol, limit: 100 }, 6),
+    fapiFetch<Premium>("/fapi/v1/premiumIndex", { symbol }, 6).catch(() => null),
+    fapiFetch<{ openInterest: string }>("/fapi/v1/openInterest", { symbol }, 6).catch(() => null),
+  ]);
+  const mark = finite(premium?.markPrice);
+  const contracts = finite(oi?.openInterest);
+  return {
+    exchange: "BINANCE", instrument: "USDT_PERPETUAL", symbol, ...readBook(levels(book.bids), levels(book.asks)),
+    fundingRate: finite(premium?.lastFundingRate), turnover24h: null, openInterestUsd: mark !== null && contracts !== null ? mark * contracts : null,
+    exchangeTimeMs: finite(book.E), receivedAtMs: Date.now(),
+  };
+}
+
 export const binanceProvider: MarketProvider = {
   id: "BINANCE",
   label: "Binance USD-M futures (USDT perpetuals)",
@@ -517,6 +550,9 @@ export const binanceProvider: MarketProvider = {
   listInstruments,
   listTickers,
   getKlines,
+  getFundingRate,
+  listSpreads,
+  getFlow,
 };
 
 export const binanceInternal = { restKlines, visionArchives, restTickers, restInstruments };

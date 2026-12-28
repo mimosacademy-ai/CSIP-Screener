@@ -22,7 +22,7 @@ export async function PUT(req: Request) {
     return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
   }
   const { patch, rejected } = sanitizeSettingsPatch(body);
-  const errors = validateWeights((patch.weights ?? (await getSettings()).weights) as never);
+  const errors = validateWeights((patch.scoreWeights ?? (await getSettings()).scoreWeights) as never);
   if (rejected.length || errors.length) {
     return NextResponse.json({ error: "Settings rejected", rejected, errors }, { status: 422 });
   }

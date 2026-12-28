@@ -1,12 +1,21 @@
 /** Copies of the signal records: a JSON file that can be restored, and a CSV to read. */
-import { asc, eq, getTableColumns } from "drizzle-orm";
+import { asc, eq, getTableColumns, getTableName, sql } from "drizzle-orm";
+import type { PgTable } from "drizzle-orm/pg-core";
 import { db } from "@/db";
-import { signals, tradingPresets } from "@/db/schema";
+import {
+  agentAssessments, agentDebates, improvementProposals, lifecycleEvents, marketSnapshots, modelInvocations, paperTrades, riskDecisions, signalCandidates, signals, strategyEvents, strategyVersions, tradeReviews, tradingPresets,
+  validationRuns,
+} from "@/db/schema";
 import { getSettings, saveSettings } from "@/lib/settings";
 import { sanitizeSettingsPatch } from "@/lib/settings-validator";
 
 type SignalRecord = typeof signals.$inferSelect;
-export type Backup = { app: "confluence"; format: 1; createdAt: string; settings: unknown; customPreset: unknown; signals: Array<Record<string, unknown>> };
+export type Backup = { app: "confluence"; format: 1; createdAt: string; settings: unknown; customPreset: unknown; signals: Array<Record<string, unknown>>; records?: Record<string, Array<Record<string, unknown>>> };
+
+/** The panel's records, parents before children. */
+const RECORDS = {
+  strategyVersions, strategyEvents, signalCandidates, marketSnapshots, agentAssessments, agentDebates, riskDecisions, lifecycleEvents, paperTrades, tradeReviews, improvementProposals, validationRuns, modelInvocations,
+} satisfies Record<string, PgTable>;
 
 export async function exportBackup(): Promise<Backup> {
   const rows = await db.select().from(signals).orderBy(asc(signals.detectedAt));
@@ -18,16 +27,19 @@ export async function exportBackup(): Promise<Backup> {
     settings: await getSettings(),
     customPreset: custom?.configuration ?? null,
     signals: rows.map(({ id: _id, ...r }) => r),
+    records: Object.fromEntries(await Promise.all(Object.entries(RECORDS).map(async ([name, table]) => [name, await db.select().from(table as PgTable)] as const))),
   };
 }
 
 /** Known columns only, with dates turned back into dates. Null when the row is not a signal. */
-export function readSignal(raw: unknown): typeof signals.$inferInsert | null {
+export const readSignal = (raw: unknown) => readRow(signals, raw, true) as typeof signals.$inferInsert | null;
+
+function readRow(table: PgTable, raw: unknown, dropId = false): Record<string, unknown> | null {
   if (typeof raw !== "object" || raw === null) return null;
   const out: Record<string, unknown> = {};
-  for (const [name, column] of Object.entries(getTableColumns(signals))) {
+  for (const [name, column] of Object.entries(getTableColumns(table))) {
     const value = (raw as Record<string, unknown>)[name];
-    if (name === "id" || value === undefined) continue;
+    if ((dropId && name === "id") || value === undefined) continue;
     if (value === null) {
       if (column.notNull) return null;
       out[name] = null;
@@ -39,12 +51,12 @@ export function readSignal(raw: unknown): typeof signals.$inferInsert | null {
     else if (column.dataType === "string" && typeof value !== "string") return null;
     else out[name] = value;
   }
-  const missing = Object.entries(getTableColumns(signals)).some(([name, c]) => c.notNull && !c.hasDefault && !(name in out));
-  return missing ? null : (out as typeof signals.$inferInsert);
+  const missing = Object.entries(getTableColumns(table)).some(([name, c]) => c.notNull && !c.hasDefault && !(name in out));
+  return missing ? null : out;
 }
 
 /** Adds the signals that are not here yet. Nothing already recorded is changed. */
-export async function restoreBackup(raw: unknown): Promise<{ added: number; known: number; invalid: number; settings: boolean }> {
+export async function restoreBackup(raw: unknown): Promise<{ added: number; known: number; invalid: number; settings: boolean; records: boolean }> {
   const file = raw as Partial<Backup> | null;
   if (file?.app !== "confluence" || file.format !== 1 || !Array.isArray(file.signals)) throw new Error("This is not a Confluence backup file.");
   const rows = file.signals.map(readSignal);
@@ -55,6 +67,7 @@ export async function restoreBackup(raw: unknown): Promise<{ added: number; know
   for (let i = 0; i < valid.length; i += 200) {
     added += (await db.insert(signals).values(valid.slice(i, i + 200)).onConflictDoNothing({ target: signals.signalId }).returning({ id: signals.id })).length;
   }
+  const records = await restoreRecords(file.records);
   let settings = false;
   if (!existing && typeof file.customPreset === "object" && file.customPreset !== null) {
     await db
@@ -69,7 +82,30 @@ export async function restoreBackup(raw: unknown): Promise<{ added: number; know
       settings = true;
     }
   }
-  return { added, known: valid.length - added, invalid: rows.length - valid.length, settings };
+  return { added, known: valid.length - added, invalid: rows.length - valid.length, settings, records };
+}
+
+/**
+ * The panel's records refer to each other by number, so they are only restored where there
+ * are none yet, all together or not at all.
+ */
+async function restoreRecords(file: Backup["records"]): Promise<boolean> {
+  if (typeof file !== "object" || file === null) return false;
+  const [used] = await db.select({ id: signalCandidates.signalId }).from(signalCandidates).limit(1);
+  if (used) return false;
+  return db.transaction(async (tx) => {
+    let any = false;
+    for (const [name, table] of Object.entries(RECORDS) as Array<[string, PgTable]>) {
+      const raw = Array.isArray(file[name]) ? file[name] : [];
+      const rows = raw.map((r) => readRow(table, r));
+      if (rows.some((r) => r === null)) throw new Error(`The ${name} records in this file are damaged. Nothing of the panel was restored.`);
+      for (let i = 0; i < rows.length; i += 200) await tx.insert(table).values(rows.slice(i, i + 200) as never).onConflictDoNothing();
+      any ||= rows.length > 0;
+      const id = getTableColumns(table).id;
+      if (id?.dataType === "number") await tx.execute(sql`select setval(pg_get_serial_sequence(${getTableName(table)}, 'id'), greatest((select coalesce(max(id), 0) from ${table}), 1))`);
+    }
+    return any;
+  });
 }
 
 const CSV: Array<[string, (r: SignalRecord) => unknown]> = [

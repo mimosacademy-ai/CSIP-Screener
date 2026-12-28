@@ -12,7 +12,7 @@ export const dynamic = "force-dynamic";
 
 /**
  * V3 ranked signal scanner.
- * Default ordering: rating bucket (A>B>C) -> score desc -> VALID_ENTRY first ->
+ * Default ordering: rating (A+, A, B) -> score desc -> VALID_ENTRY first ->
  * risk-reward desc -> freshness desc. Filters are applied in SQL; entry validity is
  * recomputed from the cached live price (no indicator recompute).
  */
@@ -23,7 +23,7 @@ export async function GET(req: Request) {
 
   const conds: SQL[] = [inArray(signalsTable.status, OPEN_SIGNAL_STATUSES)];
   const rating = url.searchParams.get("rating");
-  if (rating && ["A", "B", "C"].includes(rating)) conds.push(eq(signalsTable.rating, rating));
+  if (rating && ["A+", "A", "B"].includes(rating)) conds.push(eq(signalsTable.rating, rating));
   const direction = url.searchParams.get("direction");
   if (direction && ["LONG", "SHORT"].includes(direction)) conds.push(eq(signalsTable.direction, direction));
   const tf = url.searchParams.get("tf");
@@ -56,7 +56,7 @@ export async function GET(req: Request) {
     .from(signalsTable)
     .where(and(...conds))
     .orderBy(
-      sql`case ${signalsTable.rating} when 'A' then 0 when 'B' then 1 when 'C' then 2 else 3 end`,
+      sql`case ${signalsTable.rating} when 'A+' then 0 when 'A' then 1 when 'B' then 2 else 3 end`,
       desc(signalsTable.score),
       desc(signalsTable.rrTp1),
       desc(signalsTable.detectedAt),
@@ -131,9 +131,9 @@ export async function GET(req: Request) {
   );
 
   const counts = {
+    "A+": enriched.filter((r) => r.rating === "A+").length,
     A: enriched.filter((r) => r.rating === "A").length,
     B: enriched.filter((r) => r.rating === "B").length,
-    C: enriched.filter((r) => r.rating === "C").length,
     validEntries: enriched.filter((r) => r.entryStatus === "VALID_ENTRY" || r.entryStatus === "TRIGGERED" || r.entryStatus === "ACTIVE").length,
     waiting: enriched.filter((r) => r.entryStatus === "WAITING_FOR_ENTRY").length,
     invalidated: enriched.filter((r) => ["MISSED_ENTRY", "EXPIRED", "INVALIDATED"].includes(r.entryStatus)).length,
@@ -145,8 +145,8 @@ export async function GET(req: Request) {
     count: ranked.length,
     counts,
     preset: { id: preset.id, name: preset.name, version: preset.version, entryToleranceAtr: preset.entryToleranceAtr, expiryCandles: preset.expiryCandles, minRating: preset.minRating, minRiskReward: preset.minRiskReward },
-    ranking: "rating bucket (A>B>C) -> score desc -> VALID_ENTRY first -> risk-reward desc -> freshness desc",
-    ratingModel: { A: "80-100 strong", B: "65-79 moderate", C: "50-64 weak/developing", below50: "WAIT / LOW CONFIDENCE (not actionable)" },
+    ranking: "rating (A+, A, B) -> score desc -> VALID_ENTRY first -> risk-reward desc -> freshness desc",
+    ratingModel: { "A+": "90-100", A: "80-89", B: "70-79", NONE: "below 70, not actionable" },
     disclaimer: "Rating measures technical setup quality; it is NOT a win probability. Historical win rate is a separate statistic with its own sample size.",
   });
 }

@@ -1,9 +1,12 @@
 # Confluence
 
-Scans Pionex USDT perpetuals on 1h and 4h for setups where two indicators
-agree, **Ultimate SMC** and **VuManChu Cipher B**, confirmed by EMA200, MACD,
-ASI(10) and ATR(14). It shows signals, follows each one on paper and backtests
-the same rules. It never places orders and needs no exchange key.
+Scans the most traded USDT perpetual futures on M15 for long and short setups
+where two indicators agree, **Ultimate SMC** and **VuManChu Cipher B**, confirmed
+by EMA200, MACD, ASI(10) and ATR(14). A panel of eight agents judges each setup,
+a risk manager can veto it, and every approved signal is followed on a paper
+account. It never places orders and needs no exchange key.
+
+**No edge is proven yet.** See [What the evidence says](#what-the-evidence-says).
 
 ## Run it
 
@@ -23,6 +26,12 @@ Open http://localhost:3000. The first scan starts by itself; later scans run
 every 5 minutes while the server is up. The build downloads the Archivo font
 from Google Fonts, so it needs internet access.
 
+To run the app in Docker as well:
+
+```bash
+APP_PASSWORD=choose-one docker compose --profile app up -d --build
+```
+
 ## Put it online
 
 [Deploy to Render](https://render.com/deploy?repo=https://github.com/mimosacademy-ai/csip-screener)
@@ -32,11 +41,29 @@ Environment page. On the free plans the app sleeps after 15 minutes without
 visitors, which stops scanning, and the database expires after 30 days.
 
 On any other host, set `DATABASE_URL` and `APP_PASSWORD`. Without
-`APP_PASSWORD` anyone who can reach the app can change its settings.
+`APP_PASSWORD` anyone who can reach the app can change its settings; testing,
+approving and rolling back strategy versions stay switched off until it is set.
 
-## The strategy
+## How a signal is made
 
-A signal is published on a closed candle only when all of these hold:
+1. **Universe.** Every 30 minutes the 30 most traded pairs are picked again. Pairs with little volume, a spread above 0.08%, no price, or another quote currency are left out.
+2. **Screen.** Closed M15, H1, H4 and 1D candles are checked by fixed rules (below). Nothing goes further unless every rule holds, so most scans cost no AI call.
+3. **Snapshot.** All numbers for the setup are frozen with exchange, instrument type, symbol and time. Every agent reads that same snapshot.
+4. **Assessments.** Market, technical, smart money, order flow and timeframe analysts each give a side, a confidence and their evidence, without seeing each other.
+5. **Debate.** Only when two of them strongly disagree. Limited rounds, all recorded.
+6. **Risk manager.** Fixed limits: reward at least 1.5 after costs, 0.5% of paper equity per position, daily loss, open positions, spread, depth, fresh data. A veto is final.
+7. **Chief strategist.** Approved, watchlist, rejected or wait for confirmation. It cannot overrule a veto.
+8. **Paper trade.** Approved signals are published, filled on paper, managed and closed. When one candle touches both the stop and a target, the stop counts.
+9. **Review.** Every closed or cancelled signal is reviewed. One loss never changes a rule.
+
+Without `ANTHROPIC_API_KEY` every agent works by fixed rules. With it, Claude
+writes the assessments and the final decision; it can hold a setup back but not
+get one past the screen or the risk manager. Its answers must cite fields of the
+snapshot, and an answer with a number that is not there is thrown away and
+replaced by the rules. If Claude is down or the daily budget is used up, the
+rules continue.
+
+### The rules
 
 | Condition | Long (short is the mirror image) |
 |---|---|
@@ -48,60 +75,105 @@ A signal is published on a closed candle only when all of these hold:
 | ATR(14) | volatility inside the allowed band |
 | Higher timeframes | price above EMA200 on 1h and 4h (for 15m), 4h (for 1h), 1D (for 4h) |
 | Stop distance | swept level plus 0.5 ATR, between 1 and 3 ATR away |
-| Reward after costs | at least 2R at TP3 after fees, slippage and funding |
-| Score | at least 75 of 100 |
+| Reward after costs | at least 1.5R at the last target |
+| Score | at least 70 of 100 |
 
-Half closes at TP1 (1R). The stop of the other half moves to entry, then follows
-the best price at 3 ATR. At most two signals are open in one direction; when more
-qualify at once, the highest scores get the places. A setup not entered within 4 candles expires. When one candle
-touches both the stop and a target, the stop counts. These are the Intraday
-values; Scalper, Swing and Custom differ, and all can be changed in Settings.
+These are the Scalper values. Intraday, Swing and Custom differ, and all can be
+changed in Settings. Half closes at TP1 (1R); the stop of the other half moves
+to entry, then follows the best price at 3 ATR.
 
-Defaults that were tested on about 400 days of 1h and four years of 4h candles,
-chosen on the older 65% and checked once on the rest:
+The score adds timeframe alignment (20), structure (20), momentum (15), volume
+and order flow (15), entry (15) and risk (15). A+ starts at 90, A at 80, B at 70.
+It measures how complete a setup is. It is not a probability of winning, and
+neither is agreement between agents.
 
-| Choice | Why |
-|---|---|
-| 1h and 4h, not 15m | 15m had the weakest backtest |
-| Trailing stop of 3 ATR after TP1 | a little better than TP2 and TP3 on 1h, no clear difference on 4h |
-| Two signals per direction | smaller worst losing run in both periods |
-| Crypto only | keeps one kind of market in the record; older data showed no clear difference |
-| Funding and open interest are not conditions | neither helped on new data; funding is recorded with each signal |
+## Data
 
-None of this shows an edge over chance yet. The differences are small.
+Binance USDT-M futures come first, then Bybit, Pionex and OKX. When the main
+exchange fails, the next one takes over and the dashboard names it; the main one
+returns after five minutes without a fault. Candles of two exchanges are never
+mixed, and Binance Spot is never used in place of Futures. While data is stale
+or has gaps, no signal is shown as valid to enter.
 
-The score measures how complete a setup is. It is not a probability of winning.
+## Changing the strategy
+
+The Learning Lab is the only way to a new version. A change needs a recurring
+pattern over at least 20 closed trades, or your own proposal. It then passes
+through research, proposed, backtested, paper validated and approved. The tests
+compare it with the running version on later data it was not chosen on, on
+several windows, with neighbouring values and with higher costs, then on paper.
+Nothing becomes active until you approve it, and you can roll back at any time.
+Closed trades are never edited.
+
+## MCP tools
+
+`POST /api/mcp` offers read-only tools to Claude and other MCP clients. In
+production it stays off until `MCP_AUTH_TOKEN` is set; send it as a bearer
+token. There is no tool that trades, changes settings, runs SQL or shows a
+secret. The MCP tools page lists them.
+
+## What the evidence says
+
+The rules above, replayed on real Pionex M15 candles of 25 pairs from
+19 September to 28 December 2026, after fees, slippage and funding:
+
+| Period | Trades | Average per trade | Win rate | Profit factor |
+|---|---|---|---|---|
+| All 100 days | 210 | -0.06R | 52% | 0.90 |
+| First 70 days | 165 | -0.06R | 51% | 0.90 |
+| Last 30 days | 45 | -0.05R | 58% | 0.89 |
+
+The likely range of the average is -0.21R to +0.14R, so it may be a small loss or
+a small gain. Trades at random times in the same direction did as well or better
+in 34% of draws. That is not an edge.
+
+Setups scoring 80 or more did better than the rest in the first 70 days (+0.16R
+against -0.30R) but not in the last 30 (-0.07R against -0.03R), so the minimum
+score was left at 70. No setting was chosen from this test.
+
+An earlier study on about 400 days of 1h and four years of 4h candles set the
+trailing stop (3 ATR after TP1), the limit of two signals per direction and
+crypto only. M15 had the weakest result of the three timeframes there too.
 
 ## Where things are
 
-| File | Holds |
+| Path | Holds |
 |---|---|
-| `src/lib/indicators/` | the two Pine scripts and the confirmations, in TypeScript |
-| `src/lib/engine/confluence.ts` | the strategy, shared by scanner and backtest |
-| `src/lib/engine/trade.ts` | entry, stop, targets and costs, shared by both |
-| `src/lib/engine/replay.ts` | the backtest |
-| `src/lib/engine/chance.ts` | the backtest's comparison with the same trades at other times |
-| `src/lib/engine/v3scanner.ts` | the live scanner and signal tracking |
-| `src/lib/screener.ts` | the screener's filters, sorting and CSV |
-| `src/lib/providers/` | Pionex (default), Binance, Bybit, OKX |
+| `src/lib/indicators/` | the two Pine scripts and the confirmations. `adapters.ts` is the list; a new indicator is one more entry there |
+| `src/lib/engine/confluence.ts`, `score.ts` | the rules and the score, shared by scanner and backtest |
+| `src/lib/engine/lifecycle.ts`, `trade.ts`, `paper.ts` | states of a signal, exits and costs, the paper account |
+| `src/lib/engine/v3scanner.ts`, `scheduler.ts` | the live scanner and its timing |
+| `src/lib/engine/replay.ts`, `chance.ts` | the backtest, and its comparison with random entry times |
+| `src/lib/agents/` | roles, fixed rules, Claude calls, debate, risk manager, strategist |
+| `src/lib/learning/` | reviews, patterns, validation, versions |
+| `src/lib/providers/` | Binance, Bybit, Pionex, OKX and the switch between them |
 
 ## Tests
 
-`npm test` runs the strategy and indicator tests offline. `npm run test:scanner`
-and `npm run test:integration` use the database and live exchange data;
-`test:scanner` writes real scan results to the database in `.env`.
+`npm test` runs offline. The others need a database, and scanner and integration
+also need live exchange data; `test:scanner` writes real scan results to the
+database in `.env`.
+
+| Command | Checks |
+|---|---|
+| `npm test` | strategy, lifecycle, indicators, agents |
+| `npm run test:e2e` | a setup from panel to paper trade to review, vetoes, versions, lost data, reconnection, backup. Runs only on a database whose name ends in `_test`, and empties it |
+| `npm run test:scanner` | a real scan |
+| `npm run test:integration` | real exchange data |
 
 ## Keep it running
 
-- **Always on.** For scanning around the clock use plans that do not sleep, for the app and for the database.
+- **Always on.** For scanning around the clock use plans that do not sleep, for the app and for the database. Run one scanning copy; set `DISABLE_SCHEDULER=1` on others.
 - **Alerts.** Set `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` on the server; Settings has the steps and a test button. You get signals, exits, and a warning when no scan has finished for 15 minutes.
 - **Uptime monitor.** `/api/health?scan=1` answers 503 when scans have stopped and needs no password. A server that is down cannot send its own warning, so let an outside monitor check this.
-- **Backup.** Settings downloads a file that a new, empty database can be restored from. With Telegram connected, a copy is sent there every day. History exports CSV.
+- **Backup.** Settings downloads a file that a new, empty database can be restored from, with the panel, paper and learning records. With Telegram connected, a copy is sent there every day. History exports CSV.
+- **Database changes.** The start command runs `npm run db:push`, which so far only adds tables and columns. Take a backup and review the change before deploying anything that removes or renames one.
 
 ## Limits
 
 - Fees (0.06% per side), slippage (0.03% per side) and funding (0.01% per trade) are estimates. Set your own in Settings.
-- Pionex keeps about 10,000 candles per timeframe, so 15m backtests reach back roughly 100 days.
+- Paper fills assume the price reached was available. A real order can do worse.
+- Pionex keeps about 10,000 candles per timeframe, so M15 backtests there reach back roughly 100 days.
+- Backtests have no order book, open interest or agent panel, and treat each pair on its own; live scores include order flow, so the two are not identical.
 - Pairs are picked by today's volume, which flatters older backtest periods.
-- Pionex also lists tokenised stocks and commodities (GOOGLX, XAU). They are off by default and told apart by name (`src/lib/markets.ts`), so a new listing can land in the wrong group.
-- Backtests treat each pair on its own; the limit on signals open at once is not applied there.
+- Pionex also lists tokenised stocks and commodities. They are off by default and told apart by name (`src/lib/markets.ts`), so a new listing can land in the wrong group.

@@ -5,7 +5,7 @@ import { backtestJobs, backtestResults, instruments } from "@/db/schema";
 import { MIN_SAMPLE, runningJobId, startBacktestJob } from "@/lib/engine/backtest";
 import { activePresetId, getEffectiveSettings } from "@/lib/engine/presets";
 import { mergeRuns, summarize, type BacktestMetrics, type ReplayTrade } from "@/lib/engine/replay";
-import { STRATEGY_VERSION, type Timeframe } from "@/lib/config";
+import type { Timeframe } from "@/lib/config";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 300;
@@ -24,7 +24,7 @@ export async function GET(req: Request) {
     eq(backtestResults.entryTf, tf),
     eq(backtestResults.periodDays, days),
     eq(backtestResults.presetId, activePresetId()),
-    eq(backtestResults.strategyVersion, STRATEGY_VERSION),
+    eq(backtestResults.strategyVersion, settings.strategyVersion),
   ];
   if (symbol) conds.push(eq(backtestResults.symbol, symbol));
   const stored = await db.select().from(backtestResults).where(and(...conds)).orderBy(desc(backtestResults.sampleSize));

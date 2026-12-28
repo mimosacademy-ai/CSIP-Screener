@@ -11,16 +11,16 @@ type Tool = {
 
 export default function McpPage() {
   const [tools, setTools] = useState<Tool[]>([]);
-  const [meta, setMeta] = useState<Record<string, unknown> | null>(null);
+  const [ready, setReady] = useState<boolean | null>(null);
   const [result, setResult] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
 
   useEffect(() => {
-    void fetch("/api/mcp", { cache: "no-store" })
+    void fetch("/api/tools", { cache: "no-store" })
       .then((r) => r.json())
       .then((j) => {
         setTools((j.tools ?? []) as Tool[]);
-        setMeta(j);
+        setReady(Boolean(j.ready));
       });
   }, []);
 
@@ -28,13 +28,13 @@ export default function McpPage() {
     setBusy(name);
     setResult(null);
     try {
-      const res = await fetch("/api/mcp", {
+      const res = await fetch("/api/tools", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
+        body: JSON.stringify({ name, arguments: args }),
       });
       const j = await res.json();
-      const text = j?.result?.content?.[0]?.text ?? j?.error?.message ?? JSON.stringify(j, null, 2);
+      const text = j.ok ? JSON.stringify(j.data, null, 2) : (j.error ?? "The tool did not answer.");
       setResult(text);
     } catch (err) {
       setResult(`Error: ${(err as Error).message}`);
@@ -44,19 +44,12 @@ export default function McpPage() {
   };
 
   return (
-    <div className="p-3 space-y-3">
-      <div className="panel p-3 text-[13px]">
-        <div className="text-muted mb-1">MCP server · read-only</div>
-        <div className="text-muted">
-          Protocol {String(meta?.protocolVersion ?? "")} · server {String((meta?.serverInfo as { name?: string } | undefined)?.name ?? "")} · auth{" "}
-          {String(meta?.auth ?? "")}
-        </div>
-        <div className="text-muted mt-1">
-          Tools are read-only: no order execution, no withdrawals, no account management, no arbitrary SQL, no shell or secret access. Every call is
-          validated, rate-limited (60/min/tool) and audited. Set MCP_AUTH_TOKEN to require bearer authentication.
-        </div>
+    <div className="page space-y-6">
+      <div className="max-w-[80ch]">
+        <h1>Tools for Claude</h1>
+        <p className="text-muted">Claude can read this system through the address /api/mcp with a bearer token. Every tool only reads: none can place an order, change a setting or run a query of its own.</p>
+        {ready !== null && <p className={ready ? "bull" : "pending"}>{ready ? "A token is set, so Claude can connect." : "No token is set. Add MCP_AUTH_TOKEN on the server to let Claude connect."}</p>}
       </div>
-
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-3">
         <div className="panel p-2 space-y-1">
           {tools.map((t) => (
@@ -64,9 +57,8 @@ export default function McpPage() {
               <div className="flex items-center gap-2">
                 <span className="text-[12px] font-medium">{t.title}</span>
                 <code className="text-[12px] text-muted">{t.name}</code>
-                <span className="badge badge-bull">READ ONLY</span>
                 <button className="btn ml-auto" onClick={() => void call(t.name, buildDefaults(t))} disabled={busy === t.name}>
-                  {busy === t.name ? "Running…" : "Execute"}
+                  {busy === t.name ? "Running…" : "Try"}
                 </button>
               </div>
               <div className="text-[12px] text-muted mt-1 leading-relaxed">{t.description}</div>
@@ -79,8 +71,8 @@ export default function McpPage() {
           ))}
         </div>
         <div className="panel p-3">
-          <div className="text-[13px] text-muted mb-2">Tool result</div>
-          <pre className="text-[12px] whitespace-pre-wrap max-h-[60vh] overflow-auto">{result ?? "Execute a tool to inspect its real output."}</pre>
+          <div className="text-muted mb-2">Answer</div>
+          <pre className="text-[12px] whitespace-pre-wrap max-h-[60vh] overflow-auto">{result ?? "Choose Try on a tool to see its real answer."}</pre>
         </div>
       </div>
     </div>

@@ -1,5 +1,5 @@
 /**
- * Live data tests against the active exchange (Pionex by default) and the
+ * Live data tests against the active exchange (Pionex where Binance is blocked) and the
  * database. Run: npm run test:integration
  */
 import "dotenv/config";
@@ -26,7 +26,7 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const settings = await getEffectiveSettings();
 const reg = await getRegistry();
 console.log(`Exchange: ${reg.active.id} (${reg.activeStatus})`);
-check("the configured exchange is the one in use", reg.active.id === settings.exchange, reg.active.id);
+check("the configured exchange is in use, or a reported replacement is", reg.active.id === settings.exchange ? !reg.failover : reg.failover && reg.activeStatus === "ACTIVE_FALLBACK", reg.active.id);
 
 console.log("Pairs");
 const uni = await refreshUniverse(settings);

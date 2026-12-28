@@ -2,11 +2,11 @@
 import { and, desc, eq, notInArray } from "drizzle-orm";
 import { db } from "@/db";
 import { backtestJobs, backtestResults } from "@/db/schema";
-import { type AppSettings, type Direction, type Timeframe, STRATEGY_VERSION, TF_MS } from "@/lib/config";
+import { type AppSettings, type Direction, type Timeframe, TF_MS } from "@/lib/config";
 import { pooledMap } from "@/lib/providers/http";
 import type { Candle } from "@/lib/providers/types";
 import { getHistoricalCandles } from "./candles";
-import { HTF_CONFIRMATION } from "./confluence";
+import { HTF_CONTEXT } from "./confluence";
 import { activePresetId, getEffectiveSettings } from "./presets";
 import { replay, summarize, type BacktestMetrics, type ReplayResult, type ReplayTrade } from "./replay";
 
@@ -39,7 +39,7 @@ export async function runBacktestForSymbol(
   const load = (t: Timeframe) =>
     getHistoricalCandles(symbol, t, Math.min(settings.backtestMaxBarsPerSymbol, Math.ceil((endMs - startMs) / TF_MS[t]) + warmup), endMs);
 
-  const htfs = HTF_CONFIRMATION[tf];
+  const htfs = HTF_CONTEXT[tf];
   const [candles, ...higher] = await Promise.all([load(tf), ...htfs.map(load)]);
   const htf: Partial<Record<Timeframe, Candle[]>> = Object.fromEntries(htfs.map((t, k) => [t, higher[k]]));
 
@@ -69,7 +69,7 @@ export async function runBacktestForSymbol(
         walkForward: m.segments,
         trades: direction === "BOTH" ? run.trades : null,
         presetId: activePresetId(),
-        strategyVersion: STRATEGY_VERSION,
+        strategyVersion: settings.strategyVersion,
         dataFromMs: fromMs,
         dataToMs: toMs,
         computedAt: new Date(),
@@ -111,7 +111,7 @@ export async function startBacktestJob(params: JobParams): Promise<{ jobId: numb
     .insert(backtestJobs)
     .values({
       status: "RUNNING",
-      params: { periodDays, entryTf, preset: activePresetId(), strategyVersion: STRATEGY_VERSION },
+      params: { periodDays, entryTf, preset: activePresetId(), strategyVersion: settings.strategyVersion },
       symbols: params.symbols,
       total: params.symbols.length,
     })
@@ -146,7 +146,7 @@ export async function startBacktestJob(params: JobParams): Promise<{ jobId: numb
 export type HistoricalReference = { winRate: number; sampleSize: number; periodDays: number };
 
 /** Replay statistics for this exact pair, direction, frame, preset and strategy version. */
-export async function historicalReference(symbol: string, direction: Direction, tf: Timeframe): Promise<HistoricalReference | null> {
+export async function historicalReference(symbol: string, direction: Direction, tf: Timeframe, strategyVersion: string): Promise<HistoricalReference | null> {
   const [row] = await db
     .select()
     .from(backtestResults)
@@ -156,7 +156,7 @@ export async function historicalReference(symbol: string, direction: Direction, 
         eq(backtestResults.direction, direction),
         eq(backtestResults.entryTf, tf),
         eq(backtestResults.presetId, activePresetId()),
-        eq(backtestResults.strategyVersion, STRATEGY_VERSION),
+        eq(backtestResults.strategyVersion, strategyVersion),
       ),
     )
     .orderBy(desc(backtestResults.computedAt))

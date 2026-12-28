@@ -10,8 +10,9 @@ import {
   TF_LABEL,
   ratingForScore,
 } from "@/lib/config";
-import { evaluateConfluence, fmtPrice, HTF_CONFIRMATION, type Gate, type ScorePart } from "./confluence";
+import { evaluateConfluence, fmtPrice, HTF_CONFIRMATION, HTF_CONTEXT, type Gate, type ScorePart } from "./confluence";
 import type { MtfResult } from "./mtf";
+import { NO_FLOW, type FlowInput } from "./score";
 
 export type InstrumentMeta = { symbol: string; tickSize: number; pricePrecision: number };
 export type GateResult = Gate;
@@ -48,6 +49,9 @@ export type CandidateEvaluation = {
   atr: number;
   atrPct: number;
   notes: string[];
+  /** Score inputs the exchange did not supply. */
+  missing: string[];
+  stopAtr: number | null;
 };
 
 export type SignalDecision = {
@@ -87,10 +91,11 @@ export function evaluateCandidate(
   mtf: MtfResult,
   settings: AppSettings,
   meta: InstrumentMeta,
+  flow: FlowInput = NO_FLOW,
 ): CandidateEvaluation {
   const analysis = mtf.analyses[tf];
-  const htf = HTF_CONFIRMATION[tf].map((t) => ({ tf: t, side: mtf.analyses[t]?.emaSide ?? 0 }));
-  const r = evaluateConfluence(analysis.legs[direction], tf, htf, settings);
+  const frame = (t: Timeframe) => ({ tf: t, side: mtf.analyses[t]?.emaSide ?? 0, trend: mtf.analyses[t]?.smc.marketTrend ?? 0 });
+  const r = evaluateConfluence(analysis.legs[direction], tf, HTF_CONFIRMATION[tf].map(frame), settings, flow, HTF_CONTEXT[tf].map(frame));
   const long = direction === "LONG";
   const tick = meta.tickSize;
   // Rounded so that the stop never gets tighter and a target never gets further away.
@@ -128,6 +133,8 @@ export function evaluateCandidate(
     atr: analysis.atr.value,
     atrPct: analysis.atr.pctOfPrice,
     notes: [],
+    missing: r.missing,
+    stopAtr: r.stopAtr,
   };
 }
 
@@ -180,7 +187,7 @@ export function decideSignalForTimeframe(
 }
 
 /** V3 ranking comparator: rating bucket, then score, then entry validity, RR, freshness. */
-export const RATING_ORDER: Record<string, number> = { A: 0, B: 1, C: 2, NONE: 3 };
+export const RATING_ORDER: Record<string, number> = { "A+": 0, A: 1, B: 2, NONE: 3 };
 
 export function compareSignals(
   a: { rating: string; score: number; entryStatus?: string; rrTp1?: number; detectedAtMs?: number },

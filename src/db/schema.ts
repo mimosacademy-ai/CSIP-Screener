@@ -137,6 +137,8 @@ export const signals = pgTable(
     btcAlignment: text("btc_alignment"),
     /** Distance of the trailing stop after TP1; null sells at TP2 and TP3. */
     trailDistance: doublePrecision("trail_distance"),
+    /** Longest holding time under the rules it was published with, so a later version cannot change it. */
+    maxHoldMs: bigint("max_hold_ms", { mode: "number" }),
     /** Last settled funding rate at the signal, as a fraction; positive means longs pay. */
     fundingRate: doublePrecision("funding_rate"),
     /** End of the entry window. */
@@ -292,6 +294,8 @@ export const scanJobs = pgTable(
     completedAt: timestamp("completed_at", { withTimezone: true }),
     nextScheduledAt: timestamp("next_scheduled_at", { withTimezone: true }),
     durationMs: integer("duration_ms"),
+    /** Bitcoin and Ether at this scan, and why pairs were left out. */
+    market: jsonb("market"),
     errorMessage: text("error_message"),
   },
   (t) => [index("scan_jobs_started_idx").on(t.startedAt), index("scan_jobs_status_idx").on(t.status)],
@@ -413,4 +417,316 @@ export const aiMessages = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [index("ai_messages_session_idx").on(t.sessionId, t.createdAt)],
+);
+
+/* ------------------------------------------------------------------ *
+ * Agents, lifecycle, paper account and learning. Every table here was
+ * added beside the existing ones; nothing older was changed or dropped.
+ * ------------------------------------------------------------------ */
+
+const at = (name: string) => timestamp(name, { withTimezone: true }).notNull().defaultNow();
+
+export const exchanges = pgTable("exchanges", {
+  id: text("id").primaryKey(),
+  label: text("label").notNull(),
+  instrument: text("instrument").notNull().default("USDT_PERPETUAL"),
+  role: text("role").notNull(),
+  status: text("status").notNull(),
+  detail: text("detail"),
+  checkedAt: at("checked_at"),
+});
+
+/** Changes of state of the data feed, the scanner, the agents and the learning worker. */
+export const healthEvents = pgTable(
+  "health_events",
+  {
+    id: serial("id").primaryKey(),
+    component: text("component").notNull(),
+    status: text("status").notNull(),
+    detail: text("detail"),
+    data: jsonb("data"),
+    at: at("at"),
+  },
+  (t) => [index("health_events_at_idx").on(t.at)],
+);
+
+/** One strategy version: the parameters it changes and how far it has been tested. */
+export const strategyVersions = pgTable("strategy_versions", {
+  id: text("id").primaryKey(),
+  parentId: text("parent_id"),
+  /** RESEARCH, PROPOSED, BACKTESTED, PAPER_VALIDATED, APPROVED, ACTIVE, RETIRED or REJECTED. */
+  stage: text("stage").notNull(),
+  /** Whitelisted parameters that differ from the rules in the code. */
+  params: jsonb("params").notNull(),
+  note: text("note"),
+  createdAt: at("created_at"),
+  activatedAt: timestamp("activated_at", { withTimezone: true }),
+  retiredAt: timestamp("retired_at", { withTimezone: true }),
+});
+
+/** Every change of stage, and who made it. Rows are only ever added. */
+export const strategyEvents = pgTable(
+  "strategy_events",
+  {
+    id: serial("id").primaryKey(),
+    versionId: text("version_id").notNull().references(() => strategyVersions.id),
+    fromStage: text("from_stage"),
+    toStage: text("to_stage").notNull(),
+    /** SYSTEM for test results, USER for approvals, activations and rollbacks. */
+    actor: text("actor").notNull(),
+    note: text("note"),
+    at: at("at"),
+  },
+  (t) => [index("strategy_events_version_idx").on(t.versionId, t.at)],
+);
+
+/** A setup from the moment the screen finds it. Shares its id with the signal it may become. */
+export const signalCandidates = pgTable(
+  "signal_candidates",
+  {
+    signalId: text("signal_id").primaryKey(),
+    symbol: text("symbol").notNull(),
+    exchange: text("exchange").notNull(),
+    direction: text("direction").notNull(),
+    tf: text("tf").notNull(),
+    state: text("state").notNull(),
+    /** APPROVED, WATCHLIST, REJECTED or WAIT_FOR_CONFIRMATION. */
+    decision: text("decision"),
+    reasons: jsonb("reasons"),
+    /** Counts for, against and neutral, and the average confidence of each side. */
+    consensus: jsonb("consensus"),
+    gatesPassed: boolean("gates_passed").notNull().default(false),
+    score: integer("score").notNull(),
+    rating: text("rating").notNull(),
+    regime: text("regime"),
+    strategyVersion: text("strategy_version").notNull(),
+    presetId: text("preset_id"),
+    snapshotId: text("snapshot_id"),
+    evaluations: integer("evaluations").notNull().default(0),
+    expiresAt: timestamp("expires_at", { withTimezone: true }),
+    createdAt: at("created_at"),
+    updatedAt: at("updated_at"),
+  },
+  (t) => [index("signal_candidates_updated_idx").on(t.updatedAt), index("signal_candidates_state_idx").on(t.state)],
+);
+
+/** What the agents saw. Never updated, so a decision can be reconstructed without later information. */
+export const marketSnapshots = pgTable(
+  "market_snapshots",
+  {
+    id: text("id").primaryKey(),
+    signalId: text("signal_id").notNull().references(() => signalCandidates.signalId),
+    exchange: text("exchange").notNull(),
+    instrument: text("instrument").notNull(),
+    symbol: text("symbol").notNull(),
+    tf: text("tf").notNull(),
+    candleCloseMs: bigint("candle_close_ms", { mode: "number" }).notNull(),
+    strategyVersion: text("strategy_version").notNull(),
+    data: jsonb("data").notNull(),
+    takenAt: at("taken_at"),
+  },
+  (t) => [index("market_snapshots_signal_idx").on(t.signalId, t.takenAt)],
+);
+
+export const agentAssessments = pgTable(
+  "agent_assessments",
+  {
+    id: serial("id").primaryKey(),
+    signalId: text("signal_id").notNull().references(() => signalCandidates.signalId),
+    snapshotId: text("snapshot_id").notNull().references(() => marketSnapshots.id),
+    agent: text("agent").notNull(),
+    stance: text("stance").notNull(),
+    confidence: integer("confidence").notNull(),
+    summary: text("summary").notNull(),
+    evidence: jsonb("evidence").notNull(),
+    concerns: jsonb("concerns").notNull(),
+    output: jsonb("output"),
+    /** RULES or CLAUDE. */
+    engine: text("engine").notNull(),
+    /** Why the rule engine answered when Claude was meant to. */
+    fallbackReason: text("fallback_reason"),
+    model: text("model"),
+    promptVersion: text("prompt_version").notNull(),
+    durationMs: integer("duration_ms").notNull(),
+    createdAt: at("created_at"),
+  },
+  (t) => [
+    uniqueIndex("agent_assessments_once_idx").on(t.snapshotId, t.agent),
+    index("agent_assessments_signal_idx").on(t.signalId),
+    index("agent_assessments_agent_idx").on(t.agent, t.createdAt),
+  ],
+);
+
+export const agentDebates = pgTable(
+  "agent_debates",
+  {
+    id: serial("id").primaryKey(),
+    signalId: text("signal_id").notNull().references(() => signalCandidates.signalId),
+    snapshotId: text("snapshot_id").notNull().references(() => marketSnapshots.id),
+    trigger: text("trigger").notNull(),
+    rounds: integer("rounds").notNull(),
+    turns: jsonb("turns").notNull(),
+    /** RESOLVED, NO_CHANGE, ROUND_LIMIT or TIMEOUT. */
+    endedBy: text("ended_by").notNull(),
+    summary: text("summary").notNull(),
+    engine: text("engine").notNull(),
+    createdAt: at("created_at"),
+  },
+  (t) => [uniqueIndex("agent_debates_once_idx").on(t.snapshotId), index("agent_debates_signal_idx").on(t.signalId)],
+);
+
+export const riskDecisions = pgTable(
+  "risk_decisions",
+  {
+    id: serial("id").primaryKey(),
+    signalId: text("signal_id").notNull().references(() => signalCandidates.signalId),
+    snapshotId: text("snapshot_id").notNull().references(() => marketSnapshots.id),
+    allowed: boolean("allowed").notNull(),
+    checks: jsonb("checks").notNull(),
+    size: jsonb("size"),
+    account: jsonb("account").notNull(),
+    createdAt: at("created_at"),
+  },
+  (t) => [uniqueIndex("risk_decisions_once_idx").on(t.snapshotId), index("risk_decisions_signal_idx").on(t.signalId)],
+);
+
+/** Every state a setup went through. Rows are only ever added. */
+export const lifecycleEvents = pgTable(
+  "lifecycle_events",
+  {
+    id: serial("id").primaryKey(),
+    signalId: text("signal_id").notNull().references(() => signalCandidates.signalId),
+    seq: integer("seq").notNull(),
+    fromState: text("from_state"),
+    toState: text("to_state").notNull(),
+    reason: text("reason").notNull(),
+    data: jsonb("data"),
+    at: at("at"),
+  },
+  (t) => [uniqueIndex("lifecycle_events_seq_idx").on(t.signalId, t.seq), index("lifecycle_events_at_idx").on(t.at)],
+);
+
+/** One simulated position per approved signal. A closed row is never changed again. */
+export const paperTrades = pgTable(
+  "paper_trades",
+  {
+    id: serial("id").primaryKey(),
+    signalId: text("signal_id").notNull().references(() => signalCandidates.signalId),
+    strategyVersion: text("strategy_version").notNull(),
+    presetId: text("preset_id"),
+    symbol: text("symbol").notNull(),
+    direction: text("direction").notNull(),
+    tf: text("tf").notNull(),
+    regime: text("regime"),
+    /** PLANNED, OPEN, CLOSED or NOT_FILLED. */
+    status: text("status").notNull(),
+    equityBefore: doublePrecision("equity_before").notNull(),
+    riskPct: doublePrecision("risk_pct").notNull(),
+    quantity: doublePrecision("quantity").notNull(),
+    /** Prices the signal was made with. */
+    plannedEntry: doublePrecision("planned_entry").notNull(),
+    plannedStop: doublePrecision("planned_stop").notNull(),
+    plannedRr: doublePrecision("planned_rr"),
+    /** Prices the simulation assumes it traded at; empty when it never traded. */
+    fillPrice: doublePrecision("fill_price"),
+    exitPrice: doublePrecision("exit_price"),
+    openedAt: timestamp("opened_at", { withTimezone: true }),
+    closedAt: timestamp("closed_at", { withTimezone: true }),
+    outcome: text("outcome"),
+    grossPnl: doublePrecision("gross_pnl"),
+    fees: doublePrecision("fees"),
+    slippage: doublePrecision("slippage"),
+    funding: doublePrecision("funding"),
+    netPnl: doublePrecision("net_pnl"),
+    realizedR: doublePrecision("realized_r"),
+    mfeR: doublePrecision("mfe_r"),
+    maeR: doublePrecision("mae_r"),
+    ambiguous: boolean("ambiguous").notNull().default(false),
+    createdAt: at("created_at"),
+  },
+  (t) => [uniqueIndex("paper_trades_signal_idx").on(t.signalId), index("paper_trades_closed_idx").on(t.status, t.closedAt)],
+);
+
+export const tradeReviews = pgTable(
+  "trade_reviews",
+  {
+    id: serial("id").primaryKey(),
+    signalId: text("signal_id").notNull().references(() => signalCandidates.signalId),
+    /** EXECUTED, UNFILLED, EXPIRED, INVALIDATED or CANCELLED. */
+    kind: text("kind").notNull(),
+    strategyVersion: text("strategy_version").notNull(),
+    /** What was known at the decision, with nothing later. */
+    original: jsonb("original").notNull(),
+    evaluation: jsonb("evaluation").notNull(),
+    answers: jsonb("answers").notNull(),
+    conference: jsonb("conference").notNull(),
+    patterns: jsonb("patterns").notNull(),
+    engine: text("engine").notNull(),
+    createdAt: at("created_at"),
+  },
+  (t) => [uniqueIndex("trade_reviews_signal_idx").on(t.signalId), index("trade_reviews_at_idx").on(t.createdAt)],
+);
+
+export const improvementProposals = pgTable(
+  "improvement_proposals",
+  {
+    id: serial("id").primaryKey(),
+    versionId: text("version_id").notNull().references(() => strategyVersions.id),
+    baselineId: text("baseline_id").notNull().references(() => strategyVersions.id),
+    /** AGENT when it came from reviews, USER when it was entered by hand. */
+    source: text("source").notNull(),
+    pattern: text("pattern"),
+    hypothesis: text("hypothesis").notNull(),
+    evidence: jsonb("evidence").notNull(),
+    ruleChange: jsonb("rule_change").notNull(),
+    affected: text("affected").notNull(),
+    expectedBenefit: text("expected_benefit").notNull(),
+    disadvantages: text("disadvantages").notNull(),
+    requiredValidation: jsonb("required_validation").notNull(),
+    createdAt: at("created_at"),
+  },
+  (t) => [uniqueIndex("improvement_proposals_version_idx").on(t.versionId)],
+);
+
+export const validationRuns = pgTable(
+  "validation_runs",
+  {
+    id: serial("id").primaryKey(),
+    versionId: text("version_id").notNull().references(() => strategyVersions.id),
+    baselineId: text("baseline_id").notNull().references(() => strategyVersions.id),
+    /** HISTORY for the backtest suite, FORWARD for candles that closed after the proposal. */
+    kind: text("kind").notNull(),
+    status: text("status").notNull(),
+    progress: integer("progress").notNull().default(0),
+    params: jsonb("params").notNull(),
+    result: jsonb("result"),
+    passed: boolean("passed"),
+    error: text("error"),
+    startedAt: at("started_at"),
+    finishedAt: timestamp("finished_at", { withTimezone: true }),
+  },
+  (t) => [index("validation_runs_version_idx").on(t.versionId, t.startedAt)],
+);
+
+/** Every call to the Claude API with its measured tokens and estimated price. */
+export const modelInvocations = pgTable(
+  "model_invocations",
+  {
+    id: serial("id").primaryKey(),
+    agent: text("agent").notNull(),
+    purpose: text("purpose").notNull(),
+    signalId: text("signal_id"),
+    model: text("model").notNull(),
+    promptVersion: text("prompt_version").notNull(),
+    status: text("status").notNull(),
+    error: text("error"),
+    inputTokens: integer("input_tokens").notNull().default(0),
+    outputTokens: integer("output_tokens").notNull().default(0),
+    cacheReadTokens: integer("cache_read_tokens").notNull().default(0),
+    cacheWriteTokens: integer("cache_write_tokens").notNull().default(0),
+    costUsd: doublePrecision("cost_usd").notNull().default(0),
+    durationMs: integer("duration_ms").notNull(),
+    createdAt: at("created_at"),
+  },
+  (t) => [index("model_invocations_at_idx").on(t.createdAt)],
 );

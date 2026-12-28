@@ -105,19 +105,48 @@ export function sanitizeSettingsPatch(input: unknown): { patch: SettingsPatch; r
   if (allow("backtestEntryTf")) patch.backtestEntryTf = tf(src.backtestEntryTf, d.backtestEntryTf);
   if (allow("backtestConcurrency")) patch.backtestConcurrency = Math.round(num(src.backtestConcurrency, 1, 8, d.backtestConcurrency));
 
-  if (allow("weights") && typeof src.weights === "object" && src.weights !== null) {
-    const w = src.weights as Record<string, unknown>;
-    const keys = ["smc", "mtfAlignment", "vuManChu", "ema200", "macd", "asi", "atr"] as const;
-    const weights = { ...d.weights };
-    for (const k of keys) {
-      if (k in w) weights[k] = num(w[k], 0, 100, d.weights[k]);
-    }
-    const total = Object.values(weights).reduce((a, b) => a + b, 0);
-    if (Math.abs(total - 100) > 0.01) {
-      rejected.push(`scoring weights must sum to 100 (got ${total.toFixed(1)})`);
-    } else {
-      patch.weights = weights;
-    }
+  if (allow("scoreWeights") && typeof src.scoreWeights === "object" && src.scoreWeights !== null) {
+    const w = src.scoreWeights as Record<string, unknown>;
+    const scoreWeights = { ...d.scoreWeights };
+    for (const k of Object.keys(scoreWeights) as Array<keyof typeof scoreWeights>) if (k in w) scoreWeights[k] = num(w[k], 0, 100, d.scoreWeights[k]);
+    const total = Object.values(scoreWeights).reduce((a, b) => a + b, 0);
+    if (Math.abs(total - 100) > 0.01) rejected.push(`score weights must sum to 100 (got ${total.toFixed(1)})`);
+    else patch.scoreWeights = scoreWeights;
+  }
+  if (allow("maxSpreadPct")) patch.maxSpreadPct = num(src.maxSpreadPct, 0.005, 1, d.maxSpreadPct);
+  if (allow("risk") && typeof src.risk === "object" && src.risk !== null) {
+    const r = src.risk as Record<string, unknown>;
+    const b = d.risk;
+    patch.risk = {
+      paperEquity: num(r.paperEquity, 100, 1e8, b.paperEquity),
+      // Hard ceiling from the directive: half a percent of simulated equity per position.
+      riskPerTradePct: num(r.riskPerTradePct, 0.05, 0.5, b.riskPerTradePct),
+      dailyLossLimitPct: num(r.dailyLossLimitPct, 0.5, 20, b.dailyLossLimitPct),
+      maxConcurrent: Math.round(num(r.maxConcurrent, 1, 50, b.maxConcurrent)),
+      maxTotalRiskPct: num(r.maxTotalRiskPct, 0.5, 20, b.maxTotalRiskPct),
+      maxLeverage: num(r.maxLeverage, 1, 50, b.maxLeverage),
+      minDepthUsd: num(r.minDepthUsd, 0, 1e8, b.minDepthUsd),
+    };
+  }
+  if (allow("agents") && typeof src.agents === "object" && src.agents !== null) {
+    const a = src.agents as Record<string, unknown>;
+    const b = d.agents;
+    patch.agents = {
+      useClaude: bool(a.useClaude, b.useClaude),
+      maxDebateRounds: Math.round(num(a.maxDebateRounds, 1, 3, b.maxDebateRounds)),
+      callTimeoutMs: Math.round(num(a.callTimeoutMs, 5_000, 120_000, b.callTimeoutMs)),
+      dailyBudgetUsd: num(a.dailyBudgetUsd, 0, 100, b.dailyBudgetUsd),
+      maxCandidates: Math.round(num(a.maxCandidates, 1, 30, b.maxCandidates)),
+    };
+  }
+  if (allow("learning") && typeof src.learning === "object" && src.learning !== null) {
+    const l = src.learning as Record<string, unknown>;
+    const b = d.learning;
+    patch.learning = {
+      minTradesForProposal: Math.round(num(l.minTradesForProposal, 10, 1000, b.minTradesForProposal)),
+      minOosTrades: Math.round(num(l.minOosTrades, 10, 1000, b.minOosTrades)),
+      minForwardTrades: Math.round(num(l.minForwardTrades, 10, 1000, b.minForwardTrades)),
+    };
   }
 
   if (allow("asi") && typeof src.asi === "object" && src.asi !== null) {
@@ -178,7 +207,7 @@ export function sanitizeSettingsPatch(input: unknown): { patch: SettingsPatch; r
     "scanConcurrency", "universeRefreshSeconds", "tickIntervalSeconds", "preferredTimeframe", "signalTimeframes",
     "emaPeriod", "atrPeriod", "minScore", "minRiskReward", "slAtrBuffer", "tpR", "maxAtrPctOfPrice", "minAtrPctOfPrice",
     "maxStopAtrMultiple", "minStopAtrMultiple", "maxHoldBars", "feeRatePct", "slippagePct", "fundingReservePct", "confluence", "backtestPeriodDays", "backtestEntryTf", "backtestConcurrency",
-    "weights", "asi", "macd", "smc", "alerts", "markets", "trailAtr", "maxOpenPerSide",
+    "scoreWeights", "maxSpreadPct", "risk", "agents", "learning", "asi", "macd", "smc", "alerts", "markets", "trailAtr", "maxOpenPerSide",
   ]);
   for (const k of Object.keys(src)) {
     if (!known.has(k)) rejected.push(`unknown setting rejected: ${k}`);

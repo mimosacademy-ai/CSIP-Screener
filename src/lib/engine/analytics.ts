@@ -64,7 +64,7 @@ function buildWhere(scope: Scope): SQL {
 
 export async function ratingPerformance(scope: Scope = {}): Promise<RatingPerformance> {
   const where = buildWhere(scope);
-  const ratings = ["A", "B", "C", "NONE"];
+  const ratings = ["A+", "A", "B", "NONE"];
 
   // Aggregate the realised outcomes recorded on the signal rows themselves.
   const rows = await db

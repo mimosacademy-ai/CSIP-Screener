@@ -1,7 +1,7 @@
-import { eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { appSettings } from "@/db/schema";
-import { DEFAULT_SETTINGS, type AppSettings } from "./config";
+import { appSettings, tradingPresets } from "@/db/schema";
+import { DEFAULT_SETTINGS, SETTINGS_REVISION, type AppSettings } from "./config";
 
 const SETTINGS_KEY = "platform";
 
@@ -20,6 +20,27 @@ function deepMerge<T>(base: T, patch: unknown): T {
   return out as T;
 }
 
+/**
+ * Moves an installation from before the agent panel to its market and mode: Binance
+ * first with failover, 30 pairs, M15. Runs once; later choices made on the settings
+ * page are kept. A Custom preset stays selected.
+ */
+async function upgrade(old: AppSettings): Promise<AppSettings> {
+  const d = DEFAULT_SETTINGS;
+  const value = {
+    ...old,
+    exchange: d.exchange, allowProviderFailover: d.allowProviderFailover, universeSize: d.universeSize, maxPairsPerScan: d.maxPairsPerScan, minTurnover24hUsd: d.minTurnover24hUsd,
+    preferredTimeframe: d.preferredTimeframe, signalTimeframes: d.signalTimeframes, minScore: d.minScore, minRiskReward: d.minRiskReward, backtestEntryTf: d.backtestEntryTf,
+    revision: SETTINGS_REVISION,
+  };
+  await db.transaction(async (tx) => {
+    await tx.update(appSettings).set({ value, updatedAt: new Date() }).where(eq(appSettings.key, SETTINGS_KEY));
+    const [custom] = await tx.select({ id: tradingPresets.id }).from(tradingPresets).where(and(eq(tradingPresets.id, "custom"), eq(tradingPresets.active, true)));
+    if (!custom) await tx.update(tradingPresets).set({ active: sql`${tradingPresets.id} = 'scalper'` });
+  });
+  return value;
+}
+
 export async function getSettings(): Promise<AppSettings> {
   if (cache && Date.now() - cache.at < TTL_MS) return cache.value;
   const rows = await db
@@ -28,14 +49,18 @@ export async function getSettings(): Promise<AppSettings> {
     .where(eq(appSettings.key, SETTINGS_KEY))
     .limit(1);
   let value = DEFAULT_SETTINGS;
-  if (rows.length > 0) value = deepMerge(DEFAULT_SETTINGS, rows[0].value);
+  if (rows.length > 0) {
+    const stored = rows[0].value as Record<string, unknown>;
+    value = deepMerge(DEFAULT_SETTINGS, stored);
+    if (Number(stored.revision ?? 1) < SETTINGS_REVISION) value = await upgrade(value);
+  }
   cache = { value, at: Date.now() };
   return value;
 }
 
 export async function saveSettings(patch: unknown): Promise<AppSettings> {
   const current = await getSettings();
-  const next = deepMerge(current, patch);
+  const next = { ...deepMerge(current, patch), revision: SETTINGS_REVISION };
   await db
     .insert(appSettings)
     .values({ key: SETTINGS_KEY, value: next as unknown as Record<string, unknown> })
@@ -51,7 +76,7 @@ export function invalidateSettingsCache() {
   cache = null;
 }
 
-export function validateWeights(weights: AppSettings["weights"]): string[] {
+export function validateWeights(weights: AppSettings["scoreWeights"]): string[] {
   const total = Object.values(weights).reduce((a, b) => a + b, 0);
   return total === 100 ? [] : [`Scoring weights must sum to 100 (currently ${total}).`];
 }

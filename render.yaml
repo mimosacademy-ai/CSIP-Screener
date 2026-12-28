@@ -22,6 +22,12 @@ services:
       # Made by Render. Read it under Environment to sign in.
       - key: APP_PASSWORD
         generateValue: true
+      # Bearer token for the read-only MCP tools at /api/mcp.
+      - key: MCP_AUTH_TOKEN
+        generateValue: true
+      # Optional. Fill it in on Render to let Claude join the agent panel.
+      - key: ANTHROPIC_API_KEY
+        sync: false
 databases:
   - name: confluence-db
     region: singapore

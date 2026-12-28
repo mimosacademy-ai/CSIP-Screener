@@ -4,7 +4,6 @@
  */
 export async function register() {
   if (process.env.NEXT_RUNTIME !== "nodejs") return;
-  if (process.env.DISABLE_SCHEDULER === "1") return;
   try {
     const { ensureScheduler } = await import("@/lib/engine/scheduler");
     ensureScheduler();

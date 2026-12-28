@@ -40,12 +40,26 @@ export type CandleFetchResult = {
   candles: Candle[];
   provider: string;
   source: "MEMORY" | "DATABASE" | "API" | "API+DATABASE";
+  /** The newest closed candle is missing. */
   stale: boolean;
+  /** Candles missing inside the series. */
+  gaps: number;
   closedOnly: boolean;
   apiCalls: number;
   /** Fingerprint of the last CLOSED candle — used to skip unchanged analysis. */
   fingerprint: number | null;
 };
+
+/** Candles missing between the first and last bar of a series. */
+export function countGaps(rows: Candle[], tf: Timeframe): number {
+  if (rows.length < 2) return 0;
+  return Math.max(0, Math.round((rows[rows.length - 1].openTimeMs - rows[0].openTimeMs) / TF_MS[tf]) + 1 - rows.length);
+}
+
+/** What makes a series unfit for a signal: a missing newest candle, or a hole in it. */
+export function quality(rows: Candle[], tf: Timeframe, now = Date.now()): { stale: boolean; gaps: number } {
+  return { stale: !rows.length || rows[rows.length - 1].openTimeMs < latestClosedOpenTime(tf, now), gaps: countGaps(rows, tf) };
+}
 
 function dropUnclosed(rows: Candle[]): Candle[] {
   const now = Date.now();
@@ -136,13 +150,13 @@ export async function getCandles(
 
   if (!opts.refreshFromApi) {
     const cached = memCache.get(key);
-    if (cached && cached.fetchedAt >= newestExpected + interval + PUBLISH_DELAY_MS) {
+    if (cached && cached.candles.length && cached.candles[cached.candles.length - 1].openTimeMs >= newestExpected) {
       const closed = dropUnclosed(cached.candles);
       return {
         candles: closed,
         provider: cached.provider,
         source: "MEMORY",
-        stale: closed.length === 0 || closed[closed.length - 1].closeTimeMs < now - 2 * interval,
+        ...quality(closed, tf, now),
         closedOnly: true,
         apiCalls: 0,
         fingerprint: closed.length ? closed[closed.length - 1].openTimeMs : null,
@@ -154,6 +168,8 @@ export async function getCandles(
   let dbRows = await readDb(symbol, tf, limit, provider.id);
   // A hole larger than one request can fill would leave a gap in the series.
   if (dbRows.length && (now - dbRows[dbRows.length - 1].openTimeMs) / interval > limit) dbRows = [];
+  // A hole in the stored series is filled by asking for the whole series again.
+  if (countGaps(dbRows, tf) > 0) dbRows = [];
 
   const dbFresh = dbRows.length >= limit && dbRows[dbRows.length - 1].openTimeMs >= newestExpected;
   if (dbFresh && !opts.refreshFromApi) {
@@ -163,7 +179,7 @@ export async function getCandles(
       candles: dbRows,
       provider: provider.id,
       source: "DATABASE",
-      stale: false,
+      ...quality(dbRows, tf, now),
       closedOnly: true,
       apiCalls,
       fingerprint: dbRows.length ? dbRows[dbRows.length - 1].openTimeMs : null,
@@ -197,7 +213,7 @@ export async function getCandles(
         candles: dbRows,
         provider: provider.id,
         source: "DATABASE",
-        stale: true,
+        ...quality(dbRows, tf, now),
         closedOnly: true,
         apiCalls,
         fingerprint: dbRows.length ? dbRows[dbRows.length - 1].openTimeMs : null,
@@ -217,7 +233,7 @@ export async function getCandles(
     candles: merged,
     provider: provider.id,
     source: dbRows.length > 0 ? "API+DATABASE" : "API",
-    stale: merged.length === 0 || merged[merged.length - 1].closeTimeMs < now - 2 * interval,
+    ...quality(merged, tf, now),
     closedOnly: true,
     apiCalls: 1,
     fingerprint: merged.length ? merged[merged.length - 1].openTimeMs : null,

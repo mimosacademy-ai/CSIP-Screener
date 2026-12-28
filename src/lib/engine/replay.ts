@@ -8,8 +8,11 @@
  */
 import { type AppSettings, type Direction, type Timeframe } from "@/lib/config";
 import { type CandleLike, closes, ema } from "@/lib/indicators/core";
-import { buildSeries, emaSideAt, evaluateConfluence, HTF_CONFIRMATION, planFrom, readLeg, type ConfluenceResult } from "./confluence";
+import { smcSeries } from "@/lib/indicators/smc";
+import { buildSeries, emaSideAt, evaluateConfluence, HTF_CONFIRMATION, HTF_CONTEXT, planFrom, readLeg, type ConfluenceResult } from "./confluence";
 import { chanceDraws, mergeDraws, type ChanceDraws } from "./chance";
+import { regimeOf, type Regime } from "./regime";
+import { NO_FLOW } from "./score";
 import { newTrade, roundTripCostPct, stepTrade, type TradePlan, type TradeState } from "./trade";
 
 export type ReplayTrade = {
@@ -30,6 +33,8 @@ export type ReplayTrade = {
   score: number;
   holdBars: number;
   ambiguous: boolean;
+  /** Regime of the signal timeframe when the signal appeared. */
+  regime?: Regime;
 };
 
 /** How many SMC signals survived each condition in turn. */
@@ -106,6 +111,18 @@ export function htfSideLookup(candles: CandleLike[], s: AppSettings): (ms: numbe
   };
 }
 
+/** Side of EMA200 and SMC trend of a higher frame, as known at time `ms`. */
+function htfLookup(candles: CandleLike[], s: AppSettings) {
+  const side = htfSideLookup(candles, s);
+  const trend = candles.length ? smcSeries(candles, { ...s.smc, emaLength: s.emaPeriod, tp1Atr: 1, tp2Atr: 2, tp3Atr: 3 }).marketTrend : [];
+  let cursor = -1;
+  return (ms: number) => {
+    if (cursor >= 0 && candles[cursor].closeTimeMs > ms) cursor = -1;
+    while (cursor + 1 < candles.length && candles[cursor + 1].closeTimeMs <= ms) cursor++;
+    return { side: side(ms), trend: cursor < 0 ? 0 : trend[cursor] };
+  };
+}
+
 export type ReplayInput = {
   symbol: string;
   tf: Timeframe;
@@ -114,13 +131,15 @@ export type ReplayInput = {
   settings: AppSettings;
   /** Setups before this time are ignored; earlier candles only warm the indicators up. */
   fromMs?: number;
+  /** Skip the comparison with random entry times. */
+  noChance?: boolean;
 };
 
 export type ReplayResult = { trades: ReplayTrade[]; signals: number; unfilled: number; openAtEnd: number; funnel: FunnelStep[]; chance?: ChanceDraws | null };
 
-export function replay({ symbol, tf, candles, htf, settings: s, fromMs = 0 }: ReplayInput): ReplayResult {
+export function replay({ symbol, tf, candles, htf, settings: s, fromMs = 0, noChance }: ReplayInput): ReplayResult {
   const series = buildSeries(candles, s);
-  const sides = HTF_CONFIRMATION[tf].map((t) => ({ tf: t, at: htfSideLookup(htf[t] ?? [], s) }));
+  const frames = HTF_CONTEXT[tf].map((t) => ({ tf: t, at: htfLookup(htf[t] ?? [], s) }));
   const cost = roundTripCostPct(s);
   const trades: ReplayTrade[] = [];
   const setups: Array<{ index: number; plan: TradePlan }> = [];
@@ -137,8 +156,8 @@ export function replay({ symbol, tf, candles, htf, settings: s, fromMs = 0 }: Re
       const leg = readLeg(series, i, direction, s);
       if (leg.smc.anchorMs === null) continue;
       const key = `${direction}:${leg.smc.anchorMs}`;
-      const htfNow = sides.map((x) => ({ tf: x.tf, side: x.at(candles[i].closeTimeMs) }));
-      const result = evaluateConfluence(leg, tf, htfNow, s);
+      const context = frames.map((x) => ({ tf: x.tf, ...x.at(candles[i].closeTimeMs) }));
+      const result = evaluateConfluence(leg, tf, context.filter((x) => HTF_CONFIRMATION[tf].includes(x.tf)), s, NO_FLOW, context);
       let depth = 0;
       while (depth < FUNNEL.length && FUNNEL[depth].ok(result)) depth++;
       reached.set(key, Math.max(reached.get(key) ?? 0, depth));
@@ -154,6 +173,8 @@ export function replay({ symbol, tf, candles, htf, settings: s, fromMs = 0 }: Re
         j++;
         const b = candles[j];
         st = stepTrade(plan, st, { openMs: b.openTimeMs, closeMs: b.closeTimeMs, open: b.open, high: b.high, low: b.low, close: b.close }, cost);
+        // As live: structure turning before the entry ends the setup.
+        if (st.phase === "PENDING" && (direction === "LONG" ? series.smc.bearCHoCH : series.smc.bullCHoCH)[j]) st = { ...st, phase: "CLOSED", status: "INVALIDATED" };
       }
       busyUntil = j;
       if (st.phase !== "CLOSED") {
@@ -165,6 +186,7 @@ export function replay({ symbol, tf, candles, htf, settings: s, fromMs = 0 }: Re
           symbol, direction, signalMs: plan.confirmedMs, entryMs: st.filledMs as number, exitMs: st.closedMs as number,
           entry: st.fill, stop: plan.stop, tp: plan.tp, exit: st.exit as number, status: st.status, tpHit: st.tpHit,
           r: st.r, mfe: st.mfe, mae: st.mae, score: result.score, holdBars: j - i, ambiguous: st.ambiguous,
+          regime: regimeOf(leg.features),
         });
       }
     }
@@ -173,7 +195,7 @@ export function replay({ symbol, tf, candles, htf, settings: s, fromMs = 0 }: Re
   return {
     trades, signals, unfilled, openAtEnd,
     funnel: FUNNEL.map((f, k) => ({ name: f.name, count: depths.filter((d) => d > k).length })),
-    chance: chanceDraws(candles, series.atr, setups, fromMs, s),
+    chance: noChance ? null : chanceDraws(candles, series.atr, setups, fromMs, s),
   };
 }
 
@@ -261,6 +283,8 @@ export function summarize(run: ReplayResult, s: AppSettings, fromMs: number, toM
       s.trailAtr > 0
         ? `Half is closed at TP1. The stop of the other half moves to entry, then follows the best price at ${s.trailAtr} ATR.`
         : "Half is closed at TP1 and the stop moves to entry; a quarter closes at TP2 and a quarter at TP3.",
+      "A change of character the other way before the entry cancels the setup.",
+      "Order book, spread and funding history is not available, so those parts of the score count half and the agents' live objections are not replayed.",
       "When one candle touches both the stop and a target, the stop counts first.",
       `Costs per trade: ${roundTripCostPct(s).toFixed(2)}% of position size (fee ${s.feeRatePct}% and slippage ${s.slippagePct}% per side, funding ${s.fundingReservePct}%). These are estimates.`,
       `One position at a time per pair and timeframe, held at most ${s.maxHoldBars} candles. The live limit on signals open at once is not applied here.`,

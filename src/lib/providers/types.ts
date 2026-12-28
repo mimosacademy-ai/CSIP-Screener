@@ -1,4 +1,5 @@
 import { TF_MS, type Timeframe } from "@/lib/config";
+import type { MarketFlow } from "./flow";
 
 export type Candle = {
   openTimeMs: number;
@@ -51,6 +52,10 @@ export type MarketProvider = {
   }): Promise<Candle[]>;
   /** Last settled funding rate as a fraction, where the exchange offers it. */
   getFundingRate?(symbol: string): Promise<number | null>;
+  /** Bid-ask spread of every pair, in percent of the middle price. */
+  listSpreads?(): Promise<Map<string, number>>;
+  /** Order book, funding and open interest right now. */
+  getFlow?(symbol: string): Promise<MarketFlow>;
 };
 
 export function providerError(message: string, opts?: { status?: number; blocked?: boolean }) {

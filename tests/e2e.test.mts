@@ -1,0 +1,310 @@
+/**
+ * One signal from the panel to its review, on a real PostgreSQL database with a stand-in exchange.
+ * Its candles are generated, so it only runs on a database whose name ends in "_test".
+ * Run: DATABASE_URL=postgresql://.../confluence_test npm run test:e2e
+ */
+import "./env.mts";
+import { asc, eq, sql } from "drizzle-orm";
+
+const name = new URL(process.env.DATABASE_URL ?? "postgresql://x/none").pathname.slice(1);
+if (!name.endsWith("_test")) {
+  console.error(`This test writes made-up signals, so it only runs on a database whose name ends in "_test". This one is "${name}".`);
+  process.exit(1);
+}
+for (const k of ["ANTHROPIC_API_KEY", "TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID"]) delete process.env[k];
+
+const { db, pool } = await import("../src/db").then((m) => m as typeof m & { pool?: { end(): Promise<void> } });
+const t = await import("../src/db/schema");
+const { TF_MS } = await import("../src/lib/config");
+const { CLAUDE_MODEL, setClaudeClient } = await import("../src/lib/agents/claude");
+const { ANALYSTS } = await import("../src/lib/agents/types");
+const { getEffectiveSettings, activePresetConfig } = await import("../src/lib/engine/presets");
+const { analyzeMultiTimeframe } = await import("../src/lib/engine/mtf");
+const { evaluateCandidate } = await import("../src/lib/engine/signal");
+const { buildSnapshot, consider, expireCandidates } = await import("../src/lib/engine/candidates");
+const { endWaiting, monitorEntryValidity, publishSignal } = await import("../src/lib/engine/v3scanner");
+const { accountState } = await import("../src/lib/engine/paper");
+const { advance } = await import("../src/lib/engine/lifecycle");
+const { propose, reviewEnded } = await import("../src/lib/learning/review");
+const { activeVersion, promote } = await import("../src/lib/learning/versions");
+const { dossier, performance, rankedSignals } = await import("../src/lib/queries");
+const { startPriceHub, tickPriceHub, priceHubStats, livePrices, livePrice } = await import("../src/lib/stream/priceHub");
+const { binanceProvider } = await import("../src/lib/providers/binance");
+type Snapshot = import("../src/lib/agents/types").Snapshot;
+type Candle = import("../src/lib/providers/types").Candle;
+type Timeframe = import("../src/lib/config").Timeframe;
+
+let passed = 0;
+let failed = 0;
+function check(label: string, ok: boolean, detail: unknown = "") {
+  if (ok) passed++;
+  else failed++;
+  console.log(`${ok ? "  ok  " : " FAIL "} ${label}${ok || detail === "" ? "" : ` -> ${JSON.stringify(detail)}`}`);
+}
+
+await db.execute(sql`truncate signals, signal_candidates, market_snapshots, agent_assessments, agent_debates, risk_decisions, lifecycle_events, paper_trades, trade_reviews, improvement_proposals, strategy_events, strategy_versions, model_invocations, candles restart identity cascade`);
+
+/* ---------- a stand-in exchange ---------- */
+const candle = (tf: Timeframe, open: number): Candle => {
+  const at = (x: number) => 100 + 4 * Math.sin(x / 7e7) + Math.sin(x / 9e6);
+  const [a, b] = [at(open), at(open + TF_MS[tf])];
+  return { openTimeMs: open, closeTimeMs: open + TF_MS[tf] - 1, open: a, close: b, high: Math.max(a, b) + 0.2, low: Math.min(a, b) - 0.2, volume: 1000 + (open / TF_MS[tf]) % 7, turnover: 100_000 };
+};
+const stub = {
+  id: "TEST", label: "Stand-in", exchange: "TEST",
+  getKlines: async ({ tf, startMs, limit }: { tf: Timeframe; startMs?: number; limit: number }) => {
+    const step = TF_MS[tf];
+    const first = Math.ceil((startMs ?? Date.now() - limit * step) / step) * step;
+    return Array.from({ length: limit }, (_, i) => candle(tf, first + i * step)).filter((c) => c.closeTimeMs < Date.now());
+  },
+  listTickers: async () => [], listInstruments: async () => [],
+};
+const g = globalThis as unknown as Record<string, unknown>;
+const s = await getEffectiveSettings();
+const connect = (active: unknown) => { g.__registryState = { active, activeStatus: "CONNECTED", primary: { id: s.exchange }, reports: [], failover: false, primaryUpSince: null, checkedAt: Date.now() + 1e9 }; };
+connect(stub);
+const price = (symbol: string, p: number, age = 0) => livePrices().set(symbol, { symbol, price: p, prevPrice: p, direction: "FLAT", updatedAt: Date.now() - age, provider: "TEST" });
+
+async function setup(symbol: string, change: (snap: Snapshot) => void = () => {}) {
+  const row = { symbol, exchange: "TEST", tickSize: 0.0001, pricePrecision: 4, turnover24h: 1e9, rank: 1 } as never;
+  const mtf = await analyzeMultiTimeframe(symbol, s);
+  const base = evaluateCandidate("15m", "LONG", mtf, s, { symbol, tickSize: 0.0001, pricePrecision: 4 });
+  // The generated market has no setup of its own; the levels below stand in for one.
+  const rec = {
+    ...base, setup: true, score: 88, rating: "A" as const, anchorMs: mtf.analyses["15m"].openTimeMs, entryPrice: 100, triggerPrice: 100, entryZoneLow: 99.9, entryZoneHigh: 100.1,
+    stopLoss: 99, invalidationLevel: 99, tp1: 101, tp2: 102, tp3: 103, rrTp1: 1, rrTp2: 2, rrTp3: 3, netRr: 2.2, stopAtr: 1.5, atrPct: 0.5, missing: [], gates: base.gates.map((x) => ({ ...x, pass: true })),
+  };
+  const now = Date.now();
+  const flow = { exchange: "TEST", instrument: "USDT_PERPETUAL", symbol, bid: 99.99, ask: 100.01, spreadPct: 0.02, imbalance: 0.3, depthUsd: 1e6, fundingRate: 0.0001, openInterestUsd: 1e8, turnover24h: 1e9, exchangeTimeMs: now, receivedAtMs: now } as never;
+  const view = { regime4h: "TRENDING_UP", regime1h: "TRENDING_UP", side4h: 1, side1h: 1, atrRank1h: 0.5 } as const;
+  const snap = buildSnapshot({ symbol, exchange: "TEST", tf: "15m", rec, mtf, flow, market: { btc: view, eth: view }, settings: s });
+  for (const f of Object.values(snap.frames)) {
+    Object.assign(f, { emaSide: 1, regime: "TRENDING_UP", structure: 1, lastBreak: "BULL BOS", swingHigh: 104, swingLow: 97, waveTrend: 4, moneyFlow: 3, macdHistogram: 0.2, asiAboveAverage: 9, divergence: null });
+    f.features = { ...f.features, ema20: 99.5, ema50: 99, ema200: 97, emaStack: 1, slopeAtr: 1, rsi: 58, bbPos: 0.6, relVolume: 1.4, volumeBalance: 0.4, atrRank: 0.5, swing: "HH_HL", rangePos: 0.4, stretchAtr: 0.5 };
+  }
+  change(snap);
+  const id = `TEST-${symbol}-15m-LONG-${s.presetId ?? "scalper"}-${rec.anchorMs}`;
+  return { id: `TEST-${symbol}-15m-LONG-${activePresetConfig().id}-${rec.anchorMs}`, alt: id, snap, rec, ctx: { row, mtf, settings: s, preset: activePresetConfig(), provider: "TEST" } as never, anchor: rec.anchorMs, flow };
+}
+const path = async (id: string) => (await db.select({ to: t.lifecycleEvents.toState }).from(t.lifecycleEvents).where(eq(t.lifecycleEvents.signalId, id)).orderBy(asc(t.lifecycleEvents.seq))).map((e) => e.to).join(">");
+const paperOf = async (id: string) => (await db.select().from(t.paperTrades).where(eq(t.paperTrades.signalId, id)))[0];
+const count = async (table: never) => (await db.select({ n: sql<number>`count(*)::int` }).from(table))[0].n;
+const publish = (x: Awaited<ReturnType<typeof setup>>) => publishSignal(x.ctx, x.rec as never, "15m", x.flow);
+
+console.log("From the panel to a closed paper trade");
+const a = await setup("AAAUSDT");
+{
+  check("the snapshot carries its exchange, instrument and time", a.snap.exchange === "TEST" && a.snap.instrument === "USDT_PERPETUAL" && a.snap.takenAtMs > 0 && a.snap.problems.length === 0, a.snap.problems);
+  check("the panel approves the setup", await consider(a.id, a.snap, "scalper", s, a.anchor));
+  const kept = await db.select().from(t.agentAssessments).where(eq(t.agentAssessments.signalId, a.id));
+  check("five analysts and the strategist are on record", kept.length === 6 && ANALYSTS.every((x) => kept.some((k) => k.agent === x)) && kept.every((k) => k.promptVersion && k.engine === "RULES"), kept.map((k) => k.agent));
+  check("it is published once", (await publish(a)) === "NEW" && (await publish(a)) === "PUBLISHED" && (await paperOf(a.id)).status === "PLANNED");
+  check("a second look at the same candle changes nothing", !(await consider(a.id, a.snap, "scalper", s, a.anchor)));
+  price("AAAUSDT", 100.5);
+  await monitorEntryValidity(s);
+  check("away from the entry zone nothing is filled", (await paperOf(a.id)).status === "PLANNED");
+  price("AAAUSDT", 100);
+  await monitorEntryValidity(s);
+  check("in the zone the paper trade opens", (await paperOf(a.id)).status === "OPEN");
+  check("a filled signal cannot be cancelled", !(await endWaiting(a.id, "CANCELLED", "test")));
+  price("AAAUSDT", 98.9);
+  await monitorEntryValidity(s);
+  const done = await paperOf(a.id);
+  check("at the stop it closes with a loss after costs", done.status === "CLOSED" && (done.realizedR as number) < -1 && (done.netPnl as number) < 0, done);
+  check("the loss is close to the risk that was planned", Math.abs(done.netPnl as number) < done.equityBefore * 0.006, done.netPnl);
+  check("every state is on record in order", (await path(a.id)) === "CANDIDATE>EVALUATING>APPROVED>WAITING_ENTRY>ACTIVE>CLOSED", await path(a.id));
+  price("AAAUSDT", 110);
+  await monitorEntryValidity(s);
+  check("a closed trade never changes", JSON.stringify(await paperOf(a.id)) === JSON.stringify(done));
+  check("the account carries the loss", Math.abs((await accountState(s)).equity - s.risk.paperEquity - (done.netPnl as number)) < 1e-6);
+}
+
+console.log("Signals that never traded");
+const b = await setup("BBBUSDT");
+{
+  await consider(b.id, b.snap, "scalper", s, b.anchor);
+  await publish(b);
+  check("the operator can cancel a waiting signal", await endWaiting(b.id, "CANCELLED", "Cancelled by the operator"));
+  const p = await paperOf(b.id);
+  check("a cancelled signal has no result", p.status === "NOT_FILLED" && p.netPnl === null && p.realizedR === null);
+  const c = await setup("CCCUSDT");
+  await consider(c.id, c.snap, "scalper", s, c.anchor);
+  await publish(c);
+  await db.update(t.signals).set({ expiresAt: new Date(Date.now() - 1000), confirmedAt: new Date(Date.now() - 3_600_000) }).where(eq(t.signals.signalId, c.id));
+  price("CCCUSDT", 100.4);
+  await monitorEntryValidity(s);
+  const [sig] = await db.select().from(t.signals).where(eq(t.signals.signalId, c.id));
+  check("without a fill it ends when its time is up", ["EXPIRED", "MISSED_ENTRY"].includes(sig.status) && (await path(c.id)).endsWith("WAITING_ENTRY>EXPIRED") && (await paperOf(c.id)).netPnl === null, [sig.status, await path(c.id)]);
+}
+
+console.log("Signals that are held back");
+{
+  const old = await setup("DDDUSDT", (x) => x.problems.push("The newest 1H candle is missing"));
+  check("stale data is never approved", !(await consider(old.id, old.snap, "scalper", s, old.anchor)) && (await path(old.id)) === "CANDIDATE>EVALUATING>DATA_UNAVAILABLE", await path(old.id));
+  const poor = await setup("EEEUSDT", (x) => { x.setup.netRr = 1.2; });
+  check("a risk veto rejects a unanimous panel", !(await consider(poor.id, poor.snap, "scalper", s, poor.anchor)) && (await path(poor.id)).endsWith("REJECTED"), await path(poor.id));
+  let refused = "";
+  try { await publish(poor); } catch (e) { refused = (e as Error).message; }
+  check("a vetoed setup cannot be published", /risk decision/.test(refused), refused);
+  let illegal = false;
+  try { await db.transaction((tx) => advance(tx, poor.id, ["ACTIVE"], "x")); } catch { illegal = true; }
+  check("the database layer refuses an illegal move", illegal && (await path(poor.id)).endsWith("REJECTED"));
+  await expireCandidates(Date.now() + 86_400_000);
+  check("old setups expire", (await path(poor.id)).endsWith("EXPIRED") && (await path(old.id)).endsWith("EXPIRED"));
+}
+
+console.log("Lost data");
+{
+  const x = await setup("FFFUSDT");
+  await consider(x.id, x.snap, "scalper", s, x.anchor);
+  await publish(x);
+  livePrices().delete("FFFUSDT");
+  const real = stub.getKlines;
+  stub.getKlines = async () => [];
+  await db.update(t.signals).set({ lastUpdatedAt: new Date(Date.now() - 11 * 60_000) }).where(eq(t.signals.signalId, x.id));
+  await monitorEntryValidity(s);
+  check("a signal without prices is marked, not guessed", (await path(x.id)).endsWith("DATA_UNAVAILABLE"), await path(x.id));
+  stub.getKlines = real;
+  livePrices().set("FFFUSDT", { symbol: "FFFUSDT", price: 98, prevPrice: 98, direction: "FLAT", updatedAt: Date.now(), provider: "OTHER" });
+  await db.update(t.signals).set({ lastUpdatedAt: new Date() }).where(eq(t.signals.signalId, x.id));
+  await monitorEntryValidity(s);
+  check("a price from another exchange is not used", (await db.select().from(t.signals).where(eq(t.signals.signalId, x.id)))[0].status === "SETUP_DETECTED");
+  await endWaiting(x.id, "INVALIDATED", "test");
+}
+
+console.log("Reviews");
+{
+  const n = await reviewEnded();
+  const rows = await db.select().from(t.tradeReviews);
+  const kinds = Object.fromEntries(rows.map((r) => [r.signalId.split("-")[1], r.kind]));
+  check("every ended signal is reviewed", n === 4 && kinds.AAAUSDT === "EXECUTED" && kinds.BBBUSDT === "CANCELLED" && ["EXPIRED", "UNFILLED"].includes(kinds.CCCUSDT) && kinds.FFFUSDT === "INVALIDATED", kinds);
+  check("and only once", (await reviewEnded()) === 0 && (await db.select().from(t.tradeReviews)).length === 4);
+  const review = rows.find((r) => r.signalId === a.id)!;
+  check("the review holds the original decision", (review.original as { snapshotId: string }).snapshotId === a.snap.id && (review.original as { events: Array<{ to: string }> }).events.every((e) => !["ACTIVE", "CLOSED"].includes(e.to)), review.original);
+  check("one loss proposes nothing", (await count(t.improvementProposals as never)) === 0);
+}
+
+console.log("Versions");
+{
+  const base = await activeVersion();
+  const v = await propose({ source: "USER", params: { minScore: 85 }, hypothesis: "h", evidence: {}, ruleChange: {}, affected: "a", benefit: "b", cost: "c" }, base.id);
+  const refuses = async (to: "APPROVED" | "ACTIVE" | "BACKTESTED", who: "USER" | "SYSTEM") => promote(v, to, who, "x").then(() => false, () => true);
+  check("a proposal leaves the running version alone", (await activeVersion()).id === base.id && (await getEffectiveSettings()).minScore === s.minScore);
+  check("it cannot jump to active", (await refuses("ACTIVE", "USER")) && (await refuses("APPROVED", "USER")));
+  await promote(v, "BACKTESTED", "SYSTEM", "test");
+  await promote(v, "PAPER_VALIDATED", "SYSTEM", "test");
+  check("the system cannot approve it", await refuses("APPROVED", "SYSTEM"));
+  await promote(v, "APPROVED", "USER", "test");
+  await promote(v, "ACTIVE", "USER", "test");
+  const now = await getEffectiveSettings();
+  check("after the operator's approval it runs", now.strategyVersion === v && now.minScore === 85);
+  await promote(base.id, "ACTIVE", "USER", "Rolled back");
+  check("a rollback restores the old rules", (await getEffectiveSettings()).minScore === s.minScore && (await getEffectiveSettings()).strategyVersion === base.id);
+  check("one version is active at a time", (await db.select().from(t.strategyVersions).where(eq(t.strategyVersions.stage, "ACTIVE"))).length === 1);
+}
+
+console.log("Claude, with a stand-in client");
+{
+  let calls = 0;
+  const reply = (answer: (agent: string) => unknown) => setClaudeClient({ beta: { messages: { parse: async (p: { system: Array<{ text: string }> }) => {
+    calls++;
+    return { model: CLAUDE_MODEL, stop_reason: "end_turn", usage: { input_tokens: 1000, output_tokens: 100 }, parsed_output: answer(p.system[0].text) };
+  } } } } as never);
+  const on = { ...s, agents: { ...s.agents, useClaude: true, dailyBudgetUsd: 100 } };
+  const good = { stance: "LONG", confidence: 80, summary: "Fine", evidence: [{ field: "symbol", meaning: "m", supports: "LONG" }, { field: "tf", meaning: "m", supports: "LONG" }], concerns: [], wouldChange: [] };
+  const engines = async (id: string) => (await db.select().from(t.agentAssessments).where(eq(t.agentAssessments.signalId, id)));
+
+  reply((prompt) => (prompt.includes("trategist") ? { decision: "WATCHLIST", rationale: "Wait" } : { ...good, summary: "Support at 77.77 holds" }));
+  const x = await setup("GGGUSDT");
+  await consider(x.id, x.snap, "scalper", on, x.anchor);
+  const inv = await engines(x.id);
+  check("an answer with a made-up number is replaced by the rules", inv.filter((r) => r.agent !== "STRATEGIST").every((r) => r.engine === "RULES" && r.fallbackReason?.includes("77.77")), inv.map((r) => r.fallbackReason));
+  check("each call and its cost is stored", calls > 0 && (await count(t.modelInvocations as never)) === calls);
+
+  const veto = await setup("HHHUSDT", (q) => { q.setup.netRr = 1; });
+  const before = calls;
+  await consider(veto.id, veto.snap, "scalper", on, veto.anchor);
+  check("no call is spent on a vetoed setup", calls === before);
+
+  const broke = await setup("IIIUSDT");
+  await consider(broke.id, broke.snap, "scalper", { ...on, agents: { ...on.agents, dailyBudgetUsd: 0.0001 } }, broke.anchor);
+  check("over the budget nothing is called and the rules decide", calls === before && (await engines(broke.id)).some((r) => r.fallbackReason?.includes("budget")) && (await path(broke.id)).endsWith("APPROVED"));
+
+  setClaudeClient({ beta: { messages: { parse: async () => { throw new Error("offline"); } } } } as never);
+  const off = await setup("JJJUSDT");
+  await consider(off.id, off.snap, "scalper", on, off.anchor);
+  check("with Claude down the panel still decides", (await path(off.id)).endsWith("APPROVED") && (await engines(off.id)).every((r) => r.engine === "RULES"));
+  setClaudeClient(null);
+}
+
+console.log("What the dashboard reads");
+{
+  const rows = await rankedSignals({ status: "ALL" });
+  const order = rows.map((r) => r.score);
+  check("the list is ranked and carries every setup", rows.length >= 9, order);
+  check("rejected setups are never shown as enterable", rows.filter((r) => !["WAITING_ENTRY", "ACTIVE"].includes(r.state)).every((r) => r.validity !== "VALID TO ENTER"), rows.map((r) => [r.state, r.validity]));
+  const d = await dossier(a.id);
+  check("a signal's file holds its whole history", Boolean(d && d.events.length === 6 && d.assessments.length === 6 && d.risk && d.paper && d.review), d && Object.keys(d));
+  const p = await performance();
+  check("only filled trades count as results", p.paper.trades === 1, p.paper);
+}
+
+console.log("Backup");
+{
+  const { exportBackup, restoreBackup } = await import("../src/lib/engine/backup");
+  const file = JSON.parse(JSON.stringify(await exportBackup()));
+  const text = JSON.stringify(file);
+  check("a backup holds no secret", !/sk-ant|APP_PASSWORD|postgresql:/.test(text));
+  const again = await restoreBackup(file);
+  check("restoring over existing records changes nothing", again.added === 0 && !again.records);
+  await db.execute(sql`truncate signals, signal_candidates, market_snapshots, agent_assessments, agent_debates, risk_decisions, lifecycle_events, paper_trades, trade_reviews, improvement_proposals, strategy_events, strategy_versions, model_invocations, validation_runs restart identity cascade`);
+  const back = await restoreBackup(file);
+  const d = await dossier(a.id);
+  check("into an empty database everything returns", back.records && back.added === file.signals.length && d?.events.length === 6 && d.review !== null && (await performance()).paper.trades === 1, back);
+  const next = await setup("KKKUSDT");
+  check("and new records can follow", await consider(next.id, next.snap, "scalper", s, next.anchor));
+}
+
+console.log("Reconnection");
+{
+  const sockets: Array<{ readyState: number; url: string; onopen?: () => void; onmessage?: (e: { data: string }) => void; onclose?: (() => void) | null; onerror?: (() => void) | null; close(): void; send(): void }> = [];
+  class Fake {
+    static OPEN = 1;
+    readyState = 0;
+    onclose: (() => void) | null = null;
+    constructor(public url: string) {
+      sockets.push(this as never);
+      setTimeout(() => { this.readyState = 1; (this as unknown as { onopen?: () => void }).onopen?.(); }, 5);
+    }
+    send() {}
+    close() { this.readyState = 3; this.onclose?.(); }
+  }
+  const [RealSocket, realFetch] = [globalThis.WebSocket, globalThis.fetch];
+  globalThis.WebSocket = Fake as never;
+  globalThis.fetch = (async () => { throw new Error("no network in this test"); }) as never;
+  connect(binanceProvider);
+  const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  startPriceHub(["BTCUSDT"]);
+  await wait(50);
+  check("one socket is opened", sockets.length === 1 && sockets[0].url.includes("fstream.binance.com") && priceHubStats().connected, sockets.length);
+  sockets[0].onmessage?.({ data: JSON.stringify([{ s: "BTCUSDT", c: "50000", E: 1 }]) });
+  check("its prices carry the exchange", livePrice("BTCUSDT")?.price === 50000 && livePrice("BTCUSDT")?.provider === "BINANCE");
+  sockets[0].onmessage?.({ data: "not json" });
+  sockets[0].close();
+  check("a lost connection is noticed", !priceHubStats().connected);
+  await wait(3000);
+  check("and replaced by itself", sockets.length === 2 && priceHubStats().connected, sockets.length);
+  (g.__priceHub as { lastFrameAt: number }).lastFrameAt = Date.now() - 80_000;
+  tickPriceHub();
+  await wait(3000);
+  check("a silent socket is replaced too", sockets.length === 3 && sockets[1].readyState === 3, sockets.length);
+  connect(stub);
+  await wait(5200);
+  check("a change of exchange drops the old prices", livePrice("BTCUSDT") === undefined && priceHubStats().provider === "TEST", priceHubStats());
+  globalThis.WebSocket = RealSocket;
+  globalThis.fetch = realFetch;
+}
+
+console.log(`\n${passed} passed, ${failed} failed`);
+await pool?.end?.();
+process.exit(failed ? 1 : 0);

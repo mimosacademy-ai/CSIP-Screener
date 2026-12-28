@@ -11,7 +11,7 @@ const archivo = Archivo({ subsets: ["latin"], axes: ["wdth"], variable: "--font-
 export const metadata: Metadata = {
   title: "Confluence: SMC and Cipher B signals",
   description:
-    "Scans Pionex USDT perpetuals for setups where Ultimate SMC and VuManChu Cipher B agree, confirmed by EMA200, MACD, ASI(10) and ATR(14).",
+    "Scans USDT perpetual futures on 15-minute candles for Ultimate SMC and VuManChu Cipher B setups, judged by a panel of agents and followed on a paper account.",
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {

@@ -14,9 +14,10 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { SignalChart, type ChartBar, type Levels, type OverlayEvent, type OverlayZone } from "./SignalChart";
 import { OscillatorPanel, WaveTrendPanel } from "./OscillatorPanels";
+import { Dossier } from "./Dossier";
 import { PositionSize } from "./PositionSize";
 import { useLivePrice } from "@/lib/stream/priceStore";
-import { BtcBadge, GateList, price, StatusBadge } from "./ui";
+import { BtcBadge, GateList, price, Side, StatusBadge } from "./ui";
 import type { AnalysisResponse, SignalRow } from "@/lib/types";
 
 type SignalDetailResponse = {
@@ -114,7 +115,7 @@ const num = (v: number | null | undefined, d?: number) =>
 
 const when = (v: string | null | undefined) => (v ? new Date(v).toISOString().replace("T", " ").slice(0, 19) + " UTC" : "—");
 
-export function SignalDetail({ signalId, onBack, backLabel = "Back to setups" }: { signalId: string; onBack?: () => void; backLabel?: string }) {
+export function SignalDetail({ signalId, onBack, backLabel = "Back to signals" }: { signalId: string; onBack?: () => void; backLabel?: string }) {
   const [detail, setDetail] = useState<SignalDetailResponse | null>(null);
   const [live, setLive] = useState<AnalysisResponse | null>(null);
   const [view, setView] = useState<"DETECTION" | "CURRENT">("DETECTION");
@@ -201,10 +202,10 @@ export function SignalDetail({ signalId, onBack, backLabel = "Back to setups" }:
           <div>
             <div className="flex items-center gap-2">
               <span className="text-lg font-semibold">{sig.symbol}</span>
-              <span className={`badge ${sig.direction === "LONG" ? "badge-bull" : "badge-bear"}`}>{sig.direction}</span>
+              <Side d={sig.direction} />
               <span className="badge badge-neutral">{sig.entryTf.toUpperCase()}</span>
               <span className="badge badge-neutral">
-                {sig.score} · {sig.rating}
+                Score {sig.score}, rated {sig.rating}
               </span>
               <StatusBadge status={sig.entryStatus ?? sig.status} />
               <BtcBadge v={sig.btcAlignment} />
@@ -251,10 +252,9 @@ export function SignalDetail({ signalId, onBack, backLabel = "Back to setups" }:
           />
           <Info k="Net reward" v={sig.netRr === null ? "—" : `${sig.netRr.toFixed(2)}R at ${num(sig.tp3)}, after costs`} />
           <Info k="Stop placement" v={sig.slSource ?? "—"} />
-          <Info k="Score / rating" v={`${sig.score} · ${sig.rating}`} />
           <Info
             k="Historical win rate"
-            v={sig.historicalWinRate === null ? "Needs 30 backtest trades" : `${(sig.historicalWinRate * 100).toFixed(1)}% (${sig.historicalSampleSize} trades / ${sig.historicalPeriodDays}d)`}
+            v={sig.historicalWinRate === null ? "Needs 30 backtest trades" : `${(sig.historicalWinRate * 100).toFixed(1)}% (${sig.historicalSampleSize} trades in ${sig.historicalPeriodDays} days)`}
           />
           <Info k="Outcome" v={detail.outcome.exitReason ?? "Open"} />
           <Info k="Max favourable" v={detail.outcome.maxFavorableR === null ? "—" : `${detail.outcome.maxFavorableR.toFixed(2)}R`} tone="bull" />
@@ -355,6 +355,8 @@ export function SignalDetail({ signalId, onBack, backLabel = "Back to setups" }:
         )}
       </div>
 
+      <Dossier signalId={signalId} embedded />
+
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-3">
         <div className="panel overflow-x-auto">
           <h2 className="panel-title">Conditions when the signal was published</h2>
@@ -390,7 +392,7 @@ export function SignalDetail({ signalId, onBack, backLabel = "Back to setups" }:
       {ind && (
         <div className="panel p-3 space-y-3">
           <div className="text-[13px] text-muted">
-            Oscillator panels {view === "DETECTION" ? "· recorded at the signal bar" : "· current"}
+            Oscillators at the signal candle
           </div>
           <WaveTrendPanel
             wt1={ind.vuManChu.wt1Series}
@@ -410,12 +412,12 @@ export function SignalDetail({ signalId, onBack, backLabel = "Back to setups" }:
             legend="line: MACD, bars: MACD minus its signal"
           />
           <OscillatorPanel
-            title="ASI(10) — Wilder accumulative swing index"
+            title="ASI(10), Wilder's accumulative swing index"
             series={ind.asi.series}
             signalTime={view === "DETECTION" ? signalTime : null}
             signalValue={ind.asi.asiSmooth}
             colorA="#a78bfa"
-            legend="10-bar smoothed ASI · slope = directional confirmation"
+            legend="line: ASI over its 10-candle average"
           />
         </div>
       )}

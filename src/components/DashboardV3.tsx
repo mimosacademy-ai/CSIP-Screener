@@ -1,7 +1,7 @@
 "use client";
 
 /**
- * Setups page. Open signals on top, then the board: every pair and timeframe
+ * Home page. The market, the ranked signals, then the board: every pair and timeframe
  * with one cell per condition, so it is plain what each setup still lacks.
  */
 import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
@@ -9,39 +9,16 @@ import dynamic from "next/dynamic";
 import Link from "next/link";
 import { startPriceStream, stopPriceStream } from "@/lib/stream/priceStore";
 import type { BoardResponse, BoardRow } from "@/lib/types";
-import { BtcBadge, GateList, LivePrice, price, Side, signed, StatusBadge, tone } from "./ui";
+import { Dossier } from "./Dossier";
+import { MarketOverview } from "./MarketOverview";
+import { RankedSignals } from "./RankedSignals";
+import { GateList, LivePrice } from "./ui";
 
 const SignalDetail = dynamic(() => import("./SignalDetail").then((m) => m.SignalDetail), {
   ssr: false,
   loading: () => <p className="text-muted">Loading the signal…</p>,
 });
 const AiAnalyst = dynamic(() => import("./AiAnalyst").then((m) => m.AiAnalyst), { ssr: false });
-
-type OpenSignal = {
-  signalId: string;
-  symbol: string;
-  timeframe: string;
-  direction: "LONG" | "SHORT";
-  score: number;
-  entryStatus: string;
-  btcAlignment: string | null;
-  entryValidityReason: string;
-  entryDistancePct: number | null;
-  openR: number | null;
-  entryPrice: number | null;
-  entryZoneLow: number;
-  entryZoneHigh: number;
-  stopLoss: number;
-  tp1: number;
-  tp2: number;
-  tp3: number;
-  trailDistance: number | null;
-  stopNow: number;
-  netRr: number | null;
-  livePrice: number | null;
-  historicalWinRate: number | null;
-  historicalSampleSize: number | null;
-};
 
 type Progress = {
   status: string;
@@ -82,11 +59,10 @@ const getJson = async <T,>(url: string): Promise<T | null> => {
 };
 
 export function DashboardV3() {
-  const [signals, setSignals] = useState<OpenSignal[] | null>(null);
   const [board, setBoard] = useState<BoardResponse | null>(null);
   const [progress, setProgress] = useState<Progress | null>(null);
   const [presets, setPresets] = useState<Presets | null>(null);
-  const [selected, setSelected] = useState<string | null>(null);
+  const [selected, setSelected] = useState<{ signalId: string; published: boolean } | null>(null);
   const [aiOpen, setAiOpen] = useState(false);
   const [tf, setTf] = useState("");
   const [side, setSide] = useState("");
@@ -94,10 +70,6 @@ export function DashboardV3() {
   const [expanded, setExpanded] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
 
-  const loadSignals = useCallback(async () => {
-    const r = await getJson<{ rows: OpenSignal[] }>("/api/v3/signals");
-    if (r) setSignals(r.rows);
-  }, []);
   const loadBoard = useCallback(async () => {
     const r = await getJson<BoardResponse>("/api/v3/board?limit=450");
     if (r) setBoard(r);
@@ -106,29 +78,24 @@ export function DashboardV3() {
   useEffect(() => {
     startPriceStream();
     void (async () => {
-      const [, , p] = await Promise.all([loadSignals(), loadBoard(), getJson<Presets>("/api/presets")]);
+      const [, p] = await Promise.all([loadBoard(), getJson<Presets>("/api/presets")]);
       if (p) setPresets(p);
     })();
-    const t = setInterval(() => void loadSignals(), 15_000);
     const es = new EventSource("/api/stream/progress");
     es.addEventListener("progress", (ev) => setProgress(JSON.parse((ev as MessageEvent).data) as Progress));
     return () => {
-      clearInterval(t);
       es.close();
       stopPriceStream();
     };
-  }, [loadSignals, loadBoard]);
+  }, [loadBoard]);
 
   // A finished scan is the only thing that changes the board.
   const finished = progress && !progress.scanning ? progress.jobId : null;
   useEffect(() => {
     if (finished === null) return;
-    const t = setTimeout(() => {
-      void loadBoard();
-      void loadSignals();
-    }, 0);
+    const t = setTimeout(() => void loadBoard(), 0);
     return () => clearTimeout(t);
-  }, [finished, loadBoard, loadSignals]);
+  }, [finished, loadBoard]);
 
   const rows = useMemo(
     () =>
@@ -138,14 +105,12 @@ export function DashboardV3() {
     [board, tf, side, search],
   );
 
-  const held = (board?.rows ?? []).filter((r) => r.entryStatus === "SIDE_FULL");
-
   const scanNow = async () => {
     setMessage("Scan started.");
     const res = await fetch("/api/schedule", { method: "POST" });
     const j = (await res.json()) as { accepted?: boolean; reason?: string | null };
     setMessage(j.accepted ? null : `Scan did not run: ${j.reason ?? "unknown reason"}`);
-    await Promise.all([loadBoard(), loadSignals()]);
+    await loadBoard();
   };
   const choosePreset = async (id: string) => {
     const res = await fetch("/api/presets", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "select", id }) });
@@ -157,7 +122,7 @@ export function DashboardV3() {
   if (selected) {
     return (
       <div className="page">
-        <SignalDetail signalId={selected} onBack={() => setSelected(null)} />
+        {selected.published ? <SignalDetail signalId={selected.signalId} onBack={() => setSelected(null)} /> : <Dossier signalId={selected.signalId} onBack={() => setSelected(null)} />}
       </div>
     );
   }
@@ -166,7 +131,7 @@ export function DashboardV3() {
     <div className="page space-y-8">
       <div className="flex flex-wrap items-end gap-x-6 gap-y-3">
         <div className="min-w-0 flex-1 basis-80">
-          <h1>{board ? headline(board) : "Setups"}</h1>
+          <h1>{board ? headline(board) : "Signals"}</h1>
           <ScanLine progress={progress} />
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -200,88 +165,8 @@ export function DashboardV3() {
         </div>
       )}
 
-      <section>
-        <h2 className="mb-2">Open signals</h2>
-        {held.length > 0 && (
-          <p className="text-muted mb-2 max-w-[80ch]">
-            Not opened, because the limit of signals in one direction was reached: {held.map((r) => `${r.symbol.replace("USDT", "")} ${r.timeframe} ${r.detail.direction.toLowerCase()}`).join(", ")}. Change the limit in Settings.
-          </p>
-        )}
-        {signals === null ? (
-          <p className="text-muted">Loading…</p>
-        ) : signals.length === 0 ? (
-          <p className="text-muted">None right now. A signal opens only when every condition on the board is met on a closed candle.</p>
-        ) : (
-          <div className="panel overflow-x-auto">
-            <table className="grid-table">
-              <thead>
-                <tr>
-                  <th>Pair</th>
-                  <th>Side</th>
-                  <th>Bitcoin</th>
-                  <th>Status</th>
-                  <th className="num">Price</th>
-                  <th className="num">Entry zone</th>
-                  <th className="num">Stop</th>
-                  <th className="num">TP1</th>
-                  <th className="num">TP2</th>
-                  <th className="num">TP3</th>
-                  <th className="num">Open result</th>
-                  <th className="num">Net reward</th>
-                  <th className="num">Score</th>
-                  <th />
-                </tr>
-              </thead>
-              <tbody>
-                {signals.map((s) => (
-                  <tr key={s.signalId} className="clickable" onClick={() => setSelected(s.signalId)}>
-                    <td>
-                      <span className="font-semibold">{s.symbol.replace("USDT", "")}</span> <span className="text-muted">{s.timeframe}</span>
-                    </td>
-                    <td>
-                      <Side d={s.direction} />
-                    </td>
-                    <td>{s.btcAlignment ? <BtcBadge v={s.btcAlignment} /> : <span className="text-muted">–</span>}</td>
-                    <td>
-                      <StatusBadge status={s.entryStatus} title={s.entryValidityReason} />
-                    </td>
-                    <td className="num">
-                      <LivePrice symbol={s.symbol} fallback={s.livePrice} />
-                    </td>
-                    <td className="num">{s.entryPrice ? `Filled ${price(s.entryPrice)}` : `${price(s.entryZoneLow)} to ${price(s.entryZoneHigh)}`}</td>
-                    <td className="num" title={s.stopNow === s.stopLoss ? undefined : `Started at ${price(s.stopLoss)}`}>{price(s.stopNow)}</td>
-                    <td className="num">{price(s.tp1)}</td>
-                    {s.trailDistance ? (
-                      <td className="num text-muted" colSpan={2} title="Half closes at TP1. The stop of the other half then follows the best price at this distance.">
-                        Trails by {price(s.trailDistance)}
-                      </td>
-                    ) : (
-                      <>
-                        <td className="num">{price(s.tp2)}</td>
-                        <td className="num">{price(s.tp3)}</td>
-                      </>
-                    )}
-                    <td className={`num ${tone(s.openR)}`}>{s.entryPrice ? signed(s.openR, 2, "R") : "–"}</td>
-                    <td className="num">{s.netRr === null ? "–" : `${s.netRr.toFixed(2)}R`}</td>
-                    <td className="num">{s.score}</td>
-                    <td className="num">
-                      <button
-                        className="text-[var(--accent)] hover:underline"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setSelected(s.signalId);
-                        }}
-                      >
-                        Open chart
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </section>
+      <MarketOverview />
+      <RankedSignals onOpen={setSelected} />
 
       <section>
         <div className="flex flex-wrap items-end gap-3 mb-2">

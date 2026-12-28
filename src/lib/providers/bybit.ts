@@ -2,11 +2,11 @@
  * Bybit V5 market-data provider (public endpoints only).
  * Docs: https://bybit-exchange.github.io/docs/v5/market/instrument
  *
- * NOTE: this provider is the configured PRIMARY. In sandboxes/regions where
- * api.bybit.com is geo-blocked (CloudFront 403) the provider registry fails
- * over to the OKX provider, which exposes the same canonical data model.
+ * The secondary exchange. Some regions get HTTP 403 from CloudFront; the registry
+ * then moves on to the next exchange.
  */
 import { TF_MS, type Timeframe } from "@/lib/config";
+import { finite, levels, readBook, spreadPct, type MarketFlow } from "./flow";
 import { fetchJson } from "./http";
 import {
   type Candle,
@@ -56,8 +56,13 @@ type TickersResponse = {
       price24hPcnt: string;
       highPrice24h: string;
       lowPrice24h: string;
+      bid1Price?: string;
+      ask1Price?: string;
+      fundingRate?: string;
+      openInterestValue?: string;
     }>;
   };
+  time?: number;
 };
 
 type KlineResponse = {
@@ -127,7 +132,32 @@ async function getKlines(args: {
   endMs?: number;
   limit: number;
 }): Promise<Candle[]> {
-  const limit = Math.min(args.limit, 1000);
+  // At most 1000 bars per request; longer ranges are read page by page, forwards from
+  // a given start or backwards from the end.
+  if (args.limit > 1000) {
+    const step = TF_MS[args.tf];
+    const all: Candle[] = [];
+    let left = args.limit;
+    let start = args.startMs;
+    let end = args.endMs ?? Date.now();
+    while (left > 0) {
+      const want = Math.min(1000, left);
+      const page = await getKlines({ ...args, limit: want, startMs: start, endMs: start === undefined ? end : args.endMs });
+      if (!page.length) break;
+      if (start === undefined) {
+        all.unshift(...page);
+        end = page[0].openTimeMs - 1;
+      } else {
+        all.push(...page);
+        start = page[page.length - 1].openTimeMs + step;
+        if (start > (args.endMs ?? Date.now())) break;
+      }
+      left -= page.length;
+      if (page.length < want) break;
+    }
+    return validateCandles(all, args.tf);
+  }
+  const limit = args.limit;
   const res = await fetchJson<KlineResponse>({
     host: HOST,
     path: "/v5/market/kline",
@@ -162,6 +192,42 @@ async function getKlines(args: {
   return validateCandles(raw, args.tf);
 }
 
+async function tickers(symbol?: string): Promise<TickersResponse> {
+  const res = await fetchJson<TickersResponse>({ host: HOST, path: "/v5/market/tickers", query: { category: "linear", symbol }, rateLimitPerSecond: 8 });
+  if (res.retCode !== 0) throw new Error(`Bybit tickers error: ${res.retMsg}`);
+  return res;
+}
+
+async function listSpreads(): Promise<Map<string, number>> {
+  const { result } = await tickers();
+  return new Map(
+    result.list.flatMap((t): Array<[string, number]> => {
+      const spread = spreadPct(Number(t.bid1Price), Number(t.ask1Price));
+      return spread === null ? [] : [[t.symbol, spread]];
+    }),
+  );
+}
+
+async function getFundingRate(symbol: string): Promise<number | null> {
+  return finite((await tickers(symbol)).result.list[0]?.fundingRate);
+}
+
+async function getFlow(symbol: string): Promise<MarketFlow> {
+  const [book, ticker] = await Promise.all([
+    fetchJson<{ retCode: number; retMsg: string; result: { b: Array<[string, string]>; a: Array<[string, string]>; ts: number } }>({
+      host: HOST, path: "/v5/market/orderbook", query: { category: "linear", symbol, limit: 200 }, rateLimitPerSecond: 8,
+    }),
+    tickers(symbol),
+  ]);
+  if (book.retCode !== 0) throw new Error(`Bybit orderbook error: ${book.retMsg}`);
+  const t = ticker.result.list[0];
+  return {
+    exchange: "BYBIT", instrument: "USDT_PERPETUAL", symbol, ...readBook(levels(book.result.b), levels(book.result.a)),
+    fundingRate: finite(t?.fundingRate), turnover24h: finite(t?.turnover24h), openInterestUsd: finite(t?.openInterestValue),
+    exchangeTimeMs: finite(book.result.ts), receivedAtMs: Date.now(),
+  };
+}
+
 export const bybitProvider: MarketProvider = {
   id: "BYBIT",
   label: "Bybit V5 (USDT linear perpetuals)",
@@ -170,22 +236,19 @@ export const bybitProvider: MarketProvider = {
   listInstruments,
   listTickers,
   getKlines,
+  getFundingRate,
+  listSpreads,
+  getFlow,
 };
 
-let reachableFlag: boolean | undefined;
+/** Asks with a data endpoint, so a block on market data is noticed. Never cached here: the registry decides how often. */
 export async function probeBybit(): Promise<boolean> {
-  if (reachableFlag !== undefined) return reachableFlag;
   try {
-    const res = await fetchJson<{ retCode: number; timeSecond?: string }>({
-      host: HOST,
-      path: "/v5/market/time",
-      rateLimitPerSecond: 8,
-      retries: 0,
-      timeoutMs: 8000,
+    const res = await fetchJson<KlineResponse>({
+      host: HOST, path: "/v5/market/kline", query: { category: "linear", symbol: "BTCUSDT", interval: "15", limit: 1 }, rateLimitPerSecond: 8, retries: 0, timeoutMs: 8000,
     });
-    reachableFlag = res.retCode === 0;
+    return res.retCode === 0;
   } catch {
-    reachableFlag = false;
+    return false;
   }
-  return reachableFlag;
 }

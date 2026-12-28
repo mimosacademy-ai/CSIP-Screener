@@ -33,13 +33,14 @@ export async function refreshUniverse(settings: AppSettings): Promise<{
   provider: string;
   totalInstruments: number;
   totalTickers: number;
-  excluded: { nonTradable: number; quoteMismatch: number; lowTurnover: number; missingTicker: number; otherMarket: number };
+  excluded: { nonTradable: number; quoteMismatch: number; lowTurnover: number; missingTicker: number; otherMarket: number; wideSpread: number };
 }> {
   const provider = await getProvider();
-  const [infos, tickers] = await Promise.all([provider.listInstruments(), provider.listTickers()]);
+  // Without spreads the list still loads; the risk manager then checks each setup's own order book.
+  const [infos, tickers, spreads] = await Promise.all([provider.listInstruments(), provider.listTickers(), provider.listSpreads?.().catch(() => null) ?? null]);
   const tickerMap = new Map<string, Ticker>(tickers.map((t) => [t.symbol, t]));
 
-  const excluded = { nonTradable: 0, quoteMismatch: 0, lowTurnover: 0, missingTicker: 0, otherMarket: 0 };
+  const excluded = { nonTradable: 0, quoteMismatch: 0, lowTurnover: 0, missingTicker: 0, otherMarket: 0, wideSpread: 0 };
   const candidates: Array<InstrumentInfo & { turnover: number; volume: number; last: number; changePct: number }> = [];
   for (const info of infos) {
     const isTradable = info.status === "Trading";
@@ -62,6 +63,11 @@ export async function refreshUniverse(settings: AppSettings): Promise<{
     }
     if (t.turnover24h < settings.minTurnover24hUsd) {
       excluded.lowTurnover++;
+      continue;
+    }
+    const spread = spreads?.get(info.symbol) ?? null;
+    if (spreads && (spread === null || spread > settings.maxSpreadPct)) {
+      excluded.wideSpread++;
       continue;
     }
     candidates.push({

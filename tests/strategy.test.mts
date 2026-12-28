@@ -246,7 +246,8 @@ const good = (direction: "LONG" | "SHORT"): LegState => {
     direction, bars: 499, close: 100, openTimeMs: 0, closeTimeMs: HOUR - 1, atr: 1, atrPct: 1,
     smc: { age: 0, trendAgrees: true, choch: false, fvg: false, anchorMs: 0, invalidation: 100 - k * 1 },
     vmc: { trigger: "CROSS", age: 4, momentum: true, opposingDivergence: false, goldDot: false, moneyFlow: false, wt1: k, wt2: 0 },
-    ema: { value: 100 - k * 5, side: k }, macd: { value: k, signal: 0, agrees: true, expanding: false }, asi: { value: k, average: 0, agrees: true, rising: false },
+    ema: { value: 100 - k * 5, side: k }, macd: { value: k, signal: 0, agrees: true, expanding: false }, asi: { value: k, average: 0, agrees: true, rising: false }, turned: false,
+    features: { ema20: 100 - k, ema50: 100 - k * 3, ema200: 100 - k * 5, emaStack: k, slopeAtr: k, rsi: 50 + k * 8, bbPos: 0.5 + k * 0.2, bbWidthPct: 3, relVolume: 1.5, volumeBalance: k * 0.4, atrRank: 0.5, swing: direction === "LONG" ? "HH_HL" : "LH_LL", rangePos: 0.5 - k * 0.2, stretchAtr: k * 0.5 },
   };
 };
 for (const d of ["LONG", "SHORT"] as const) {
@@ -275,7 +276,7 @@ for (const d of ["LONG", "SHORT"] as const) {
   check(`${d}: with 2 of 3 required, one disagreement is allowed`, evalLeg({ asi: { ...g.asi, agrees: false } }, htf, two).gates.find((x) => x.name.startsWith("ASI"))!.pass);
 }
 check("a gold dot blocks longs only", !evaluateConfluence({ ...good("LONG"), vmc: { ...good("LONG").vmc, goldDot: true } }, "1h", [{ tf: "4h", side: 1 }], s).pass && evaluateConfluence({ ...good("SHORT"), vmc: { ...good("SHORT").vmc, goldDot: true } }, "1h", [{ tf: "4h", side: -1 }], s).pass);
-for (const p of Object.values(PRESETS)) check(`${p.id} weights sum to 100`, Object.values(p.weights).reduce((a, b) => a + b, 0) === 100);
+check("the six score weights sum to 100", Object.values(DEFAULT_SETTINGS.scoreWeights).reduce((a, b) => a + b, 0) === 100);
 
 /* ---------- replay ---------- */
 console.log("Replay");

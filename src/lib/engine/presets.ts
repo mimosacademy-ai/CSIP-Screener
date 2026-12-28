@@ -9,8 +9,8 @@ import { DEFAULT_SETTINGS, PRESETS, type PresetConfig, type PresetId, isPresetId
 
 const BUILTIN_IDS: PresetId[] = ["scalper", "intraday", "swing"];
 
-let activePreset: PresetId | "custom" = "intraday";
-let activeConfig: PresetConfig = PRESETS.intraday;
+let activePreset: PresetId | "custom" = "scalper";
+let activeConfig: PresetConfig = PRESETS.scalper;
 
 export function presetDefinitions(): PresetConfig[] {
   return Object.values(PRESETS);
@@ -38,7 +38,7 @@ export function applyPresetToSettings(preset: PresetConfig, settings: typeof DEF
     minRiskReward: preset.minRiskReward,
     slAtrBuffer: preset.slAtrBuffer,
     tpR: preset.tpR,
-    weights: { ...preset.weights },
+    scoreWeights: preset.scoreWeights ?? settings.scoreWeights,
     entryToleranceAtr: preset.entryToleranceAtr,
     entryExpiryCandles: preset.expiryCandles,
     // Outside the ideal band the score drops; beyond twice the band the setup is refused.
@@ -49,11 +49,12 @@ export function applyPresetToSettings(preset: PresetConfig, settings: typeof DEF
   };
 }
 
-/** Stored settings with the active preset applied: what the scanner and backtest use. */
+/** Stored settings with the active preset and the active strategy version applied: what the scanner and backtest use. */
 export async function getEffectiveSettings(): Promise<typeof DEFAULT_SETTINGS> {
   const { getSettings } = await import("@/lib/settings");
-  const [base, preset] = await Promise.all([getSettings(), loadActivePreset()]);
-  return applyPresetToSettings(preset, base);
+  const { activeVersion, withVersion } = await import("@/lib/learning/versions");
+  const [base, preset, version] = await Promise.all([getSettings(), loadActivePreset(), activeVersion()]);
+  return withVersion(applyPresetToSettings(preset, base), version.id, version.params);
 }
 
 /** Loads presets from the database, seeding built-ins on first run. */
@@ -66,7 +67,7 @@ export async function ensurePresetsSeeded(): Promise<void> {
         name: p.name,
         version: p.version,
         builtIn: true,
-        active: p.id === "intraday",
+        active: p.id === "scalper",
         configuration: p as unknown as Record<string, unknown>,
       })
       .onConflictDoUpdate({
@@ -126,7 +127,7 @@ export async function setActivePreset(id: PresetId | "custom", config?: Partial<
       minRiskReward: next.minRiskReward,
       slAtrBuffer: next.slAtrBuffer,
       tpR: next.tpR,
-      weights: { ...next.weights },
+      ...(next.scoreWeights ? { scoreWeights: next.scoreWeights } : {}),
     });
   } catch {
     /* settings persistence is best-effort */
@@ -173,11 +174,11 @@ export async function resetPreset(id: PresetId) {
 /** Minimum score that still counts as a rated signal for the active preset. */
 export function minRatingScore(preset: PresetConfig): number {
   switch (preset.minRating) {
+    case "A+":
+      return 90;
     case "A":
       return 80;
-    case "B":
-      return 65;
     default:
-      return 50;
+      return 70;
   }
 }

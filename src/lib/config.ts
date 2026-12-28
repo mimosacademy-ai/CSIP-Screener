@@ -8,8 +8,8 @@ import type { Market } from "./markets";
 
 export type Timeframe = "5m" | "15m" | "1h" | "4h" | "1d";
 
-/** Strategy version recorded on every signal so historical results stay attributable. */
-export const STRATEGY_VERSION = "v5";
+/** The rules as written in the code. Settings carry the version in use, which may be a tuned child of it such as "v6.2". */
+export const STRATEGY_VERSION = "v6";
 
 export const ALL_TIMEFRAMES: Timeframe[] = ["1d", "4h", "1h", "15m", "5m"];
 
@@ -40,20 +40,25 @@ export const OPEN_SIGNAL_STATUSES: string[] = [
 export const ENTRY_TIMEFRAMES: Timeframe[] = ["5m", "15m", "1h", "4h"];
 
 export type Direction = "LONG" | "SHORT";
+/** Raise to give stored settings the new defaults listed in settings.ts, once. */
+export const SETTINGS_REVISION = 2;
+
 export const DEFAULT_SETTINGS = {
-  /** Exchange whose perpetual futures are scanned. Public market data only. */
-  exchange: "PIONEX" as "PIONEX" | "BINANCE" | "BYBIT" | "OKX",
-  /** Off by default: levels from another exchange are not the levels you would trade. */
-  allowProviderFailover: false,
-  universeSize: 150,
+  /** Primary exchange. Only its USDT perpetual futures are scanned, with public market data. */
+  exchange: "BINANCE" as "PIONEX" | "BINANCE" | "BYBIT" | "OKX",
+  /** Move to the next exchange (Binance, Bybit, Pionex, OKX) while the primary is down. Signals always name theirs. */
+  allowProviderFailover: true,
+  universeSize: 30,
   minTurnover24hUsd: 1_000_000,
+  /** Pairs with a wider bid-ask spread are left out, and no signal is approved above it. */
+  maxSpreadPct: 0.08,
   /** What to scan. Tokenised shares and commodities follow other markets, so they start off. */
   markets: { crypto: true, stock: false, commodity: false } as Record<Market, boolean>,
 
   /** Screening engine */
   /** Primary full scan: every 5 minutes. */
   scanIntervalSeconds: 300,
-  maxPairsPerScan: 150,
+  maxPairsPerScan: 30,
   scanConcurrency: 6,
   /** Universe refresh: every 30 minutes, independent of the scan schedule. */
   universeRefreshSeconds: 1800,
@@ -153,21 +158,48 @@ export const DEFAULT_SETTINGS = {
     emaWarmupBars: 260,
   },
 
-  /** Signal scoring weights (must sum to 100) */
-  weights: {
-    smc: 30,
-    mtfAlignment: 15,
-    vuManChu: 25,
-    ema200: 10,
-    macd: 10,
-    asi: 5,
-    atr: 5,
+  /** The six parts of the rule score (must sum to 100). */
+  scoreWeights: { mtf: 20, structure: 20, momentum: 15, flow: 15, entry: 15, risk: 15 },
+
+  /** Paper account and the risk manager's hard limits. Nothing here places an order. */
+  risk: {
+    paperEquity: 10_000,
+    /** Loss at the stop, costs included, as a share of equity. The directive caps it at 0.5. */
+    riskPerTradePct: 0.5,
+    /** No new approval once the day's closed paper loss reaches this share of the day's opening equity. */
+    dailyLossLimitPct: 2,
+    /** Waiting and open signals together. */
+    maxConcurrent: 4,
+    maxTotalRiskPct: 2,
+    /** Positions needing more than this are refused, not resized. */
+    maxLeverage: 10,
+    /** USDT resting within 0.25% of the middle on the thinner side. */
+    minDepthUsd: 25_000,
+  },
+
+  /** Agent panel. The rule engine always runs; Claude joins only when the server has a key. */
+  agents: {
+    useClaude: true,
+    maxDebateRounds: 2,
+    callTimeoutMs: 45_000,
+    dailyBudgetUsd: 2,
+    /** Candidates examined in full per scan. */
+    maxCandidates: 8,
+  },
+
+  /** Post-trade learning. */
+  learning: {
+    /** Closed paper trades of one version before a pattern may become a proposal. */
+    minTradesForProposal: 20,
+    /** Out-of-sample trades a candidate needs before it can pass a backtest. */
+    minOosTrades: 30,
+    minForwardTrades: 20,
   },
 
   /** Risk management */
-  minScore: 75,
+  minScore: 70,
   /** Reward to risk of the final target after costs. */
-  minRiskReward: 2,
+  minRiskReward: 1.5,
   /** Entry zone half-width, in ATR. */
   entryToleranceAtr: 0.35,
   /** Candles a published setup waits for a fill. */
@@ -197,10 +229,10 @@ export const DEFAULT_SETTINGS = {
   /** Tighter structural stops are widened to N * ATR. */
   minStopAtrMultiple: 1,
   /** Timeframes that each independently generate their own signal. */
-  signalTimeframes: ["1h", "4h"] as Timeframe[],
+  signalTimeframes: ["15m"] as Timeframe[],
   /** Macro context timeframes (never produce their own signal). */
   contextTimeframes: ["1d"] as Timeframe[],
-  strategyVersion: STRATEGY_VERSION,
+  strategyVersion: STRATEGY_VERSION as string,
   /** Estimates, per side, in percent. Check them against your own fee tier. */
   feeRatePct: 0.06,
   slippagePct: 0.03,
@@ -210,7 +242,7 @@ export const DEFAULT_SETTINGS = {
   /** Historical testing */
   /** Pionex keeps about 10,000 candles per interval, so 15m reaches back ~100 days. */
   backtestPeriodDays: 90,
-  backtestEntryTf: "1h" as Timeframe,
+  backtestEntryTf: "15m" as Timeframe,
   backtestMaxBarsPerSymbol: 40000,
   backtestMinDataCoveragePct: 60,
   backtestConcurrency: 2,
@@ -236,8 +268,7 @@ export type AppSettings = typeof DEFAULT_SETTINGS;
 
 /* --------------------------------------------------------------------- *
  * TRADING PRESETS — Scalper / Intraday / Swing
- * Each preset defines its own preferred timeframe, confirmation timeframes,
- * scoring weights, entry tolerance, expiry, risk-to-reward and minimum rating.
+ * Each preset defines its own preferred timeframe, confirmation timeframes, entry tolerance, expiry, risk-to-reward and minimum rating.
  * These are configurable ENGINEERING STARTING POINTS, not validated optimal
  * settings; each is versioned so historical results remain reproducible.
  * --------------------------------------------------------------------- */
@@ -255,7 +286,7 @@ export type PresetConfig = {
   /** Higher-timeframe confirmation chain (macro context first). */
   confirmationTimeframes: Timeframe[];
   /** Minimum rating that counts as an actionable signal. */
-  minRating: "A" | "B" | "C";
+  minRating: Exclude<Rating, "NONE">;
   minScore: number;
   minRiskReward: number;
   /** ATR-based entry tolerance multiplier. */
@@ -266,16 +297,8 @@ export type PresetConfig = {
   slAtrBuffer: number;
   /** Take-profit R multiples. */
   tpR: [number, number, number];
-  /** Scoring weights (must sum to 100). */
-  weights: {
-    smc: number;
-    mtfAlignment: number;
-    vuManChu: number;
-    ema200: number;
-    macd: number;
-    asi: number;
-    atr: number;
-  };
+  /** Own score weights (must sum to 100); without them the settings apply. */
+  scoreWeights?: { mtf: number; structure: number; momentum: number; flow: number; entry: number; risk: number };
   /** Emphasis description used for transparent reporting. */
   emphasis: string[];
   requireSmcStructure: boolean;
@@ -286,19 +309,18 @@ export const PRESETS: Record<PresetId, PresetConfig> = {
   scalper: {
     id: "scalper",
     name: "Scalper",
-    version: 3,
-    description: "Short-term momentum on M15. The weakest timeframe in backtests; use it to study, not as a default.",
+    version: 4,
+    description: "Main mode: scalps on M15 with the 1H, 4H and 1D behind them.",
     preferredTimeframe: "15m",
-    signalTimeframes: ["15m", "1h", "4h"],
+    signalTimeframes: ["15m"],
     confirmationTimeframes: ["1d", "4h", "1h"],
     minRating: "B",
-    minScore: 75,
+    minScore: 70,
     minRiskReward: 1.5,
     entryToleranceAtr: 0.2,
     expiryCandles: 3,
     slAtrBuffer: 0.5,
     tpR: [1, 2, 3],
-    weights: { smc: 25, mtfAlignment: 15, vuManChu: 30, ema200: 10, macd: 10, asi: 5, atr: 5 },
     emphasis: [
       "Strong emphasis on WaveTrend and MACD confirmation for short-term momentum.",
       "Mandatory SMC structure validation before an entry is offered.",
@@ -310,19 +332,18 @@ export const PRESETS: Record<PresetId, PresetConfig> = {
   intraday: {
     id: "intraday",
     name: "Intraday",
-    version: 3,
+    version: 4,
     description: "Intraday trend continuation and structured reversals on H1.",
     preferredTimeframe: "1h",
     signalTimeframes: ["1h", "4h"],
     confirmationTimeframes: ["1d", "4h"],
     minRating: "B",
-    minScore: 75,
+    minScore: 70,
     minRiskReward: 2,
     entryToleranceAtr: 0.35,
     expiryCandles: 4,
     slAtrBuffer: 0.5,
     tpR: [1, 2, 3],
-    weights: { smc: 30, mtfAlignment: 15, vuManChu: 25, ema200: 10, macd: 10, asi: 5, atr: 5 },
     emphasis: [
       "Strong emphasis on SMC market structure and higher-timeframe trend alignment.",
       "Balanced entry tolerance (0.35 ATR) for intraday continuation.",
@@ -333,19 +354,18 @@ export const PRESETS: Record<PresetId, PresetConfig> = {
   swing: {
     id: "swing",
     name: "Swing",
-    version: 3,
+    version: 4,
     description: "Higher-timeframe market structure and sustained movement on H4.",
     preferredTimeframe: "4h",
     signalTimeframes: ["1h", "4h"],
     confirmationTimeframes: ["1d"],
     minRating: "B",
-    minScore: 75,
+    minScore: 70,
     minRiskReward: 2.5,
     entryToleranceAtr: 0.5,
     expiryCandles: 6,
     slAtrBuffer: 0.75,
     tpR: [1.5, 3, 4.5],
-    weights: { smc: 35, mtfAlignment: 20, vuManChu: 20, ema200: 10, macd: 5, asi: 5, atr: 5 },
     emphasis: [
       "Strong emphasis on SMC structure and the Daily trend.",
       "Widest entry tolerance (0.50 ATR) and the longest expiry (6 H4 candles).",
@@ -367,6 +387,8 @@ export const ENTRY_STATUSES = [
   "MISSED_ENTRY",
   "EXPIRED",
   "INVALIDATED",
+  /** Withdrawn by the operator before entry. */
+  "CANCELLED",
   "TP1_HIT",
   "TP2_HIT",
   "TP3_HIT",
@@ -386,6 +408,7 @@ export const TERMINAL_ENTRY_STATUSES: EntryStatus[] = [
   "MISSED_ENTRY",
   "EXPIRED",
   "INVALIDATED",
+  "CANCELLED",
   "STOP_LOSS_HIT",
   "TP3_HIT",
   "CLOSED_BE",
@@ -394,25 +417,21 @@ export const TERMINAL_ENTRY_STATUSES: EntryStatus[] = [
 ];
 
 /* --------------------------------------------------------------------- *
- * V3 RATING MODEL
+ * RATING MODEL
  *
  * Rating is a measure of TECHNICAL SETUP QUALITY according to the configured
  * scoring model. It is NOT a probability of winning: a score of 90 does not
  * mean a 90% chance of success. Historical win rate is computed separately
  * from resolved signal outcomes.
  * --------------------------------------------------------------------- */
-export type Rating = "A" | "B" | "C" | "NONE";
+export type Rating = "A+" | "A" | "B" | "NONE";
 
-export const RATING_THRESHOLDS = {
-  A: 80, // 80-100 strong signal
-  B: 65, // 65-79  moderate signal
-  C: 50, // 50-64  weak / developing
-} as const;
+export const RATING_THRESHOLDS = { "A+": 90, A: 80, B: 70 } as const;
 
 export function ratingForScore(score: number): Rating {
+  if (score >= RATING_THRESHOLDS["A+"]) return "A+";
   if (score >= RATING_THRESHOLDS.A) return "A";
   if (score >= RATING_THRESHOLDS.B) return "B";
-  if (score >= RATING_THRESHOLDS.C) return "C";
   return "NONE";
 }
 

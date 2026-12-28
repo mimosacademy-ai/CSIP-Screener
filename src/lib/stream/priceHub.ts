@@ -5,6 +5,7 @@
  * per client, and never one per table row).
  *
  *   PIONEX:   one REST request for all perpetual tickers every 5 seconds
+ *             (also the fallback for the others while their socket is silent)
  *   BINANCE:  wss://fstream.binance.com/ws/!miniTicker@arr  (all symbols, 1s push)
  *             fallback per-symbol <symbol>@markPrice for a bounded set
  *   BYBIT:    wss://stream.bybit.com/v5/public/linear  tickers.<SYM> (standby only)
@@ -14,7 +15,7 @@
  * prevention, exponential-backoff reconnection, ping/pong keepalive, bounded
  * memory. It deliberately does NOT trigger indicator recalculation.
  */
-import { getRegistry, setBinanceWsHealth, probeBinance } from "@/lib/providers/registry";
+import { getRegistry, setBinanceWsHealth } from "@/lib/providers/registry";
 import { restPrices } from "@/lib/providers/binance";
 
 export type LivePricePoint = {
@@ -34,6 +35,8 @@ type HubState = {
   pollBusy: boolean;
   connected: boolean;
   lastMessageAt: number | null;
+  /** Last frame of the socket, as opposed to a REST answer. */
+  lastFrameAt: number | null;
   messages: number;
   reconnects: number;
   prices: Map<string, LivePricePoint>;
@@ -60,6 +63,7 @@ function hub(): HubState {
       pollBusy: false,
       connected: false,
       lastMessageAt: null,
+      lastFrameAt: null,
       messages: 0,
       reconnects: 0,
       prices: new Map(),
@@ -112,23 +116,6 @@ export function priceHubStats() {
   };
 }
 
-export function applyTickerRest(rows: Array<{ symbol: string; lastPrice: number }>) {
-  const h = hub();
-  const now = Date.now();
-  for (const r of rows) {
-    const cur = h.prices.get(r.symbol);
-    const prev = cur ? cur.price : r.lastPrice;
-    h.prices.set(r.symbol, {
-      symbol: r.symbol,
-      price: r.lastPrice,
-      prevPrice: prev,
-      direction: !cur ? "FLAT" : r.lastPrice > prev ? "UP" : r.lastPrice < prev ? "DOWN" : "FLAT",
-      updatedAt: now,
-      provider: "REST_SNAPSHOT",
-    });
-  }
-}
-
 function connectBinance(h: HubState) {
   const url = "wss://fstream.binance.com/ws/!miniTicker@arr";
   const ws = new WebSocket(url);
@@ -137,13 +124,14 @@ function connectBinance(h: HubState) {
 
   ws.onopen = () => {
     h.connected = true;
+    h.lastFrameAt = Date.now(); // starts the silence timer even if no price ever arrives
     h.backoff = 1000;
     h.attempts = 0;
     h.lastPingAt = Date.now();
     setBinanceWsHealth("UP");
   };
   ws.onmessage = (ev) => {
-    h.lastMessageAt = Date.now();
+    h.lastMessageAt = h.lastFrameAt = Date.now();
     h.messages++;
     try {
       const data = JSON.parse(String(ev.data)) as
@@ -181,10 +169,19 @@ function connectBinance(h: HubState) {
     h.connected = false;
   };
   ws.onclose = () => {
+    if (h.ws !== ws) return;
     h.connected = false;
     setBinanceWsHealth("DOWN");
     scheduleReconnect();
   };
+}
+
+/** Asks for the pairs that are wanted and not yet subscribed, ten per message. */
+function subscribeBybit(h: HubState) {
+  if (h.provider !== "BYBIT" || h.ws?.readyState !== WebSocket.OPEN) return;
+  const missing = [...h.desired].map((s) => `tickers.${s}`).filter((x) => !h.subscribed.has(x));
+  for (let i = 0; i < missing.length; i += 10) h.ws.send(JSON.stringify({ op: "subscribe", args: missing.slice(i, i + 10) }));
+  for (const x of missing) h.subscribed.add(x);
 }
 
 function connectBybit(h: HubState) {
@@ -194,15 +191,15 @@ function connectBybit(h: HubState) {
   h.provider = "BYBIT";
   ws.onopen = () => {
     h.connected = true;
+    h.lastFrameAt = Date.now(); // starts the silence timer even if no price ever arrives
     h.backoff = 1000;
     h.attempts = 0;
     h.lastPingAt = Date.now();
-    const args = [...h.desired].slice(0, 100).map((s) => `tickers.${s}`);
-    if (args.length) ws.send(JSON.stringify({ op: "subscribe", args }));
-    h.subscribed = new Set(args);
+    h.subscribed.clear();
+    subscribeBybit(h);
   };
   ws.onmessage = (ev) => {
-    h.lastMessageAt = Date.now();
+    h.lastMessageAt = h.lastFrameAt = Date.now();
     h.messages++;
     try {
       const data = JSON.parse(String(ev.data)) as {
@@ -230,6 +227,7 @@ function connectBybit(h: HubState) {
     }
   };
   ws.onclose = () => {
+    if (h.ws !== ws) return;
     h.connected = false;
     scheduleReconnect();
   };
@@ -242,6 +240,7 @@ function connectOkx(h: HubState) {
   h.provider = "OKX";
   ws.onopen = () => {
     h.connected = true;
+    h.lastFrameAt = Date.now(); // starts the silence timer even if no price ever arrives
     h.backoff = 1000;
     h.attempts = 0;
     h.lastPingAt = Date.now();
@@ -250,7 +249,7 @@ function connectOkx(h: HubState) {
     h.subscribed = new Set(args);
   };
   ws.onmessage = (ev) => {
-    h.lastMessageAt = Date.now();
+    h.lastMessageAt = h.lastFrameAt = Date.now();
     h.messages++;
     try {
       const data = JSON.parse(String(ev.data)) as {
@@ -280,6 +279,7 @@ function connectOkx(h: HubState) {
     }
   };
   ws.onclose = () => {
+    if (h.ws !== ws) return;
     h.connected = false;
     scheduleReconnect();
   };
@@ -312,76 +312,57 @@ async function connect() {
   }
 }
 
+/** Follows a change of exchange: the old socket and its prices belong to another market. */
+function switchTo(h: HubState, id: string) {
+  const old = h.ws;
+  h.ws = undefined;
+  if (old) {
+    old.onclose = null;
+    old.onerror = null;
+    old.close();
+  }
+  h.prices.clear();
+  h.subscribed.clear();
+  h.connected = false;
+  h.lastFrameAt = null;
+  h.lastMessageAt = null;
+  h.provider = id;
+  void connect();
+}
+
+/** REST prices, used on exchanges without a socket here and whenever the socket is silent. */
 async function pollOnce() {
   const h = hub();
   if (h.pollBusy) return;
   h.pollBusy = true;
   try {
-    const { active } = await getRegistry();
-    if (active.id === "PIONEX") {
-      if (h.ws) {
-        // The exchange was switched: this socket's prices are for another market.
-        const old = h.ws;
-        h.ws = undefined;
-        old.onclose = null;
-        old.close();
-        h.prices.clear();
-      }
-      const tickers = await active.listTickers();
-      const now = Date.now();
-      for (const t of tickers) {
-        if (h.desired.size && !h.desired.has(t.symbol)) continue;
-        const prev = h.prices.get(t.symbol)?.price ?? t.lastPrice;
-        h.prices.set(t.symbol, {
-          symbol: t.symbol,
-          price: t.lastPrice,
-          prevPrice: prev,
-          direction: t.lastPrice > prev ? "UP" : t.lastPrice < prev ? "DOWN" : "FLAT",
-          updatedAt: now,
-          provider: active.id,
-        });
-      }
-      h.provider = active.id;
-      h.connected = true;
-      h.lastMessageAt = now;
-      h.messages++;
-      h.transport = "REST_POLL";
+    const { active, activeStatus } = await getRegistry();
+    if (h.provider !== active.id) switchTo(h, active.id);
+    const streaming = h.ws !== undefined && h.lastFrameAt !== null && Date.now() - h.lastFrameAt < 15_000;
+    if (streaming) {
+      h.transport = "WEBSOCKET";
       return;
     }
-    if (active.id !== "BINANCE") return;
-    const bin = await probeBinance();
-    if (bin.restFapi !== "UP") {
-      h.transport = h.ws && h.connected ? "WEBSOCKET" : "NONE";
+    // Binance's archive holds no live price, and its spot price is not the futures price.
+    if (activeStatus === "DEGRADED" || activeStatus === "DISCONNECTED") {
+      h.transport = "NONE";
       return;
     }
-    const rows = await restPrices();
+    const rows = active.id === "BINANCE" ? (await restPrices()).map((p) => ({ symbol: p.symbol, lastPrice: p.price, ts: p.time })) : await active.listTickers();
     const now = Date.now();
-    let applied = 0;
-    for (const r of rows) {
-      if (h.desired.size && !h.desired.has(r.symbol)) continue;
-      const cur = h.prices.get(r.symbol);
-      const prev = cur ? cur.price : r.price;
-      h.prices.set(r.symbol, {
-        symbol: r.symbol,
-        price: r.price,
-        prevPrice: prev,
-        direction: !cur ? "FLAT" : r.price > prev ? "UP" : r.price < prev ? "DOWN" : "FLAT",
-        updatedAt: r.time || now,
-        provider: "BINANCE",
+    for (const t of rows) {
+      if (h.desired.size && !h.desired.has(t.symbol)) continue;
+      const prev = h.prices.get(t.symbol)?.price ?? t.lastPrice;
+      h.prices.set(t.symbol, {
+        symbol: t.symbol, price: t.lastPrice, prevPrice: prev, direction: t.lastPrice > prev ? "UP" : t.lastPrice < prev ? "DOWN" : "FLAT", updatedAt: now, provider: active.id,
       });
-      applied++;
     }
-    if (applied) {
-      h.lastMessageAt = now;
-      h.messages += applied;
-      h.connected = true;
-      // Only claim the WEBSOCKET transport when frames actually arrive; otherwise
-      // the UI must disclose that prices come from REST polling.
-      h.transport = h.ws && h.connected && h.lastMessageAt && now - h.lastMessageAt < 5000 ? "WEBSOCKET" : "REST_POLL";
-      setBinanceWsHealth(h.transport === "WEBSOCKET" ? "UP" : "UNKNOWN");
-    }
+    h.connected = true;
+    h.lastMessageAt = now;
+    h.messages++;
+    h.transport = "REST_POLL";
   } catch {
-    /* polling failure is non-fatal; staleness detection covers it */
+    /* staleness detection covers a failed poll */
   } finally {
     h.pollBusy = false;
   }
@@ -393,7 +374,6 @@ export function startPriceHub(symbols?: string[]) {
   if (h.started) return priceHubStats();
   h.started = true;
   void connect();
-  // REST-poll safety net (5s). Cheap: /fapi/v1/ticker/price is request weight 2.
   h.pollTimer = setInterval(() => void pollOnce(), 5000);
   void pollOnce();
   return priceHubStats();
@@ -403,6 +383,7 @@ export function startPriceHub(symbols?: string[]) {
 export function tickPriceHub() {
   const h = hub();
   const now = Date.now();
+  subscribeBybit(h);
   if (h.started && h.ws && h.provider === "BYBIT" && now - h.lastPingAt > 20_000) {
     try {
       h.ws.send(JSON.stringify({ op: "ping" }));
@@ -411,8 +392,9 @@ export function tickPriceHub() {
       /* ignore */
     }
   }
-  if (h.started && h.ws && h.lastMessageAt && now - h.lastMessageAt > STALE_MS * 3) {
+  if (h.started && h.ws && h.lastFrameAt && now - h.lastFrameAt > STALE_MS * 3) {
     h.connected = false;
+    h.lastFrameAt = null;
     try {
       h.ws?.close();
     } catch {

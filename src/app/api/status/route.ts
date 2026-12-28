@@ -63,7 +63,7 @@ export async function GET() {
       minRiskReward: settings.minRiskReward,
       slAtrBuffer: settings.slAtrBuffer,
       tpR: settings.tpR,
-      weights: settings.weights,
+      weights: settings.scoreWeights,
     },
     provider: {
       primary: reg.primary.id,

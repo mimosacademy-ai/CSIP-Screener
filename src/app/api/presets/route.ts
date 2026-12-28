@@ -38,9 +38,9 @@ export async function POST(req: Request) {
       minRiskReward: applied.minRiskReward,
       slAtrBuffer: applied.slAtrBuffer,
       tpR: applied.tpR,
-      weights: applied.weights,
+      scoreWeights: applied.scoreWeights,
     });
-    return NextResponse.json({ ok: true, active: cfg.id, config: cfg, note: "Preset applied to the engine. All three signal timeframes remain enabled." });
+    return NextResponse.json({ ok: true, active: cfg.id, config: cfg, note: "Preset applied to the engine." });
   }
 
   if (action === "reset") {
@@ -58,7 +58,7 @@ export async function POST(req: Request) {
       minRiskReward: applied.minRiskReward,
       slAtrBuffer: applied.slAtrBuffer,
       tpR: applied.tpR,
-      weights: applied.weights,
+      scoreWeights: applied.scoreWeights,
     });
     return NextResponse.json({ ok: true, active: "custom", config: cfg, note: "Custom preset saved and versioned." });
   }

@@ -283,7 +283,7 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }
       macd: settings.macd,
       smc: settings.smc,
       vuManChu: settings.vuManChu,
-      weights: settings.weights,
+      weights: settings.scoreWeights,
       slAtrBuffer: settings.slAtrBuffer,
       tpR: settings.tpR,
     },

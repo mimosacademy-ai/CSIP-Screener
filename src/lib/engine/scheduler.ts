@@ -21,7 +21,10 @@ import { isScanRunning, monitorEntryValidity, runV3Scan } from "./v3scanner";
 import { getEffectiveSettings } from "./presets";
 import { watchScans } from "./watch";
 
-import { startPriceHub, priceHubStats } from "@/lib/stream/priceHub";
+import { log, recordHealth } from "@/lib/health";
+import { reviewEnded } from "@/lib/learning/review";
+import { closeInterrupted } from "@/lib/learning/validate";
+import { startPriceHub, priceHubStats, tickPriceHub } from "@/lib/stream/priceHub";
 
 export type ScheduleInfo = {
   now: number;
@@ -112,15 +115,10 @@ async function refreshUniverseIfNeeded(s: SchedState, universeRefreshSeconds: nu
   s.nextUniverseRefreshAt = now + universeRefreshSeconds * 1000;
   try {
     const { refreshUniverse } = await import("./universe");
-    const { getRegistry, getBinanceHealth, binanceTurnoverSource } = await import("@/lib/providers/registry");
-    const reg = await getRegistry();
     const settings = await loadSettings();
     await refreshUniverse(settings);
     startPriceHub(await streamedSymbols(settings.universeSize));
     s.lastScanError = null;
-    void reg;
-    void getBinanceHealth;
-    void binanceTurnoverSource;
   } catch (err) {
     s.lastScanError = `universe refresh: ${(err as Error).message}`;
   }
@@ -136,13 +134,20 @@ export async function streamedSymbols(limit: number): Promise<string[]> {
 async function loop() {
   const s = state();
   // Before the busy check: a scan that hangs is one of the things to notice.
-  void watchScans().catch((err) => console.error("[watch]", (err as Error).message));
+  void watchScans().catch((err) => log("error", "watch", { error: (err as Error).message }));
+  // Keeps the sockets alive and reconnects them, whether or not anyone has the page open.
+  tickPriceHub();
+  // Open signals are followed during a scan too; a scan must not delay a stop.
+  void tick(s).catch((err) => log("error", "tick", { error: (err as Error).message }));
   if (s.busy) return;
   let settings;
   try {
     settings = await loadSettings();
-  } catch {
-    return; // DB not ready yet
+    void recordHealth("database", "OK", "Reads and writes work");
+  } catch (err) {
+    // Nothing is evaluated without the database. Open signals continue from their candles afterwards.
+    void recordHealth("database", "DOWN", (err as Error).message);
+    return;
   }
   const now = Date.now();
 
@@ -159,7 +164,6 @@ async function loop() {
       s.lastScanStatus = summary.status;
       s.lastScanDurationMs = summary.durationMs;
       s.lastScanRunId = summary.runId;
-      s.lastScanCounterAt = Date.now();
       s.lastScanError = summary.errors.length ? `${summary.errors.length} pair(s) failed` : null;
       s.nextScanAt = nextAlignedScan(Date.now(), settings.scanIntervalSeconds);
     } catch (err) {
@@ -169,21 +173,26 @@ async function loop() {
     } finally {
       s.busy = false;
     }
-    return;
   }
+}
 
+/** Follows open signals, and reviews the ones that ended. */
+async function tick(s: SchedState) {
   if (s.tickBusy) return;
   s.tickBusy = true;
   try {
+    const now = Date.now();
+    const settings = await loadSettings();
     const lastTickAge = s.lastScanCounterAt ? now - s.lastScanCounterAt : Infinity;
     if (lastTickAge >= settings.tickIntervalSeconds * 1000) {
       s.lastScanCounterAt = now;
       // Entry validity is re-evaluated from cached live prices — this never
       // re-runs the six-indicator analysis.
-      await monitorEntryValidity();
+      const counts = await monitorEntryValidity();
+      void recordHealth("monitor", counts.errors ? "DEGRADED" : "OK", counts.errors ? `${counts.errors} signals could not be updated` : "Open signals are followed");
+      // Reviews may wait for Claude, and prices must not wait for them.
+      void reviewEnded().catch((err) => log("error", "review", { error: (err as Error).message }));
     }
-  } catch {
-    /* price tick failures are non-fatal */
   } finally {
     s.tickBusy = false;
   }
@@ -191,10 +200,11 @@ async function loop() {
 
 export function ensureScheduler() {
   const s = state();
-  if (s.timer) return s;
+  if (s.timer || process.env.DISABLE_SCHEDULER === "1") return s;
   s.timer = setInterval(() => {
     void loop();
   }, LOOP_MS);
+  void closeInterrupted().catch(() => undefined);
   if (s.nextScanAt === null) s.nextScanAt = Date.now() + 5000;
   // Start the price hub immediately (it does not wait for the first scan).
   void (async () => {

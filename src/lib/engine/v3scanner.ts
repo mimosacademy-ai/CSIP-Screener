@@ -1,14 +1,12 @@
 /**
- * V3 MULTI-TIMEFRAME SCANNER.
+ * MULTI-TIMEFRAME SCANNER.
  *
- * Every full scan evaluates ALL selected pairs across THREE independent signal
- * timeframes (15m / 1h / 4h):
+ * Every full scan evaluates all selected pairs on each signal timeframe of the active
+ * preset (30 pairs on 15m by default). Each pair and timeframe is one task in
+ * scan_tasks, so the live monitor can report exact progress.
  *
- *     150 pairs × 3 timeframes = 450 pair-timeframe analysis tasks
- *
- * Each task is tracked individually in scan_tasks so the live monitor can report
- * exact progress. Signals are published incrementally: a newly confirmed signal is
- * persisted as soon as its own task completes, not when the whole scan finishes.
+ * Setups with an SMC signal are then ranked and the best ones go to the agent panel
+ * together with their live order book. Only a setup the panel approves is published.
  *
  * Performance rules honoured here:
  *  - cached MTF results are reused when the underlying candles have not changed
@@ -16,33 +14,40 @@
  *    by all three tasks for that pair
  *  - entry validity is evaluated with the live price, never by re-running indicators
  */
-import { and, eq, inArray, lt, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, lt, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { scanJobs, scanTasks, signalIndicatorSnapshots, signals as signalsTable, tfAnalyses } from "@/db/schema";
+import { paperTrades, riskDecisions, scanJobs, scanTasks, signalCandidates, signalIndicatorSnapshots, signals as signalsTable, tfAnalyses } from "@/db/schema";
 import {
   type AppSettings,
   type Direction,
   type PresetConfig,
   type Timeframe,
   OPEN_SIGNAL_STATUSES,
-  STRATEGY_VERSION,
   TF_MS,
 } from "@/lib/config";
 import { activePresetConfig, activePresetId, getEffectiveSettings } from "./presets";
 import { analyzeMultiTimeframe, type MtfResult } from "./mtf";
 import { screenReading } from "./reading";
-import { decideSignalForTimeframe, type CandidateEvaluation } from "./signal";
+import { decideSignalForTimeframe, evaluateCandidate, type CandidateEvaluation } from "./signal";
 import { planOf, stateOf, statusReason } from "./validity";
 import { historicalReference } from "./backtest";
 import { BTC_SYMBOL, btcAlignment, type BtcAlignment } from "./btc";
 import { getCandles } from "./candles";
 import { fmtPrice } from "./confluence";
-import { roundTripCostPct, stepTrade, stopNow, type PriceBar, type TradeState } from "./trade";
+import { MAX_RISK_PCT, type AccountState } from "@/lib/agents/risk";
+import type { Snapshot } from "@/lib/agents/types";
+import { log } from "@/lib/health";
+import type { MarketFlow } from "@/lib/providers/flow";
+import { buildSnapshot, consider, expireCandidates, marketView } from "./candidates";
+import { advance, statesOf } from "./lifecycle";
+import { syncPaper } from "./paper";
+import { type PositionSize, roundTripCostPct, stepTrade, stopNow, type PriceBar, type TradeState } from "./trade";
 import { markHistoryOk, refreshUniverse, type UniverseRow } from "./universe";
 import { createAlert, type AlertType } from "./alerts";
 import { livePrice } from "@/lib/stream/priceHub";
 import { pooledMap } from "@/lib/providers/http";
 import { getProvider } from "@/lib/providers";
+import { providerById } from "@/lib/providers/registry";
 
 const globalForV3 = globalThis as typeof globalThis & {
   __v3ScanRunning?: boolean;
@@ -95,7 +100,7 @@ export async function runV3Scan(opts: ScanOptions = {}): Promise<V3ScanSummary> 
       runId: j?.runId ?? null,
       status: "ALREADY_RUNNING",
       presetId: j?.presetId ?? "",
-      strategyVersion: j?.strategyVersion ?? STRATEGY_VERSION,
+      strategyVersion: j?.strategyVersion ?? "",
       provider: j?.provider ?? "",
       totalPairs: j?.totalPairs ?? 0,
       totalTasks: j?.totalTasks ?? 0,
@@ -104,7 +109,7 @@ export async function runV3Scan(opts: ScanOptions = {}): Promise<V3ScanSummary> 
       failedTasks: j?.failedTasks ?? 0,
       completedPairs: j?.completedPairs ?? 0,
       signalsDetected: j?.signalsDetected ?? 0,
-      signalsByRating: { A: 0, B: 0, C: 0, NONE: 0 },
+      signalsByRating: { "A+": 0, A: 0, B: 0, NONE: 0 },
       durationMs: j?.durationMs ?? 0,
       errors: [],
     };
@@ -136,7 +141,7 @@ async function scanOnce(opts: ScanOptions): Promise<V3ScanSummary> {
     .values({
       status: "SCANNING",
       presetId: preset.id,
-      strategyVersion: STRATEGY_VERSION,
+      strategyVersion: settings.strategyVersion,
       provider,
       signalTimeframes: signalTfs,
       totalPairs: rows.length,
@@ -173,7 +178,7 @@ async function scanOnce(opts: ScanOptions): Promise<V3ScanSummary> {
   let completedPairs = 0;
   let signalsDetected = 0;
   const scannedOk: string[] = [];
-  const byRating: Record<string, number> = { A: 0, B: 0, C: 0, NONE: 0 };
+  const byRating: Record<string, number> = { "A+": 0, A: 0, B: 0, NONE: 0 };
 
   // Task rows are accumulated per pair and written in ONE batched statement; the
   // job counter row is republished at most every 2 s. The previous per-task writes
@@ -248,8 +253,9 @@ async function scanOnce(opts: ScanOptions): Promise<V3ScanSummary> {
   // Concurrency is bounded (settings.scanConcurrency) to respect exchange rate
   // limits while using the network in parallel instead of sequentially.
   const t0 = Date.now();
-  // Setups are published after every pair is read, so that the best ones get the places.
-  const passing: Array<{ ctx: SignalContext; rec: CandidateEvaluation; tf: Timeframe }> = [];
+  // Setups are judged after every pair is read, so that the best ones get the places.
+  const found: Found[] = [];
+  const market = await readMarket(settings);
   await pooledMap(rows, Math.max(1, settings.scanConcurrency), async (row: UniverseRow) => {
     let mtf: MtfResult | null = null;
     try {
@@ -278,7 +284,8 @@ async function scanOnce(opts: ScanOptions): Promise<V3ScanSummary> {
         const rec = decision.recommended;
         const cached = (mtf as unknown as { _cached?: boolean })._cached === true;
         if (!rec) throw new Error((mtf as unknown as { failures?: string[] }).failures?.find((f) => f.startsWith(tf)) ?? "No candles");
-        if (decision.action !== "WAIT") passing.push({ ctx, rec, tf });
+        await endTurned(row, mtf, tf);
+        for (const c of decision.candidates) if (hasTrigger(c)) found.push({ ctx, rec: c, tf });
         byRating[decision.rating] = (byRating[decision.rating] ?? 0) + 1;
         bump(row.symbol, tf, {
           ok: true,
@@ -302,19 +309,23 @@ async function scanOnce(opts: ScanOptions): Promise<V3ScanSummary> {
   });
 
   await flushTasks(true);
-  passing.sort((a, b) => b.rec.score - a.rec.score || a.ctx.row.rank - b.ctx.row.rank);
-  for (const { ctx, rec, tf } of passing) {
+  found.sort((a, b) => Number(b.rec.setup) - Number(a.rec.setup) || b.rec.score - a.rec.score || a.ctx.row.rank - b.ctx.row.rank);
+  for (const f of found.slice(0, settings.agents.maxCandidates)) {
     try {
-      const entryStatus = await publishSignal(ctx, rec, tf);
+      const entryStatus = await judge(f, market);
       if (entryStatus === "NEW") signalsDetected++;
-      await db
-        .update(scanTasks)
-        .set({ entryStatus })
-        .where(and(eq(scanTasks.scanJobId, job.id), eq(scanTasks.symbol, ctx.row.symbol), eq(scanTasks.timeframe, tf)));
+      if (f.rec.setup) {
+        await db
+          .update(scanTasks)
+          .set({ entryStatus })
+          .where(and(eq(scanTasks.scanJobId, job.id), eq(scanTasks.symbol, f.ctx.row.symbol), eq(scanTasks.timeframe, f.tf)));
+      }
     } catch (err) {
-      errors.push({ symbol: ctx.row.symbol, timeframe: tf, error: (err as Error).message });
+      errors.push({ symbol: f.ctx.row.symbol, timeframe: f.tf, error: (err as Error).message });
+      log("error", "setup-failed", { symbol: f.ctx.row.symbol, tf: f.tf, error: (err as Error).message });
     }
   }
+  await expireCandidates();
   await markHistoryOk(scannedOk);
   // A scan writes one checklist per pair and frame; a day of them is plenty.
   await db.delete(scanTasks).where(lt(scanTasks.scanJobId, job.id - 288));
@@ -333,6 +344,7 @@ async function scanOnce(opts: ScanOptions): Promise<V3ScanSummary> {
       signalsDetected,
       progressPct: totalTasks ? (completedTasks / totalTasks) * 100 : 0,
       durationMs,
+      market: { ...market, excluded: universe.excluded, foundSetups: found.length },
       completedAt: new Date(),
       errorMessage: errors.length ? errors.slice(0, 20).map((e) => `${e.symbol}/${e.timeframe}: ${e.error}`).join("\n") : null,
     })
@@ -343,7 +355,7 @@ async function scanOnce(opts: ScanOptions): Promise<V3ScanSummary> {
     runId: null,
     status,
     presetId: preset.id,
-    strategyVersion: STRATEGY_VERSION,
+    strategyVersion: settings.strategyVersion,
     provider,
     totalPairs: rows.length,
     totalTasks,
@@ -356,6 +368,70 @@ async function scanOnce(opts: ScanOptions): Promise<V3ScanSummary> {
     durationMs,
     errors,
   };
+}
+
+type Found = { ctx: SignalContext; rec: CandidateEvaluation; tf: Timeframe };
+
+/** The strategy starts from an SMC signal; without one there is nothing for the panel to judge. */
+const hasTrigger = (c: CandidateEvaluation) => c.anchorMs !== null && c.stopLoss !== null && c.gates.filter((g) => g.name.startsWith("Data") || g.name.startsWith("Ultimate SMC")).every((g) => g.pass);
+
+/** Bitcoin and Ether as the market agent and the overview read them. */
+async function readMarket(settings: AppSettings): Promise<Snapshot["market"]> {
+  const read = (symbol: string) => analyzeMultiTimeframe(symbol, settings).then(marketView).catch(() => null);
+  const [btc, eth] = await Promise.all([read(BTC_SYMBOL), read("ETHUSDT")]);
+  return { btc, eth };
+}
+
+/** Takes one setup to the panel with its live order book, and publishes it when it is approved. */
+async function judge({ ctx, rec: found, tf }: Found, market: Snapshot["market"]): Promise<"NEW" | "PUBLISHED" | "NOT_APPROVED"> {
+  const { row, mtf, settings } = ctx;
+  const id = signalIdOf(row, tf, found);
+  const [known] = await db.select({ id: signalsTable.id }).from(signalsTable).where(eq(signalsTable.signalId, id)).limit(1);
+  if (known) return "PUBLISHED";
+  const provider = await getProvider();
+  let flow: MarketFlow | null = null;
+  try {
+    flow = (await provider.getFlow?.(row.symbol)) ?? null;
+    if (flow) flow.turnover24h ??= row.turnover24h;
+  } catch (err) {
+    log("warn", "order-book-failed", { symbol: row.symbol, error: (err as Error).message });
+  }
+  // The same rules again, now with the order book in the score.
+  const rec = evaluateCandidate(tf, found.direction, mtf, settings, { symbol: row.symbol, tickSize: row.tickSize, pricePrecision: row.pricePrecision }, flow ?? undefined);
+  const snapshot = buildSnapshot({ symbol: row.symbol, exchange: row.exchange, tf, rec, mtf, flow, market, settings });
+  if (!(await consider(id, snapshot, activePresetId(), settings, rec.anchorMs as number))) return "NOT_APPROVED";
+  return publishSignal(ctx, rec, tf, flow);
+}
+
+/** Ends waiting signals whose structure turned against them on the newest closed candle. */
+async function endTurned(row: UniverseRow, mtf: MtfResult, tf: Timeframe) {
+  const legs = mtf.analyses[tf]?.legs;
+  if (!legs) return;
+  for (const direction of ["LONG", "SHORT"] as const) {
+    if (!legs[direction].turned) continue;
+    const waiting = await db
+      .select({ signalId: signalsTable.signalId })
+      .from(signalsTable)
+      .where(and(eq(signalsTable.symbol, row.symbol), eq(signalsTable.exchange, row.exchange), eq(signalsTable.entryTf, tf), eq(signalsTable.direction, direction), eq(signalsTable.status, "SETUP_DETECTED"), lt(signalsTable.confirmedAt, new Date(legs[direction].closeTimeMs))));
+    for (const w of waiting) await endWaiting(w.signalId, "INVALIDATED", "A change of character the other way printed before entry.");
+  }
+}
+
+/** Closes a signal that has not been entered. False when it was entered or ended in the meantime. */
+export async function endWaiting(signalId: string, status: "INVALIDATED" | "CANCELLED", reason: string): Promise<boolean> {
+  const now = new Date();
+  return db.transaction(async (tx) => {
+    const [sig] = await tx
+      .update(signalsTable)
+      .set({ entryStatus: status, status, exitAt: now, exitReason: reason, lastUpdatedAt: now })
+      .where(and(eq(signalsTable.signalId, signalId), eq(signalsTable.status, "SETUP_DETECTED")))
+      .returning();
+    if (!sig) return false;
+    const [candidate] = await tx.select({ state: signalCandidates.state }).from(signalCandidates).where(eq(signalCandidates.signalId, signalId));
+    if (candidate) await advance(tx, signalId, [status], reason);
+    await tx.update(paperTrades).set({ status: "NOT_FILLED", outcome: status, closedAt: now }).where(and(eq(paperTrades.signalId, signalId), eq(paperTrades.status, "PLANNED")));
+    return true;
+  });
 }
 
 /** What the setup board shows for one pair and timeframe. */
@@ -409,53 +485,33 @@ async function readBtcAlignment(symbol: string, direction: Direction, tf: Timefr
   }
 }
 
-/** For the record only. Funding did not improve results when it was tested as a filter. */
-async function readFunding(symbol: string): Promise<number | null> {
-  try {
-    return (await (await getProvider()).getFundingRate?.(symbol)) ?? null;
-  } catch {
-    return null;
-  }
-}
-
 /**
  * Stores a passing setup once. The ID comes from the candle that carried the SMC
  * signal, so rescans of the same setup never create a second signal, and published
  * levels never change.
  */
-async function publishSignal(ctx: SignalContext, rec: CandidateEvaluation, tf: Timeframe): Promise<"NEW" | "PUBLISHED" | "POSITION_OPEN" | "SIDE_FULL"> {
+const signalIdOf = (row: UniverseRow, tf: Timeframe, rec: CandidateEvaluation) => `${row.exchange}-${row.symbol}-${tf}-${rec.direction}-${activePresetId()}-${rec.anchorMs}`;
+
+export async function publishSignal(ctx: SignalContext, rec: CandidateEvaluation, tf: Timeframe, flow: MarketFlow | null): Promise<"NEW" | "PUBLISHED"> {
   const { row, mtf, settings, preset } = ctx;
   const analysis = mtf.analyses[tf];
   const direction = rec.direction;
-  const id = `${row.exchange}-${row.symbol}-${tf}-${direction}-${activePresetId()}-${rec.anchorMs}`;
-
-  const existing = await db
-    .select({ signalId: signalsTable.signalId })
-    .from(signalsTable)
-    .where(
-      sql`${signalsTable.signalId} = ${id} or (${signalsTable.symbol} = ${row.symbol} and ${signalsTable.entryTf} = ${tf} and ${inArray(signalsTable.status, OPEN_SIGNAL_STATUSES)})`,
-    );
-  if (existing.some((e) => e.signalId === id)) return "PUBLISHED";
-  // One position per pair and timeframe, as in the backtest.
-  if (existing.length) return "POSITION_OPEN";
-  if (settings.maxOpenPerSide > 0) {
-    const [open] = await db
-      .select({ n: sql<number>`count(*)::int` })
-      .from(signalsTable)
-      .where(and(eq(signalsTable.direction, direction), inArray(signalsTable.status, OPEN_SIGNAL_STATUSES)));
-    if (open.n >= settings.maxOpenPerSide) return "SIDE_FULL";
-  }
+  const id = signalIdOf(row, tf, rec);
 
   const now = new Date();
   const confirmedMs = analysis.closeTimeMs + 1;
-  const history = await historicalReference(row.symbol, direction, tf);
+  const history = await historicalReference(row.symbol, direction, tf, settings.strategyVersion);
   const stop = rec.stopLoss as number;
-  const [btc, fundingRate] = await Promise.all([
-    readBtcAlignment(row.symbol, direction, tf, analysis.closeTimeMs, settings),
-    readFunding(row.symbol),
-  ]);
+  const btc = await readBtcAlignment(row.symbol, direction, tf, analysis.closeTimeMs, settings);
+  const fundingRate = flow?.fundingRate ?? null;
+  const [risk] = await db.select().from(riskDecisions).where(eq(riskDecisions.signalId, id)).orderBy(desc(riskDecisions.id)).limit(1);
+  const size = risk?.size as PositionSize | null | undefined;
+  if (!risk?.allowed || !size) throw new Error("There is no risk decision for this setup");
+  const [candidate] = await db.select({ regime: signalCandidates.regime }).from(signalCandidates).where(eq(signalCandidates.signalId, id));
   const trail = settings.trailAtr > 0 ? settings.trailAtr * rec.atr : null;
-  const inserted = await db
+  // The signal, its state and its paper position are stored together or not at all.
+  const inserted = await db.transaction(async (tx) => {
+    const made = await tx
     .insert(signalsTable)
     .values({
       signalId: id,
@@ -468,7 +524,7 @@ async function publishSignal(ctx: SignalContext, rec: CandidateEvaluation, tf: T
       status: "SETUP_DETECTED",
       entryStatus: "WAITING_FOR_ENTRY",
       presetId: activePresetId(),
-      strategyVersion: STRATEGY_VERSION,
+      strategyVersion: settings.strategyVersion,
       candleOpenTimeMs: analysis.openTimeMs,
       anchorTimeMs: rec.anchorMs,
       detectedAt: now,
@@ -491,6 +547,7 @@ async function publishSignal(ctx: SignalContext, rec: CandidateEvaluation, tf: T
       netRr: rec.netRr,
       btcAlignment: btc,
       trailDistance: trail,
+      maxHoldMs: settings.maxHoldBars * TF_MS[tf],
       fundingRate,
       riskPerUnit: Math.abs(rec.triggerPrice - stop),
       slSource: rec.slSource,
@@ -518,17 +575,25 @@ async function publishSignal(ctx: SignalContext, rec: CandidateEvaluation, tf: T
     })
     .onConflictDoNothing({ target: signalsTable.signalId })
     .returning({ id: signalsTable.id });
+    if (!made.length) return made;
+    await advance(tx, id, ["WAITING_ENTRY"], "Published; waiting for price to reach the entry zone", { zoneLow: rec.entryZoneLow, zoneHigh: rec.entryZoneHigh });
+    await tx.insert(paperTrades).values({
+      signalId: id, strategyVersion: settings.strategyVersion, presetId: activePresetId(), symbol: row.symbol, direction, tf, regime: candidate?.regime ?? null, status: "PLANNED",
+      equityBefore: (risk.account as AccountState).equity, riskPct: Math.min(MAX_RISK_PCT, settings.risk.riskPerTradePct), quantity: size.quantity, plannedEntry: rec.entryPrice, plannedStop: stop, plannedRr: rec.netRr,
+    });
+    return made;
+  });
   if (!inserted.length) return "PUBLISHED";
 
-  await storeIndicatorSnapshots(id, analysis, rec, STRATEGY_VERSION);
+  await storeIndicatorSnapshots(id, analysis, rec, settings.strategyVersion);
   if (settings.alerts.enabled && rec.score >= settings.minScore) {
     await createAlert({
-      type: rec.rating === "A" ? (direction === "LONG" ? "NEW_A_PLUS_LONG" : "NEW_A_PLUS_SHORT") : "NEW_SIGNAL",
+      type: rec.rating === "A+" ? (direction === "LONG" ? "NEW_A_PLUS_LONG" : "NEW_A_PLUS_SHORT") : "NEW_SIGNAL",
       title: `${direction} ${row.symbol} ${tf.toUpperCase()}, score ${rec.score}`,
       message: `Entry ${rec.entryZoneLow} to ${rec.entryZoneHigh}. Stop ${stop}. ${trail ? `Close half at TP1 ${rec.tp1}, then trail the rest by ${fmtPrice(trail)}.` : `TP ${rec.tp1} / ${rec.tp2} / ${rec.tp3}.`} ${preset.name} preset.`,
       symbol: row.symbol,
       signalId: id,
-      severity: rec.rating === "A" ? "success" : "info",
+      severity: rec.rating === "A+" || rec.rating === "A" ? "success" : "info",
       payload: { score: rec.score, rating: rec.rating, tf, preset: activePresetId() },
     });
   }
@@ -612,7 +677,7 @@ type SignalRecord = typeof signalsTable.$inferSelect;
 const CATCH_UP_AFTER_MS = 90_000;
 const LIVE_PRICE_MAX_AGE_MS = 60_000;
 
-/** 5-minute candles that closed while the signal was not being watched. */
+/** 5-minute candles that closed while the signal was not being watched, from the signal's own exchange. */
 async function missedBars(sig: SignalRecord, now: number): Promise<PriceBar[]> {
   const since = sig.lastUpdatedAt.getTime();
   if (now - since < CATCH_UP_AFTER_MS) return [];
@@ -620,9 +685,8 @@ async function missedBars(sig: SignalRecord, now: number): Promise<PriceBar[]> {
   const start = Math.ceil(since / step) * step;
   const limit = Math.floor((now - start) / step);
   if (limit < 1) return [];
-  const provider = await getProvider();
-  // Levels belong to the exchange that produced them.
-  if (sig.provider && sig.provider !== provider.id) return [];
+  // Levels belong to the exchange that produced them, whichever one is scanned now.
+  const provider = (sig.provider && providerById(sig.provider)) || (await getProvider());
   const candles = await provider.getKlines({ symbol: sig.symbol, tf: "5m", startMs: start, limit: Math.min(limit + 1, 9_000) });
   return candles
     .filter((c) => c.openTimeMs >= start && c.closeTimeMs < now)
@@ -649,6 +713,16 @@ function alertFor(st: TradeState): { type: AlertType; severity: "success" | "inf
   }
 }
 
+const DATA_LOST_AFTER_MS = 10 * 60_000;
+
+/** Records that a signal can no longer be followed. It continues from its own exchange's candles when they return. */
+async function markDataLost(signalId: string) {
+  await db.transaction(async (tx) => {
+    const [c] = await tx.select({ state: signalCandidates.state }).from(signalCandidates).where(eq(signalCandidates.signalId, signalId));
+    if (c && (c.state === "WAITING_ENTRY" || c.state === "ACTIVE")) await advance(tx, signalId, ["DATA_UNAVAILABLE"], "No price from this signal's exchange for ten minutes");
+  });
+}
+
 export type MonitorCounts = { checked: number; changed: number; noPrice: number; errors: number };
 
 /** Advances every open signal with the candles it missed, then with the live price. */
@@ -667,42 +741,59 @@ async function monitorOnce(settings?: AppSettings): Promise<MonitorCounts> {
   const counts = { checked: 0, changed: 0, noPrice: 0, errors: 0 };
   for (const sig of open) {
     const now = Date.now();
-    const lp = livePrice(sig.symbol);
-    if (!lp || now - lp.updatedAt > LIVE_PRICE_MAX_AGE_MS) {
-      counts.noPrice++; // left untouched, so the gap is filled from candles later
-      continue;
-    }
-    counts.checked++;
+    const quote = livePrice(sig.symbol);
+    const lp = quote && now - quote.updatedAt <= LIVE_PRICE_MAX_AGE_MS && (!sig.provider || quote.provider === sig.provider) ? quote : null;
     try {
+      const missed = await missedBars(sig, now);
+      if (!lp && !missed.length) {
+        counts.noPrice++; // left untouched, so the gap is filled from candles later
+        if (now - sig.lastUpdatedAt.getTime() > DATA_LOST_AFTER_MS) await markDataLost(sig.signalId);
+        continue;
+      }
+      counts.checked++;
+      // Without a live price the signal has only been watched up to the last closed candle.
+      const seenTo = lp ? now : missed[missed.length - 1].closeMs + 1;
+      const last = lp?.price ?? missed[missed.length - 1].close;
       const plan = planOf(sig, s);
       const before = stateOf(sig);
       let st = before;
       const hits: Partial<Record<"tp1HitAt" | "tp2HitAt" | "tp3HitAt" | "slHitAt", Date>> = {};
-      for (const bar of [...(await missedBars(sig, now)), { openMs: now, closeMs: now, open: lp.price, high: lp.price, low: lp.price, close: lp.price }]) {
+      for (const bar of [...missed, ...(lp ? [{ openMs: now, closeMs: now, open: lp.price, high: lp.price, low: lp.price, close: lp.price }] : [])]) {
         const next = stepTrade(plan, st, bar, cost);
         for (let k = st.tpHit; k < next.tpHit; k++) hits[(["tp1HitAt", "tp2HitAt", "tp3HitAt"] as const)[k as 0 | 1 | 2]] = new Date(bar.closeMs);
         if (next.status === "STOP_LOSS_HIT" && st.status !== next.status) hits.slHitAt = new Date(bar.closeMs);
         st = next;
       }
       const changed = st.status !== before.status || st.phase !== before.phase;
-      await db
+      await db.transaction(async (tx) => {
+        const [current] = await tx
         .update(signalsTable)
         .set({
           entryStatus: st.status,
           status: st.phase === "PENDING" ? "SETUP_DETECTED" : st.status === "ACTIVE" ? "ACTIVE_SIGNAL" : st.status,
           entryPrice: st.fill,
           triggeredAt: st.filledMs === null ? null : new Date(st.filledMs),
-          currentPrice: lp.price,
+          currentPrice: last,
           maxFavorableR: st.mfe,
           maxAdverseR: st.mae,
           exitAt: st.closedMs === null ? null : new Date(st.closedMs),
           exitPrice: st.exit,
           realizedR: st.r,
           exitReason: st.phase === "CLOSED" ? statusReason(st.status) : null,
-          lastUpdatedAt: new Date(now),
+          lastUpdatedAt: new Date(seenTo),
           ...hits,
         })
-        .where(eq(signalsTable.id, sig.id));
+        // Skipped when it was cancelled or invalidated since it was read.
+        .where(and(eq(signalsTable.id, sig.id), eq(signalsTable.status, sig.status)))
+        .returning({ id: signalsTable.id });
+        if (!current) return;
+        const [candidate] = await tx.select({ state: signalCandidates.state }).from(signalCandidates).where(eq(signalCandidates.signalId, sig.signalId));
+        if (!candidate) return; // from before the agent panel
+        const moves = statesOf(before, st);
+        if (candidate.state === "DATA_UNAVAILABLE") moves.unshift(before.phase === "OPEN" ? "ACTIVE" : "WAITING_ENTRY");
+        if (moves.length) await advance(tx, sig.signalId, moves, statusReason(st.status), { price: st.exit ?? st.fill ?? last, r: st.r, ambiguous: st.ambiguous }, new Date(st.closedMs ?? st.filledMs ?? now));
+        await syncPaper(tx, sig.signalId, plan, st, s);
+      });
       if (!changed) continue;
       counts.changed++;
       const a = alertFor(st);
@@ -715,8 +806,9 @@ async function monitorOnce(settings?: AppSettings): Promise<MonitorCounts> {
           signalId: sig.signalId,
         });
       }
-    } catch {
-      counts.errors++; // retried on the next pass; lastUpdatedAt is unchanged
+    } catch (err) {
+      counts.errors++; // retried on the next pass from the candles since lastUpdatedAt
+      log("error", "monitor-failed", { signalId: sig.signalId, error: (err as Error).message });
     }
   }
   return counts;

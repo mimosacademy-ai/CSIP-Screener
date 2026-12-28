@@ -9,6 +9,7 @@
  * paging stops there instead of failing the whole request.
  */
 import { TF_MS, type Timeframe } from "@/lib/config";
+import { finite, levels, readBook, spreadPct, type MarketFlow } from "./flow";
 import { fetchJson } from "./http";
 import { type Candle, type InstrumentInfo, type MarketProvider, type Ticker, providerError, validateCandles } from "./types";
 
@@ -130,6 +131,33 @@ async function getFundingRate(symbol: string): Promise<number | null> {
   return Number.isFinite(rate) ? rate : null;
 }
 
+type RawBook = { bids: Array<[string, string]>; asks: Array<[string, string]>; updateTime?: number };
+
+async function listSpreads(): Promise<Map<string, number>> {
+  const res = await call<{ tickers: Array<{ symbol: string; bidPrice: string; askPrice: string }> }>("/api/v1/market/bookTickers", { type: "PERP" });
+  if (!res.result || !res.data) throw providerError(`Pionex book tickers: ${res.code} ${res.message}`);
+  return new Map(
+    res.data.tickers.flatMap((t): Array<[string, number]> => {
+      const symbol = fromPionexSymbol(t.symbol);
+      const spread = spreadPct(Number(t.bidPrice), Number(t.askPrice));
+      return symbol && spread !== null ? [[symbol, spread]] : [];
+    }),
+  );
+}
+
+/** Pionex publishes no open interest, so that field stays empty. */
+async function getFlow(symbol: string): Promise<MarketFlow> {
+  const [book, funding] = await Promise.all([
+    call<RawBook>("/api/v1/market/depth", { symbol: toPionexSymbol(symbol), limit: 100 }),
+    getFundingRate(symbol).catch(() => null),
+  ]);
+  if (!book.result || !book.data) throw providerError(`Pionex depth ${symbol}: ${book.code} ${book.message}`);
+  return {
+    exchange: "PIONEX", instrument: "USDT_PERPETUAL", symbol, ...readBook(levels(book.data.bids), levels(book.data.asks)),
+    fundingRate: funding, turnover24h: null, openInterestUsd: null, exchangeTimeMs: finite(book.data.updateTime), receivedAtMs: Date.now(),
+  };
+}
+
 export async function probePionex(): Promise<{ ok: boolean; reason?: string }> {
   try {
     const res = await fetch(`${HOST}/api/v1/market/klines?symbol=BTC_USDT_PERP&interval=1D&limit=1`, {
@@ -151,4 +179,6 @@ export const pionexProvider: MarketProvider = {
   listTickers,
   getKlines,
   getFundingRate,
+  listSpreads,
+  getFlow,
 };

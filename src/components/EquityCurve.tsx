@@ -4,17 +4,18 @@ import { useMemo, useState } from "react";
 import type { ReplayTrade } from "@/lib/engine/replay";
 import { signed, utc } from "./ui";
 
+type Point = Pick<ReplayTrade, "entryMs" | "exitMs" | "r" | "symbol" | "direction">;
 const W = 900;
 const H = 260;
 const PAD = { l: 48, r: 64, t: 14, b: 26 };
 
 /** Running total in R, one step per closed trade, placed by exit time. */
-export function EquityCurve({ trades }: { trades: ReplayTrade[] }) {
+export function EquityCurve({ trades }: { trades: Point[] }) {
   const [hover, setHover] = useState<number | null>(null);
   const model = useMemo(() => {
     const pts = [...trades]
       .sort((a, b) => a.exitMs - b.exitMs)
-      .reduce<Array<{ t: number; y: number; trade: ReplayTrade }>>((a, trade) => [...a, { t: trade.exitMs, y: (a.at(-1)?.y ?? 0) + trade.r, trade }], []);
+      .reduce<Array<{ t: number; y: number; trade: Point }>>((a, trade) => [...a, { t: trade.exitMs, y: (a.at(-1)?.y ?? 0) + trade.r, trade }], []);
     const t0 = Math.min(...trades.map((t) => t.entryMs));
     const t1 = pts[pts.length - 1].t;
     const lo = Math.min(0, ...pts.map((p) => p.y));

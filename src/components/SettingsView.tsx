@@ -8,14 +8,13 @@ import { MARKET_LABEL, MARKETS } from "@/lib/markets";
 type Presets = { active: string; activeConfig: PresetConfig; presets: Array<{ id: string; name: string; configuration: PresetConfig }> };
 type Field = { label: string; help?: string; unit?: string; step?: number; min: number; max: number };
 
-const WEIGHTS: Array<[keyof PresetConfig["weights"], string]> = [
-  ["smc", "Ultimate SMC"],
-  ["vuManChu", "VuManChu Cipher B"],
-  ["mtfAlignment", "Higher timeframes"],
-  ["ema200", "EMA200"],
-  ["macd", "MACD"],
-  ["asi", "ASI(10)"],
-  ["atr", "ATR(14)"],
+const WEIGHTS: Array<[keyof AppSettings["scoreWeights"], string]> = [
+  ["mtf", "Timeframe alignment"],
+  ["structure", "Structure and smart money"],
+  ["momentum", "Momentum"],
+  ["flow", "Volume and order flow"],
+  ["entry", "Entry quality"],
+  ["risk", "Risk and execution"],
 ];
 
 export function SettingsView() {
@@ -56,18 +55,21 @@ export function SettingsView() {
   const restore = async (file: File) => {
     setBusy(true);
     const res = await fetch("/api/backup", { method: "POST", headers: { "content-type": "application/json" }, body: await file.text() });
-    const j = (await res.json()) as { error?: string; added: number; known: number; invalid: number; settings: boolean };
+    const j = (await res.json()) as { error?: string; added: number; known: number; invalid: number; settings: boolean; records: boolean };
     setMessage(
       res.ok
-        ? { ok: true, text: `Restored ${j.added} signals. ${j.known} were already here${j.invalid ? `, ${j.invalid} could not be read` : ""}.${j.settings ? " Settings were restored too." : ""}` }
+        ? { ok: true, text: `Restored ${j.added} signals. ${j.known} were already here${j.invalid ? `, ${j.invalid} could not be read` : ""}.${j.settings ? " Settings were restored too." : ""}${j.records ? " So were the panel, paper and learning records." : ""}` }
         : { ok: false, text: j.error ?? "Not restored." },
     );
     if (res.ok) await load();
     setBusy(false);
   };
-  const total = WEIGHTS.reduce((a, [k]) => a + preset.weights[k], 0);
+  const scoreWeights = preset.scoreWeights ?? settings.scoreWeights;
+  const total = WEIGHTS.reduce((a, [k]) => a + scoreWeights[k], 0);
   const setP = (patch: Partial<PresetConfig>) => setPreset({ ...preset, ...patch });
   const setS = (patch: Partial<AppSettings>) => setSettings({ ...settings, ...patch });
+  const setR = (patch: Partial<AppSettings["risk"]>) => setS({ risk: { ...settings.risk, ...patch } });
+  const setA = (patch: Partial<AppSettings["agents"]>) => setS({ agents: { ...settings.agents, ...patch } });
   const setC = (patch: Partial<AppSettings["confluence"]>) => setS({ confluence: { ...settings.confluence, ...patch } });
 
   return (
@@ -86,8 +88,8 @@ export function SettingsView() {
         className="panel p-4 sm:p-6 space-y-5"
         onSubmit={(e) => {
           e.preventDefault();
-          const { minScore, minRiskReward, tpR, entryToleranceAtr, expiryCandles, slAtrBuffer, weights, signalTimeframes } = preset;
-          void send("/api/presets", "POST", { action: "edit", config: { minScore, minRiskReward, tpR, entryToleranceAtr, expiryCandles, slAtrBuffer, weights, signalTimeframes } }, "Trade rules saved as the Custom preset.");
+          const { minScore, minRiskReward, tpR, entryToleranceAtr, expiryCandles, slAtrBuffer, signalTimeframes } = preset;
+          void send("/api/presets", "POST", { action: "edit", config: { minScore, minRiskReward, tpR, entryToleranceAtr, expiryCandles, slAtrBuffer, scoreWeights, signalTimeframes } }, "Trade rules saved as the Custom preset.");
         }}
       >
         <div className="flex flex-wrap items-end gap-3">
@@ -122,7 +124,7 @@ export function SettingsView() {
               <Check key={t} label={t} checked={preset.signalTimeframes.includes(t)} onChange={(on) => setP({ signalTimeframes: (["15m", "1h", "4h"] as Timeframe[]).filter((x) => (x === t ? on : preset.signalTimeframes.includes(x))) })} />
             ))}
           </div>
-          <p className="text-[13px] text-muted mt-1">15m had the weakest backtest results, so it starts off.</p>
+          <p className="text-[13px] text-muted mt-1">15m is the main mode. Its backtests have been weaker than 1h, and neither has shown an edge.</p>
         </fieldset>
         <fieldset>
           <legend className="mb-2">
@@ -130,7 +132,7 @@ export function SettingsView() {
           </legend>
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-x-4 gap-y-3">
             {WEIGHTS.map(([k, label]) => (
-              <Num key={k} label={label} min={0} max={100} value={preset.weights[k]} onChange={(v) => setP({ weights: { ...preset.weights, [k]: v } })} />
+              <Num key={k} label={label} min={0} max={100} value={scoreWeights[k]} onChange={(v) => setP({ scoreWeights: { ...scoreWeights, [k]: v } })} />
             ))}
           </div>
         </fieldset>
@@ -167,7 +169,7 @@ export function SettingsView() {
           <label className="block">
             <span className="block mb-1">Exchange</span>
             <select value={settings.exchange} onChange={(e) => setS({ exchange: e.target.value as AppSettings["exchange"] })}>
-              {["PIONEX", "BINANCE", "BYBIT", "OKX"].map((x) => (
+              {["BINANCE", "BYBIT", "PIONEX", "OKX"].map((x) => (
                 <option key={x}>{x}</option>
               ))}
             </select>
@@ -180,6 +182,35 @@ export function SettingsView() {
         </div>
         <button className="btn btn-primary" disabled={busy}>
           Save settings
+        </button>
+      </form>
+
+      <form
+        className="panel p-4 sm:p-6 space-y-5"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void send("/api/settings", "PUT", { risk: settings.risk, maxSpreadPct: settings.maxSpreadPct, agents: settings.agents, learning: settings.learning }, "Risk and agent settings saved.");
+        }}
+      >
+        <div>
+          <h2>Risk, agents and learning</h2>
+          <p className="text-muted max-w-[75ch]">These limits apply to the paper account. This application has no way to place a real order.</p>
+        </div>
+        <div className="grid sm:grid-cols-2 gap-x-8 gap-y-4">
+          <Num label="Paper account" unit="USDT" min={100} max={1e8} step={100} value={settings.risk.paperEquity} onChange={(v) => setR({ paperEquity: v })} />
+          <Num label="Risk per position" unit="% of the account" help="0.5 is the most this application allows" min={0.05} max={0.5} step={0.05} value={settings.risk.riskPerTradePct} onChange={(v) => setR({ riskPerTradePct: v })} />
+          <Num label="Stop for the day after losing" unit="% of the account" min={0.5} max={20} step={0.5} value={settings.risk.dailyLossLimitPct} onChange={(v) => setR({ dailyLossLimitPct: v })} />
+          <Num label="Most positions at once" min={1} max={50} value={settings.risk.maxConcurrent} onChange={(v) => setR({ maxConcurrent: v })} />
+          <Num label="Most risk open at once" unit="% of the account" min={0.5} max={20} step={0.5} value={settings.risk.maxTotalRiskPct} onChange={(v) => setR({ maxTotalRiskPct: v })} />
+          <Num label="Widest spread" unit="%" min={0.005} max={1} step={0.005} value={settings.maxSpreadPct} onChange={(v) => setS({ maxSpreadPct: v })} />
+          <Num label="Thinnest order book" unit="USDT" help="Resting within 0.25% of the price on the thinner side" min={0} max={1e8} step={1000} value={settings.risk.minDepthUsd} onChange={(v) => setR({ minDepthUsd: v })} />
+          <Num label="Claude budget per day" unit="USD" min={0} max={100} step={0.5} value={settings.agents.dailyBudgetUsd} onChange={(v) => setA({ dailyBudgetUsd: v })} />
+          <Num label="Most debate rounds" min={1} max={3} value={settings.agents.maxDebateRounds} onChange={(v) => setA({ maxDebateRounds: v })} />
+          <Num label="Closed trades before a proposal" min={10} max={1000} value={settings.learning.minTradesForProposal} onChange={(v) => setS({ learning: { ...settings.learning, minTradesForProposal: v } })} />
+          <Check label="Let Claude review setups that pass every condition" checked={settings.agents.useClaude} onChange={(on) => setA({ useClaude: on })} />
+        </div>
+        <button className="btn btn-primary" disabled={busy}>
+          Save risk and agents
         </button>
       </form>
 
@@ -223,7 +254,7 @@ export function SettingsView() {
         <div>
           <h2>Backup</h2>
           <p className="text-muted max-w-[75ch]">
-            Free databases expire. Keep a copy of your signals here, and restore it into a new one. Restoring only adds signals that are missing; it never changes recorded ones.
+            Free databases expire. Keep a copy of your signals here, and restore it into a new one. Restoring only adds signals that are missing; it never changes recorded ones. Panel, paper and learning records are restored only into a database that has none.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
