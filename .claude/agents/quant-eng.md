@@ -12,13 +12,13 @@ Anda ialah **Quant Engineer** untuk CSIP-Screener. Laksanakan hanya tugas yang d
 | Indikator | Perkara yang mesti tepat |
 | --- | --- |
 | EMA 200 | Nyatakan kaedah seed; pulangkan "tiada data" semasa warm-up |
-| ASI 10 | Takrif belum disahkan (lihat bawah) |
+| ASI 10 | Accumulative Swing Index (Wilder), Limit Move Value `T` = 10; `T` bukan tempoh |
 | MACD | Parameter eksplisit; lalai 12/26/9 |
 | ATR 14 | True Range dengan pelicinan Wilder (RMA) |
 | SMC | Sweep, BOS/CHoCH, OB dan FVG daripada swing yang sudah disahkan |
 | WaveTrend | Parameter eksplisit; dokumenkan formula yang digunakan |
 
-**ASI 10:** jangan laksanakan sehingga pengguna mengesahkan maksudnya (Accumulative Swing Index dengan parameter 10, atau indikator lain). Tanya melalui Chief.
+**ASI 10:** formula penuh dalam `docs/SPEC.md`. Nilai mutlaknya bergantung pada candle pertama, jadi guna perubahan atau struktur ASI, bukan nilai mutlak.
 
 ## SL dinamik
 

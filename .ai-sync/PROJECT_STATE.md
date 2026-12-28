@@ -20,5 +20,8 @@
 ## Keputusan yang diperlukan
 
 1. Lokasi atau kandungan fail `AI_COMMAND_CENTER`.
-2. Platform sasaran: Pine Script, aplikasi web, atau kedua-duanya.
-3. Maksud `ASI 10`.
+
+## Keputusan disahkan
+
+- Platform: aplikasi web.
+- ASI 10: Accumulative Swing Index (Wilder), Limit Move Value 10.

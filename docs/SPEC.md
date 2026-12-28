@@ -33,7 +33,17 @@ Semua nilai ini ialah titik mula yang belum diuji keuntungannya.
 4. **Sasaran:** `targetR` x jarak SL, sebelum fee, slippage dan funding.
 
 OB dan FVG yang belum dimitigasi dipaparkan sebagai konteks dan tidak mengubah keputusan.
-**ASI 10 tidak dilaksanakan** sehingga pengguna mengesahkan takrifnya.
+## ASI 10 (Accumulative Swing Index, Wilder)
+
+"10" ialah Limit Move Value `T` (`asiLimitMove` = 10), bukan tempoh. Dengan `Cp`, `Op` sebagai close dan open sebelumnya:
+
+- `a = |H - Cp|`, `b = |L - Cp|`, `c = H - L`, `d = |Cp - Op|`, `K = max(a, b)`
+- `R = a - 0.5b + 0.25d` jika `a` terbesar; `b - 0.5a + 0.25d` jika `b` terbesar; selainnya `c + 0.25d`
+- `SI = 50 x ((C - Cp) + 0.5(C - O) + 0.25(Cp - Op)) / R x K / T`; `SI = 0` jika `R = 0`
+- `ASI` ialah jumlah terkumpul `SI`
+
+Nilai mutlak ASI bergantung pada candle pertama dan skala harga, jadi hanya perubahannya digunakan: `change = ASI[t] - ASI[t - asiLookback]` (`asiLookback` = 5). `direction` ialah `UP` jika `change > 0`, `DOWN` jika `< 0`, selainnya `null`.
+ASI dikira pada M15 dan dipaparkan sebagai pengesahan; ia **tidak** mengubah keputusan isyarat dan tidak dikira dalam `minTriggers`.
 
 ## API tempatan
 
@@ -55,6 +65,7 @@ OB dan FVG yang belum dimitigasi dipaparkan sebagai konteks dan tidak mengubah k
     "bias": {"h4": "UP | DOWN | null", "h1": "UP", "m15": "UP"},
     "triggers": {"macd": true, "wavetrend": false, "structure": true},
     "indicators": {"ema200": 0, "atr14": 0, "macdHist": 0, "wt1": 0, "wt2": 0},
+    "asi": {"value": 0, "change": 0, "direction": "UP | DOWN | null"},
     "smc": {"event": "SWEEP | BOS | null", "orderBlock": {"low": 0, "high": 0}, "fvg": null},
     "plan": {"entry": 0, "stop": 0, "target": 0, "stopAtr": 1.4, "rr": 2}
   }]
