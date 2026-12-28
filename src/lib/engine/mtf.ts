@@ -1,0 +1,191 @@
+/**
+ * Multi-timeframe analysis: 1D direction, 4H structure, 1H validation, 15M entry,
+ * 5M precision. Higher-timeframe candles are only used when CONFIRMED
+ * (closeTimeMs <= now), so an incomplete HTF bar can never produce a signal.
+ */
+import { TF_LABEL, type Timeframe } from "@/lib/config";
+import { analyzeTimeframe, type TfAnalysis } from "@/lib/indicators";
+import { getCandles } from "./candles";
+import type { AppSettings } from "@/lib/config";
+
+export type MtfMatrixRow = {
+  tf: Timeframe;
+  label: string;
+  direction: "BULLISH" | "BEARISH" | "NEUTRAL" | "NO_DATA";
+  score: number;
+  bars: number;
+  closeTimeMs: number;
+  openTimeMs: number;
+  close: number;
+  ema200: { value: number; direction: string; above: boolean; distancePct: number | null };
+  smc: { marketTrend: number; lastStructure: string | null; bullSweepActive: boolean; bearSweepActive: boolean };
+  vuManChu: { wt1: number; wt2: number; rsi: number; rsiMFI: number; direction: string; divergence: string | null };
+  asi: { value: number; direction: string; slope: number };
+  macd: { macd: number; signal: number; histogram: number; direction: string };
+  atr: { value: number; pctOfPrice: number };
+  stale: boolean;
+};
+
+export type MtfResult = {
+  rows: MtfMatrixRow[];
+  analyses: Record<string, TfAnalysis>;
+  alignment: {
+    longAgreement: number; // 0..1 share of evaluated TFs that are bullish
+    shortAgreement: number;
+    bullishVotes: number;
+    bearishVotes: number;
+    neutralVotes: number;
+    evaluated: number;
+    criticalConflict: boolean;
+    htfBias: "BULLISH" | "BEARISH" | "NEUTRAL" | "MIXED";
+    summary: string;
+  };
+  provider: string;
+};
+
+export async function analyzeMultiTimeframe(
+  symbol: string,
+  settings: AppSettings,
+  opts: { refresh?: boolean; maxBars?: number } = {},
+): Promise<MtfResult> {
+  const tfs = settings.mtfTimeframes;
+  const rows: MtfMatrixRow[] = [];
+  const analyses: Record<string, TfAnalysis> = {};
+  let provider = "";
+  let allCached = true;
+  let maxFailures = 0;
+  const failures: string[] = [];
+
+  for (const tf of tfs) {
+    const limit = settings.candlesPerTimeframe[tf];
+    let res;
+    try {
+      res = await getCandles(symbol, tf, limit, { refreshFromApi: opts.refresh, maxBars: opts.maxBars });
+    } catch (err) {
+      failures.push(`${tf}: ${(err as Error).message}`);
+      maxFailures++;
+      continue;
+    }
+    provider = res.provider;
+    if (res.apiCalls === 0) allCached = allCached && true;
+    else allCached = false;
+    if (res.candles.length < 60) {
+      failures.push(`${tf}: only ${res.candles.length} closed bars available`);
+      continue;
+    }
+    let a: TfAnalysis;
+    try {
+      a = analyzeTimeframe({
+        tf,
+        candles: res.candles,
+        smc: { ...settings.smc, emaLength: settings.emaPeriod, tp1Atr: 1, tp2Atr: 2, tp3Atr: 3 },
+        vuManChu: settings.vuManChu,
+        asi: settings.asi,
+        macd: { ...settings.macd, signalMa: "sma" },
+        atrPeriod: settings.atrPeriod,
+        emaPeriod: settings.emaPeriod,
+      });
+    } catch (err) {
+      failures.push(`${tf}: indicator error ${(err as Error).message}`);
+      continue;
+    }
+    analyses[tf] = a;
+    rows.push({
+      tf,
+      label: TF_LABEL[tf],
+      direction: a.smc.direction === "BULLISH" && a.vuManChu.direction === "BULLISH"
+        ? "BULLISH"
+        : a.smc.direction === "BEARISH" && a.vuManChu.direction === "BEARISH"
+          ? "BEARISH"
+          : a.smc.direction === "BULLISH" || a.vuManChu.direction === "BULLISH"
+            ? "BULLISH"
+            : a.smc.direction === "BEARISH" || a.vuManChu.direction === "BEARISH"
+              ? "BEARISH"
+              : "NEUTRAL",
+      score: Math.round((a.smc.score + a.vuManChu.score + a.macd.score + a.asi.score) / 4),
+      bars: a.bars,
+      openTimeMs: a.openTimeMs,
+      closeTimeMs: a.closeTimeMs,
+      close: a.close,
+      ema200: {
+        value: a.ema200.value,
+        direction: a.ema200.direction,
+        above: a.ema200.above,
+        distancePct: a.ema200.distancePct,
+      },
+      smc: {
+        marketTrend: a.smc.marketTrend,
+        lastStructure: a.smc.lastStructure ? `${a.smc.lastStructure.side} ${a.smc.lastStructure.kind}` : null,
+        bullSweepActive: a.smc.bullSweepActive,
+        bearSweepActive: a.smc.bearSweepActive,
+      },
+      vuManChu: {
+        wt1: a.vuManChu.wt1,
+        wt2: a.vuManChu.wt2,
+        rsi: a.vuManChu.rsi,
+        rsiMFI: a.vuManChu.rsiMFI,
+        direction: a.vuManChu.direction,
+        divergence: a.vuManChu.bullishDivergence
+          ? "BULL"
+          : a.vuManChu.bearishDivergence
+            ? "BEAR"
+            : null,
+      },
+      asi: { value: a.asi.asiSmooth, direction: a.asi.direction, slope: a.asi.slope },
+      macd: {
+        macd: a.macd.macd,
+        signal: a.macd.signal,
+        histogram: a.macd.histogram,
+        direction: a.macd.direction,
+      },
+      atr: { value: a.atr.value, pctOfPrice: a.atr.pctOfPrice },
+      stale: res.stale,
+    });
+  }
+
+  const evaluated = rows.length;
+  let bullishVotes = 0;
+  let bearishVotes = 0;
+  let neutralVotes = 0;
+  for (const r of rows) {
+    if (r.direction === "BULLISH") bullishVotes++;
+    else if (r.direction === "BEARISH") bearishVotes++;
+    else neutralVotes++;
+  }
+  const htf = rows.find((r) => r.tf === "1d");
+  const h4 = rows.find((r) => r.tf === "4h");
+  // 1D is the primary direction filter; when 1D and 4H disagree the bias is
+  // MIXED (confidence is reduced rather than the pair being hard-banned).
+  const htfBias: "BULLISH" | "BEARISH" | "NEUTRAL" | "MIXED" =
+    !htf || htf.direction === "NO_DATA"
+      ? (h4?.direction === "BULLISH" || h4?.direction === "BEARISH" ? h4.direction : "NEUTRAL")
+      : htf.direction === h4?.direction
+        ? htf.direction
+        : "MIXED";
+
+  const longAgreement = evaluated ? bullishVotes / evaluated : 0;
+  const shortAgreement = evaluated ? bearishVotes / evaluated : 0;
+  // A critical conflict means the two highest timeframes disagree AND a substantial
+  // minority of the matrix opposes — such setups are rejected outright.
+  const opposite1d4h = htf && h4 && htf.direction !== h4.direction && htf.direction !== "NO_DATA" && h4.direction !== "NEUTRAL";
+  const criticalConflict = Boolean(opposite1d4h) && evaluated > 0 && Math.max(bearishVotes, bullishVotes) / evaluated >= 0.4;
+
+  return {
+    rows,
+    analyses,
+    alignment: {
+      longAgreement,
+      shortAgreement,
+      bullishVotes,
+      bearishVotes,
+      neutralVotes,
+      evaluated,
+      criticalConflict,
+      htfBias,
+      summary: `${bullishVotes}/${evaluated} bullish · ${bearishVotes}/${evaluated} bearish · ${neutralVotes}/${evaluated} neutral (1D: ${htf?.direction ?? "NO_DATA"}, 4H: ${h4?.direction ?? "NO_DATA"})`,
+    },
+    provider,
+    ...(failures.length ? { failures } : {}),
+    _cached: allCached && rows.length > 0,
+  } as MtfResult & { failures?: string[]; _cached?: boolean };
+}

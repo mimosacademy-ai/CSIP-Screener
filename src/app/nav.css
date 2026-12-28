@@ -1,0 +1,9 @@
+.nav-link {
+  padding: 5px 10px;
+  border-radius: 6px;
+  color: var(--muted);
+}
+.nav-link:hover {
+  background: #141a22;
+  color: var(--text);
+}

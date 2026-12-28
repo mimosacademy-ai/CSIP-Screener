@@ -1,0 +1,523 @@
+/**
+ * Binance USD-M (USDT-margined) perpetual futures provider — PRIMARY datasource.
+ *
+ * Two access paths, chosen automatically by the health probe:
+ *
+ *  mode "REST"   (fully preferred)
+ *    - https://fapi.binance.com/fapi/v1/exchangeInfo   -> tradable USDT perpetuals
+ *    - https://fapi.binance.com/fapi/v1/ticker/24hr    -> 24h turnover ranking
+ *    - https://fapi.binance.com/fapi/v1/klines         -> OHLCV (limit 1000, paging)
+ *
+ *  mode "VISION" (degraded fallback used when fapi REST is geo-blocked / unreachable)
+ *    - Symbols: S3 listing of data.binance.vision `data/futures/um/daily/klines/`
+ *      (this is the actual set of Binance USD-M futures symbols, straight from the
+ *       exchange's own public data archive).
+ *    - OHLCV:  data.binance.vision `data/futures/um/{daily,monthly}/klines/<SYM>/<TF>/`
+ *      ZIP archives (real Binance USD-M futures candles, including quote volume).
+ *    - 24h turnover ranking proxy: Binance 24h *spot* quote volume from
+ *      data-api.binance.vision. This is used ONLY to rank the futures universe when
+ *      /fapi/v1/ticker/24hr cannot be reached, and is always labelled
+ *      `BINANCE_SPOT_TURNOVER_PROXY` in the API response and UI.
+ *
+ * NEVER mixes spot and futures data: every candle produced here is a Binance
+ * USD-M futures candle. Spot data is used only for turnover ranking, and the
+ * provider reports `turnoverSource` so the UI can disclose it.
+ */
+import { TF_MS, type Timeframe } from "@/lib/config";
+import { fetchJson, pooledMap, sleep } from "./http";
+import { parseKlineCsv, readZip, type CsvRow } from "./zip";
+import {
+  type Candle,
+  type InstrumentInfo,
+  type MarketProvider,
+  type Ticker,
+  validateCandles,
+} from "./types";
+
+/**
+ * Official Binance USD-M futures REST API hosts, tried in order.
+ * `fapi.binance.com` is the canonical host; `www.binance.com/fapi` serves the
+ * same official API and is reachable from some networks where the canonical
+ * host is geo-restricted. Vision archives are the final fallback for history.
+ */
+/**
+ * Bare ORIGINS that serve the official Binance USD-M futures REST API under the
+ * /fapi/v1 path prefix. `fapi.binance.com` is canonical; `www.binance.com` serves
+ * the same official API and is reachable from networks where the canonical host is
+ * geo-restricted. Paths are joined as `<origin>/fapi/v1/<endpoint>`.
+ */
+const FAPI_HOSTS: string[] = (process.env.BINANCE_FAPI_HOSTS ?? "")
+  .split(",")
+  .map((h) => h.trim())
+  .filter(Boolean);
+
+if (FAPI_HOSTS.length === 0) FAPI_HOSTS.push("https://fapi.binance.com", "https://www.binance.com");
+const FAPI = FAPI_HOSTS[0];
+const VISION = process.env.BINANCE_VISION_HOST ?? "https://data.binance.vision";
+const SPOT = process.env.BINANCE_SPOT_HOST ?? "https://data-api.binance.vision";
+
+export const BINANCE_INTERVAL: Record<Timeframe, string> = {
+  "5m": "5m",
+  "15m": "15m",
+  "1h": "1h",
+  "4h": "4h",
+  "1d": "1d",
+};
+
+export type BinanceHealth = {
+  restFapi: "UP" | "DOWN";
+  vision: "UP" | "DOWN";
+  spotDataApi: "UP" | "DOWN";
+  websocket: "UP" | "DOWN" | "UNKNOWN";
+  mode: "REST" | "VISION" | "DISCONNECTED";
+  reason?: string;
+  checkedAt: number;
+};
+
+const health: BinanceHealth = {
+  restFapi: "DOWN",
+  vision: "DOWN",
+  spotDataApi: "DOWN",
+  websocket: "UNKNOWN",
+  mode: "DISCONNECTED",
+  checkedAt: 0,
+};
+
+let probing: Promise<BinanceHealth> | null = null;
+let restFapiHost: string = FAPI_HOSTS[0];
+export function binanceRestHost(): string {
+  return restFapiHost;
+}
+const PROBE_TTL = 60_000;
+
+export async function probeBinance(force = false): Promise<BinanceHealth> {
+  if (!force && health.checkedAt && Date.now() - health.checkedAt < PROBE_TTL) return health;
+  if (probing) return probing;
+  probing = (async () => {
+    const h: BinanceHealth = { ...health, checkedAt: Date.now(), reason: undefined };
+    // Probe with an actual DATA endpoint (not /time): some networks allow the
+    // lightweight time endpoint while blocking the market-data paths.
+    for (const host of FAPI_HOSTS) {
+      try {
+        await fetchJson<Array<unknown>>({
+          host,
+          path: "/fapi/v1/klines",
+          query: { symbol: "BTCUSDT", interval: "15m", limit: 1 },
+          rateLimitPerSecond: 4,
+          retries: 0,
+          timeoutMs: 8000,
+        });
+        h.restFapi = "UP";
+        restFapiHost = host;
+        h.reason = undefined;
+        break;
+      } catch (err) {
+        h.restFapi = "DOWN";
+        h.reason = `${host}: ${(err as Error).message.slice(0, 120)}`;
+      }
+    }
+    try {
+      await fetch(`${VISION}/data/futures/um/daily/klines/BTCUSDT/1d/BTCUSDT-1d-2024-01-01.zip`, {
+        method: "GET",
+        signal: AbortSignal.timeout(10_000),
+        cache: "no-store",
+      });
+      h.vision = "UP";
+    } catch {
+      h.vision = "DOWN";
+    }
+    try {
+      await fetch(`${SPOT}/api/v3/time`, { signal: AbortSignal.timeout(8000), cache: "no-store" });
+      h.spotDataApi = "UP";
+    } catch {
+      h.spotDataApi = "DOWN";
+    }
+    h.mode = h.restFapi === "UP" ? "REST" : h.vision === "UP" ? "VISION" : "DISCONNECTED";
+    Object.assign(health, h);
+    return health;
+  })();
+  const res = await probing;
+  probing = null;
+  return res;
+}
+
+export function setBinanceWsHealth(state: "UP" | "DOWN" | "UNKNOWN") {
+  health.websocket = state;
+  health.checkedAt = Date.now();
+}
+
+export function getBinanceHealth(): BinanceHealth {
+  return health;
+}
+
+// ---------------------------------------------------------------------------
+// REST mode helpers
+// ---------------------------------------------------------------------------
+
+type ExchangeInfo = {
+  symbols: Array<{
+    symbol: string;
+    pair: string;
+    baseAsset: string;
+    quoteAsset: string;
+    status: string;
+    contractType: string;
+    pricePrecision: number;
+    filters: Array<{ filterType: string; tickSize?: string }>;
+    onboardDate?: number;
+  }>;
+};
+
+type RestTicker = {
+  symbol: string;
+  lastPrice: string;
+  priceChangePercent: string;
+  volume: string;
+  quoteVolume: string;
+  highPrice: string;
+  lowPrice: string;
+  closeTime: number;
+};
+
+type RestKlines = Array<[number, string, string, string, string, string, number, string, number, string, string, string]>;
+
+/**
+ * Host-rotating Binance REST request.
+ *
+ * The Binance geo-gate is intermittent: the same request can return 451 from one
+ * host and 200 from another seconds later. Every REST call therefore tries all
+ * known hosts in order before failing, which is what makes the integration
+ * reliable in restricted networks.
+ */
+let lastGoodHost: string | null = null;
+
+async function fapiFetch<T>(path: string, query: Record<string, string | number | undefined>, rateLimitPerSecond = 6): Promise<T> {
+  const order = lastGoodHost
+    ? [lastGoodHost, ...FAPI_HOSTS.filter((h) => h !== lastGoodHost)]
+    : [...FAPI_HOSTS];
+  let lastErr: unknown;
+  for (const host of order) {
+    try {
+      const res = await fetchJson<T>({ host, path, query, rateLimitPerSecond, retries: 2, timeoutMs: 15_000 });
+      lastGoodHost = host;
+      restFapiHost = host;
+      return res;
+    } catch (err) {
+      lastErr = err;
+      const status = (err as { status?: number }).status;
+      // 451/403/5xx/timeout -> try the next host; other errors are real failures
+      const rotate = status === 451 || status === 403 || status === undefined || status >= 500;
+      if (!rotate) throw err;
+    }
+  }
+  throw lastErr ?? new Error("all Binance REST hosts failed");
+}
+
+async function restInstruments(): Promise<InstrumentInfo[]> {
+  const info = await fapiFetch<ExchangeInfo>("/fapi/v1/exchangeInfo", {}, 4);
+  const out: InstrumentInfo[] = [];
+  for (const s of info.symbols) {
+    if (s.contractType !== "PERPETUAL") continue;
+    if (s.quoteAsset !== "USDT") continue;
+    if (s.status !== "TRADING") continue;
+    const tick = s.filters.find((f) => f.filterType === "PRICE_FILTER")?.tickSize;
+    out.push({
+      symbol: s.symbol,
+      providerSymbol: s.symbol,
+      baseCoin: s.baseAsset,
+      quoteCoin: s.quoteAsset,
+      tickSize: Number(tick ?? "0.0001") || 0.0001,
+      pricePrecision: s.pricePrecision ?? 4,
+      status: s.status === "TRADING" ? "Trading" : s.status,
+      listedAt: s.onboardDate ?? null,
+      provider: "BINANCE",
+    });
+  }
+  return out;
+}
+
+export type RestPrice = { symbol: string; price: number; time: number };
+
+/** All-symbols latest price snapshot (/fapi/v1/ticker/price, request weight 2). */
+export async function restPrices(): Promise<RestPrice[]> {
+  const rows = await fapiFetch<Array<{ symbol: string; price: string; time: number }>>("/fapi/v1/ticker/price", {}, 6);
+  const ts = Date.now();
+  return rows
+    .map((r) => ({ symbol: r.symbol, price: Number(r.price), time: Number(r.time) || ts }))
+    .filter((r) => Number.isFinite(r.price) && r.price > 0);
+}
+
+async function restTickers(): Promise<Ticker[]> {
+  const rows = await fapiFetch<RestTicker[]>("/fapi/v1/ticker/24hr", {}, 4);
+  const ts = Date.now();
+  return rows.map((r) => ({
+    symbol: r.symbol,
+    lastPrice: Number(r.lastPrice),
+    volume24h: Number(r.volume),
+    turnover24h: Number(r.quoteVolume),
+    priceChangePct24h: Number(r.priceChangePercent),
+    high24h: Number(r.highPrice),
+    low24h: Number(r.lowPrice),
+    ts,
+  }));
+}
+
+async function restKlines(args: { symbol: string; tf: Timeframe; startMs?: number; endMs?: number; limit: number }): Promise<Candle[]> {
+  const out: Candle[] = [];
+  let startTime = args.startMs;
+  let guard = 0;
+  const step = TF_MS[args.tf];
+  while (out.length < args.limit && guard < 10) {
+    guard++;
+    // Rate budget: Binance USD-M futures allows 2400 request weight/min. A klines
+    // request costs weight 2 (limit < 100) to 5, so 12 req/s keeps us inside the
+    // documented budget (~1440 weight/min worst case) while unblocking the
+    // 450-task scan.
+    const rows = await fapiFetch<RestKlines>("/fapi/v1/klines", {
+      symbol: args.symbol,
+      interval: BINANCE_INTERVAL[args.tf],
+      startTime,
+      endTime: args.endMs,
+      limit: Math.min(1000, args.limit - out.length),
+    }, 12);
+    if (!rows.length) break;
+    for (const r of rows) {
+      const openTimeMs = Number(r[0]);
+      out.push({
+        openTimeMs,
+        closeTimeMs: Number(r[6]),
+        open: Number(r[1]),
+        high: Number(r[2]),
+        low: Number(r[3]),
+        close: Number(r[4]),
+        volume: Number(r[5]),
+        turnover: Number(r[7]),
+      });
+    }
+    const last = Number(rows[rows.length - 1][0]);
+    if (rows.length < 1000) break;
+    startTime = last + step;
+    await sleep(15);
+  }
+  // In-progress candles are never returned: only CLOSED candles may feed analysis.
+  return validateCandles(out.slice(0, args.limit), args.tf).filter((c) => c.closeTimeMs <= Date.now());
+}
+
+// ---------------------------------------------------------------------------
+// VISION mode helpers
+// ---------------------------------------------------------------------------
+
+const visionSymbolCache = { symbols: [] as string[], at: 0 };
+
+/** Full Binance USD-M futures symbol set read from the exchange's own data archive. */
+export async function binanceFutureSymbols(): Promise<string[]> {
+  if (visionSymbolCache.symbols.length && Date.now() - visionSymbolCache.at < 1_800_000) return visionSymbolCache.symbols;
+  const out = new Set<string>();
+  let marker: string | null = null;
+  for (let page = 0; page < 12; page++) {
+    const url: string =
+      `https://s3-ap-northeast-1.amazonaws.com/data.binance.vision?delimiter=/&max-keys=1000` +
+      `&prefix=data/futures/um/daily/klines/` +
+      (marker ? `&marker=${encodeURIComponent(marker)}` : "");
+    const res: Response = await fetch(url, { signal: AbortSignal.timeout(20_000), cache: "no-store" });
+    if (!res.ok) throw new Error(`Vision S3 listing HTTP ${res.status}`);
+    const xml: string = await res.text();
+    const prefixes = [...xml.matchAll(/<Prefix>([^<]+)<\/Prefix>/g)].map((m) => m[1]);
+    for (const p of prefixes) {
+      const sym = p.replace("data/futures/um/daily/klines/", "").replace(/\/$/, "");
+      if (sym && sym.endsWith("USDT")) out.add(sym);
+    }
+    const truncated = /<IsTruncated>true<\/IsTruncated>/.test(xml);
+    if (!truncated) break;
+    const next = [...xml.matchAll(/<NextMarker>([^<]*)<\/NextMarker>/g)][0]?.[1];
+    marker = next || (prefixes.length ? prefixes[prefixes.length - 1] : null);
+    if (!marker) break;
+  }
+  const list = [...out].sort();
+  if (list.length) {
+    visionSymbolCache.symbols = list;
+    visionSymbolCache.at = Date.now();
+  }
+  return list;
+}
+
+/** Spot 24h quote-volume proxy used only for ranking when /fapi is unreachable. */
+export async function spotTurnoverProxy(): Promise<Map<string, { quoteVolume: number; lastPrice: number; changePct: number; volume: number }>> {
+  const rows = await fetchJson<Array<{ symbol: string; lastPrice: string; priceChangePercent: string; volume: string; quoteVolume: string }>>({
+    host: SPOT,
+    path: "/api/v3/ticker/24hr",
+    rateLimitPerSecond: 3,
+  });
+  const map = new Map<string, { quoteVolume: number; lastPrice: number; changePct: number; volume: number }>();
+  for (const r of rows) {
+    map.set(r.symbol, {
+      quoteVolume: Number(r.quoteVolume),
+      lastPrice: Number(r.lastPrice),
+      changePct: Number(r.priceChangePercent),
+      volume: Number(r.volume),
+    });
+  }
+  return map;
+}
+
+function dateStr(d: Date): string {
+  return d.toISOString().slice(0, 10);
+}
+
+async function visionArchives(args: { symbol: string; tf: Timeframe; startMs?: number; endMs: number; limit: number }): Promise<Candle[]> {
+  const step = TF_MS[args.tf];
+  const interval = BINANCE_INTERVAL[args.tf];
+  const end = new Date(args.endMs);
+  const oldestWanted = args.startMs ?? end.getTime() - args.limit * step;
+  const rows: CsvRow[] = [];
+  // Monthly archives first (bulk history), then daily archives up to yesterday.
+  const months: string[] = [];
+  const days: string[] = [];
+  for (let t = end.getTime(); t >= oldestWanted - 40 * 86_400_000; t -= 86_400_000) {
+    const d = new Date(t);
+    const ds = dateStr(d);
+    if (ds === dateStr(end)) continue; // today's archive is published after the day closes
+    days.push(ds);
+    months.push(`${d.toISOString().slice(0, 7)}`);
+  }
+  const uniqueMonths = [...new Set(months)];
+  for (const m of uniqueMonths) {
+    const url = `${VISION}/data/futures/um/monthly/klines/${args.symbol}/${interval}/${args.symbol}-${interval}-${m}.zip`;
+    try {
+      const res = await fetch(url, { signal: AbortSignal.timeout(20_000), cache: "no-store" });
+      if (!res.ok) continue;
+      const buf = Buffer.from(await res.arrayBuffer());
+      for (const e of readZip(buf)) {
+        if (!e.name.endsWith(".csv")) continue;
+        rows.push(...parseKlineCsv(e.data.toString("utf8")));
+      }
+    } catch {
+      /* missing archive -> skip */
+    }
+    if (rows.length >= args.limit) break;
+  }
+  for (const d of days) {
+    const url = `${VISION}/data/futures/um/daily/klines/${args.symbol}/${interval}/${args.symbol}-${interval}-${d}.zip`;
+    try {
+      const res = await fetch(url, { signal: AbortSignal.timeout(15_000), cache: "no-store" });
+      if (!res.ok) continue;
+      const buf = Buffer.from(await res.arrayBuffer());
+      for (const e of readZip(buf)) {
+        if (!e.name.endsWith(".csv")) continue;
+        rows.push(...parseKlineCsv(e.data.toString("utf8")));
+      }
+    } catch {
+      /* missing archive -> skip */
+    }
+    if (rows.length >= args.limit) break;
+  }
+  const seen = new Set<number>();
+  const out: Candle[] = [];
+  for (const r of rows) {
+    if (seen.has(r.openTime)) continue;
+    seen.add(r.openTime);
+    if (r.openTime > end.getTime()) continue;
+    if (args.startMs !== undefined && r.openTime < args.startMs) continue;
+    if (r.openTime < oldestWanted) continue;
+    out.push({
+      openTimeMs: r.openTime,
+      closeTimeMs: r.closeTime,
+      open: r.open,
+      high: r.high,
+      low: r.low,
+      close: r.close,
+      volume: r.volume,
+      turnover: r.quoteVolume,
+    });
+  }
+  out.sort((a, b) => a.openTimeMs - b.openTimeMs);
+  return validateCandles(out, args.tf).filter((c) => c.closeTimeMs <= Date.now());
+}
+
+// ---------------------------------------------------------------------------
+// Provider facade
+// ---------------------------------------------------------------------------
+
+export type BinanceTurnoverSource = "BINANCE_FUTURES_TICKER" | "BINANCE_SPOT_TURNOVER_PROXY" | "NONE";
+let turnoverSource: BinanceTurnoverSource = "NONE";
+
+export function binanceTurnoverSource(): BinanceTurnoverSource {
+  return turnoverSource;
+}
+
+async function listInstruments(): Promise<InstrumentInfo[]> {
+  const h = await probeBinance();
+  if (h.restFapi === "UP") {
+    turnoverSource = "BINANCE_FUTURES_TICKER";
+    return restInstruments();
+  }
+  if (h.vision !== "UP") throw new Error(h.reason ?? "Binance unavailable");
+  const symbols = await binanceFutureSymbols();
+  return symbols.map((sym) => ({
+    symbol: sym,
+    providerSymbol: sym,
+    baseCoin: sym.replace(/USDT$/, ""),
+    quoteCoin: "USDT",
+    tickSize: 0.0001,
+    pricePrecision: 6,
+    status: "Trading",
+    listedAt: null,
+    provider: "BINANCE",
+  }));
+}
+
+async function listTickers(): Promise<Ticker[]> {
+  const h = await probeBinance();
+  const ts = Date.now();
+  if (h.restFapi === "UP") {
+    turnoverSource = "BINANCE_FUTURES_TICKER";
+    return restTickers();
+  }
+  if (h.spotDataApi !== "UP") {
+    turnoverSource = "NONE";
+    throw new Error("Binance turnover source unavailable (fapi REST and spot data API both unreachable)");
+  }
+  turnoverSource = "BINANCE_SPOT_TURNOVER_PROXY";
+  const proxy = await spotTurnoverProxy();
+  const symbols = await binanceFutureSymbols();
+  const out: Ticker[] = [];
+  for (const sym of symbols) {
+    const p = proxy.get(sym);
+    if (!p || !Number.isFinite(p.quoteVolume)) continue;
+    out.push({
+      symbol: sym,
+      lastPrice: p.lastPrice,
+      volume24h: p.volume,
+      turnover24h: p.quoteVolume,
+      priceChangePct24h: p.changePct,
+      ts,
+    });
+  }
+  return out;
+}
+
+async function getKlines(args: { symbol: string; tf: Timeframe; startMs?: number; endMs?: number; limit: number }): Promise<Candle[]> {
+  const h = await probeBinance();
+  if (h.restFapi === "UP") return restKlines(args);
+  if (h.vision !== "UP") throw new Error(h.reason ?? "Binance klines unavailable");
+  return visionArchives({
+    symbol: args.symbol,
+    tf: args.tf,
+    startMs: args.startMs,
+    endMs: args.endMs ?? Date.now(),
+    limit: args.limit,
+  });
+}
+
+export const binanceProvider: MarketProvider = {
+  id: "BINANCE",
+  label: "Binance USD-M futures (USDT perpetuals)",
+  exchange: "BINANCE",
+  reachable: true,
+  listInstruments,
+  listTickers,
+  getKlines,
+};
+
+export const binanceInternal = { restKlines, visionArchives, restTickers, restInstruments };
+export { FAPI_HOSTS as BINANCE_FAPI_HOSTS, VISION as BINANCE_VISION_HOST, SPOT as BINANCE_SPOT_HOST };

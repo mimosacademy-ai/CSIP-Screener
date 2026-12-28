@@ -1,0 +1,186 @@
+/**
+ * Cryptocurrency universe selection — Top-N USDT linear perpetuals ranked by
+ * 24-hour turnover. Derived live from the exchange; nothing is hardcoded.
+ * Excludes non-tradable / suspended contracts and pre-listing instruments.
+ */
+import { desc, eq, inArray } from "drizzle-orm";
+import { db } from "@/db";
+import { instruments } from "@/db/schema";
+import { getProvider } from "@/lib/providers";
+import { pooledMap } from "@/lib/providers/http";
+import type { AppSettings } from "@/lib/config";
+import type { InstrumentInfo, Ticker } from "@/lib/providers/types";
+
+export type UniverseRow = {
+  rank: number;
+  symbol: string;
+  baseCoin: string;
+  provider: string;
+  exchange: string;
+  tickSize: number;
+  pricePrecision: number;
+  status: string;
+  turnover24h: number;
+  volume24h: number;
+  lastPrice: number | null;
+  priceChangePct24h: number | null;
+  historyOk: boolean;
+};
+
+export async function refreshUniverse(settings: AppSettings): Promise<{
+  rows: UniverseRow[];
+  provider: string;
+  totalInstruments: number;
+  totalTickers: number;
+  excluded: { nonTradable: number; quoteMismatch: number; lowTurnover: number; missingTicker: number };
+}> {
+  const provider = await getProvider();
+  const [infos, tickers] = await Promise.all([provider.listInstruments(), provider.listTickers()]);
+  const tickerMap = new Map<string, Ticker>(tickers.map((t) => [t.symbol, t]));
+
+  const excluded = { nonTradable: 0, quoteMismatch: 0, lowTurnover: 0, missingTicker: 0 };
+  const candidates: Array<InstrumentInfo & { turnover: number; volume: number; last: number; changePct: number }> = [];
+  for (const info of infos) {
+    const isTradable = info.status === "Trading";
+    if (!isTradable) {
+      excluded.nonTradable++;
+      continue;
+    }
+    if (info.quoteCoin !== "USDT") {
+      excluded.quoteMismatch++;
+      continue;
+    }
+    const t = tickerMap.get(info.symbol);
+    if (!t || !Number.isFinite(t.lastPrice) || t.lastPrice <= 0) {
+      excluded.missingTicker++;
+      continue;
+    }
+    if (t.turnover24h < settings.minTurnover24hUsd) {
+      excluded.lowTurnover++;
+      continue;
+    }
+    candidates.push({
+      ...info,
+      turnover: t.turnover24h,
+      volume: t.volume24h,
+      last: t.lastPrice,
+      changePct: t.priceChangePct24h,
+    });
+  }
+
+  candidates.sort((a, b) => b.turnover - a.turnover);
+  const selected = candidates.slice(0, settings.universeSize);
+
+  const existing = await db
+    .select({ symbol: instruments.symbol, historyOk: instruments.historyOk })
+    .from(instruments)
+    .where(
+      inArray(
+        instruments.symbol,
+        selected.map((s) => s.symbol),
+      ),
+    );
+  const historyMap = new Map(existing.map((e) => [e.symbol, e.historyOk]));
+
+  const rows: UniverseRow[] = selected.map((c, idx) => ({
+    rank: idx + 1,
+    symbol: c.symbol,
+    baseCoin: c.baseCoin,
+    provider: provider.id,
+    exchange: provider.exchange,
+    tickSize: c.tickSize,
+    pricePrecision: c.pricePrecision,
+    status: c.status,
+    turnover24h: c.turnover,
+    volume24h: c.volume,
+    lastPrice: c.last,
+    priceChangePct24h: c.changePct,
+    historyOk: historyMap.get(c.symbol) ?? false,
+  }));
+
+  if (rows.length) {
+    for (const r of rows) {
+      await db
+        .insert(instruments)
+        .values({
+          symbol: r.symbol,
+          provider: r.provider,
+          exchange: r.exchange,
+          baseCoin: r.baseCoin,
+          quoteCoin: "USDT",
+          tickSize: r.tickSize,
+          pricePrecision: r.pricePrecision,
+          status: r.status,
+          turnover24h: r.turnover24h,
+          volume24h: r.volume24h,
+          lastPrice: r.lastPrice,
+          priceChangePct24h: r.priceChangePct24h,
+          rank: r.rank,
+          historyOk: r.historyOk,
+          updatedAt: new Date(),
+        })
+        .onConflictDoUpdate({
+          target: instruments.symbol,
+          set: {
+            provider: r.provider,
+            exchange: r.exchange,
+            tickSize: r.tickSize,
+            pricePrecision: r.pricePrecision,
+            status: r.status,
+            turnover24h: r.turnover24h,
+            volume24h: r.volume24h,
+            lastPrice: r.lastPrice,
+            priceChangePct24h: r.priceChangePct24h,
+            rank: r.rank,
+            updatedAt: new Date(),
+          },
+        });
+    }
+  }
+
+  return { rows, provider: provider.id, totalInstruments: infos.length, totalTickers: tickers.length, excluded };
+}
+
+export async function getUniverse(limit?: number): Promise<UniverseRow[]> {
+  const q = db.select().from(instruments).orderBy(desc(instruments.turnover24h)).limit(limit ?? 300);
+  const rows = await q;
+  return rows
+    .map((r, idx) => ({
+      rank: r.rank && r.rank < 9999 ? r.rank : idx + 1,
+      symbol: r.symbol,
+      baseCoin: r.baseCoin,
+      provider: r.provider,
+      exchange: r.exchange,
+      tickSize: r.tickSize,
+      pricePrecision: r.pricePrecision,
+      status: r.status,
+      turnover24h: r.turnover24h,
+      volume24h: r.volume24h,
+      lastPrice: r.lastPrice,
+      priceChangePct24h: r.priceChangePct24h,
+      historyOk: r.historyOk,
+    }))
+    .sort((a, b) => a.rank - b.rank);
+}
+
+export async function markHistoryOk(symbols: string[]) {
+  if (!symbols.length) return;
+  await db
+    .update(instruments)
+    .set({ historyOk: true, updatedAt: new Date() })
+    .where(inArray(instruments.symbol, symbols));
+}
+
+export async function touchPrices(tickers: TickerForUpdate[]) {
+  if (!tickers.length) return;
+  for (const t of tickers) {
+    await db
+      .update(instruments)
+      .set({ lastPrice: t.lastPrice, priceChangePct24h: t.priceChangePct24h, updatedAt: new Date() })
+      .where(eq(instruments.symbol, t.symbol));
+  }
+}
+
+export type TickerForUpdate = { symbol: string; lastPrice: number; priceChangePct24h: number };
+
+export { pooledMap };

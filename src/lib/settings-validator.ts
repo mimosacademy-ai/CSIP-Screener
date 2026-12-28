@@ -1,0 +1,163 @@
+/**
+ * Strict allowlist validator for the settings API.
+ *
+ * The settings endpoint previously accepted arbitrary JSON and deep-merged it,
+ * which allowed a client to inject unexpected keys or out-of-range values into
+ * the engine configuration. This validator only permits known keys, coerces
+ * types, and clamps numeric ranges.
+ */
+import { DEFAULT_SETTINGS, type AppSettings, type Timeframe } from "./config";
+
+const TIMEFRAMES: Timeframe[] = ["5m", "15m", "1h", "4h", "1d"];
+const EXCHANGES = ["BINANCE", "BYBIT", "OKX"];
+
+function num(v: unknown, min: number, max: number, def: number): number {
+  const n = typeof v === "number" ? v : Number(v);
+  if (!Number.isFinite(n)) return def;
+  return Math.max(min, Math.min(max, n));
+}
+
+function bool(v: unknown, def: boolean): boolean {
+  if (typeof v === "boolean") return v;
+  if (typeof v === "string") return ["1", "true", "yes", "on"].includes(v.toLowerCase());
+  return def;
+}
+
+function tf(v: unknown, def: Timeframe): Timeframe {
+  return TIMEFRAMES.includes(v as Timeframe) ? (v as Timeframe) : def;
+}
+
+function tfArray(v: unknown, def: Timeframe[]): Timeframe[] {
+  if (!Array.isArray(v)) return def;
+  const out = v.filter((x): x is Timeframe => TIMEFRAMES.includes(x as Timeframe));
+  return out.length ? out : def;
+}
+
+function numArray(v: unknown, def: [number, number, number]): [number, number, number] {
+  if (!Array.isArray(v) || v.length !== 3) return def;
+  const n = v.map((x) => Number(x));
+  if (!n.every(Number.isFinite)) return def;
+  return [Math.max(0.1, n[0]), Math.max(0.1, n[1]), Math.max(0.1, n[2])];
+}
+
+export type SettingsPatch = Partial<AppSettings>;
+
+export function sanitizeSettingsPatch(input: unknown): { patch: SettingsPatch; rejected: string[] } {
+  const rejected: string[] = [];
+  if (typeof input !== "object" || input === null) return { patch: {}, rejected: ["body must be a JSON object"] };
+  const src = input as Record<string, unknown>;
+  const d = DEFAULT_SETTINGS;
+  const patch: SettingsPatch = {};
+
+  const allow = (key: string) => {
+    if (!(key in src)) return false;
+    return true;
+  };
+
+  if (allow("exchange")) {
+    if (EXCHANGES.includes(String(src.exchange))) patch.exchange = src.exchange as AppSettings["exchange"];
+    else rejected.push("exchange must be BINANCE, BYBIT or OKX");
+  }
+  if (allow("allowProviderFailover")) patch.allowProviderFailover = bool(src.allowProviderFailover, d.allowProviderFailover);
+  if (allow("universeSize")) patch.universeSize = Math.round(num(src.universeSize, 10, 500, d.universeSize));
+  if (allow("minTurnover24hUsd")) patch.minTurnover24hUsd = num(src.minTurnover24hUsd, 0, 500_000_000, d.minTurnover24hUsd);
+  if (allow("scanIntervalSeconds")) patch.scanIntervalSeconds = Math.round(num(src.scanIntervalSeconds, 30, 3600, d.scanIntervalSeconds));
+  if (allow("maxPairsPerScan")) patch.maxPairsPerScan = Math.round(num(src.maxPairsPerScan, 1, 500, d.maxPairsPerScan));
+  if (allow("scanConcurrency")) patch.scanConcurrency = Math.round(num(src.scanConcurrency, 1, 24, d.scanConcurrency));
+  if (allow("universeRefreshSeconds")) patch.universeRefreshSeconds = Math.round(num(src.universeRefreshSeconds, 60, 86400, d.universeRefreshSeconds));
+  if (allow("tickIntervalSeconds")) patch.tickIntervalSeconds = Math.round(num(src.tickIntervalSeconds, 5, 3600, d.tickIntervalSeconds));
+  if (allow("preferredTimeframe")) patch.preferredTimeframe = tf(src.preferredTimeframe, d.preferredTimeframe);
+  if (allow("signalTimeframes")) patch.signalTimeframes = tfArray(src.signalTimeframes, d.signalTimeframes);
+  if (allow("emaPeriod")) patch.emaPeriod = Math.round(num(src.emaPeriod, 10, 500, d.emaPeriod));
+  if (allow("atrPeriod")) patch.atrPeriod = Math.round(num(src.atrPeriod, 2, 100, d.atrPeriod));
+  if (allow("minScore")) patch.minScore = Math.round(num(src.minScore, 0, 100, d.minScore));
+  if (allow("minRiskReward")) patch.minRiskReward = num(src.minRiskReward, 0.5, 10, d.minRiskReward);
+  if (allow("slAtrBuffer")) patch.slAtrBuffer = num(src.slAtrBuffer, 0, 3, d.slAtrBuffer);
+  if (allow("tpR")) patch.tpR = numArray(src.tpR, d.tpR);
+  if (allow("maxAtrPctOfPrice")) patch.maxAtrPctOfPrice = num(src.maxAtrPctOfPrice, 0.1, 50, d.maxAtrPctOfPrice);
+  if (allow("minAtrPctOfPrice")) patch.minAtrPctOfPrice = num(src.minAtrPctOfPrice, 0, 5, d.minAtrPctOfPrice);
+  if (allow("maxStopAtrMultiple")) patch.maxStopAtrMultiple = num(src.maxStopAtrMultiple, 0.5, 20, d.maxStopAtrMultiple);
+  if (allow("maxConflicts")) patch.maxConflicts = Math.round(num(src.maxConflicts, 0, 20, d.maxConflicts));
+  if (allow("backtestPeriodDays")) patch.backtestPeriodDays = Math.round(num(src.backtestPeriodDays, 7, 365, d.backtestPeriodDays));
+  if (allow("backtestEntryTf")) patch.backtestEntryTf = tf(src.backtestEntryTf, d.backtestEntryTf);
+  if (allow("backtestConcurrency")) patch.backtestConcurrency = Math.round(num(src.backtestConcurrency, 1, 8, d.backtestConcurrency));
+
+  if (allow("weights") && typeof src.weights === "object" && src.weights !== null) {
+    const w = src.weights as Record<string, unknown>;
+    const keys = ["smc", "mtfAlignment", "vuManChu", "ema200", "macd", "asi", "atr"] as const;
+    const weights = { ...d.weights };
+    for (const k of keys) {
+      if (k in w) weights[k] = num(w[k], 0, 100, d.weights[k]);
+    }
+    const total = Object.values(weights).reduce((a, b) => a + b, 0);
+    if (Math.abs(total - 100) > 0.01) {
+      rejected.push(`scoring weights must sum to 100 (got ${total.toFixed(1)})`);
+    } else {
+      patch.weights = weights;
+    }
+  }
+
+  if (allow("asi") && typeof src.asi === "object" && src.asi !== null) {
+    const a = src.asi as Record<string, unknown>;
+    patch.asi = {
+      period: Math.round(num(a.period, 2, 100, d.asi.period)),
+      smoothing: (["sma", "ema", "rolling_sum"].includes(String(a.smoothing)) ? String(a.smoothing) : d.asi.smoothing) as AppSettings["asi"]["smoothing"],
+      limitMoveMode: (["percent", "fixed", "none"].includes(String(a.limitMoveMode)) ? String(a.limitMoveMode) : d.asi.limitMoveMode) as AppSettings["asi"]["limitMoveMode"],
+      limitMovePercent: num(a.limitMovePercent, 0.1, 50, d.asi.limitMovePercent),
+      limitMoveValue: num(a.limitMoveValue, 0.001, 1000, d.asi.limitMoveValue),
+    };
+  }
+
+  if (allow("macd") && typeof src.macd === "object" && src.macd !== null) {
+    const m = src.macd as Record<string, unknown>;
+    patch.macd = {
+      fast: Math.round(num(m.fast, 2, 100, d.macd.fast)),
+      slow: Math.round(num(m.slow, 3, 200, d.macd.slow)),
+      signal: Math.round(num(m.signal, 2, 50, d.macd.signal)),
+    };
+  }
+
+  if (allow("smc") && typeof src.smc === "object" && src.smc !== null) {
+    const s = src.smc as Record<string, unknown>;
+    patch.smc = {
+      swingLen: Math.round(num(s.swingLen, 2, 20, d.smc.swingLen)),
+      sweepWindow: Math.round(num(s.sweepWindow, 1, 100, d.smc.sweepWindow)),
+      obLookback: Math.round(num(s.obLookback, 2, 50, d.smc.obLookback)),
+      requireFVG: bool(s.requireFVG, d.smc.requireFVG),
+      fvgWindow: Math.round(num(s.fvgWindow, 1, 50, d.smc.fvgWindow)),
+      minBodyATR: num(s.minBodyATR, 0.1, 5, d.smc.minBodyATR),
+      minBodyRatio: num(s.minBodyRatio, 0.1, 1, d.smc.minBodyRatio),
+      useEMAFilter: bool(s.useEMAFilter, d.smc.useEMAFilter),
+      cooldownBars: Math.round(num(s.cooldownBars, 0, 100, d.smc.cooldownBars)),
+      atrLength: Math.round(num(s.atrLength, 2, 50, d.smc.atrLength)),
+    };
+  }
+
+  if (allow("alerts") && typeof src.alerts === "object" && src.alerts !== null) {
+    const a = src.alerts as Record<string, unknown>;
+    patch.alerts = {
+      enabled: bool(a.enabled, d.alerts.enabled),
+      minAlertScore: Math.round(num(a.minAlertScore, 0, 100, d.alerts.minAlertScore)),
+      notifyTp1: bool(a.notifyTp1, d.alerts.notifyTp1),
+      notifyTp2: bool(a.notifyTp2, d.alerts.notifyTp2),
+      notifyTp3: bool(a.notifyTp3, d.alerts.notifyTp3),
+      notifySl: bool(a.notifySl, d.alerts.notifySl),
+      notifyInvalidation: bool(a.notifyInvalidation, d.alerts.notifyInvalidation),
+      telegram: bool(a.telegram, d.alerts.telegram),
+    };
+  }
+
+  // Anything else is rejected and reported, never silently merged.
+  const known = new Set([
+    "exchange", "allowProviderFailover", "universeSize", "minTurnover24hUsd", "scanIntervalSeconds", "maxPairsPerScan",
+    "scanConcurrency", "universeRefreshSeconds", "tickIntervalSeconds", "preferredTimeframe", "signalTimeframes",
+    "emaPeriod", "atrPeriod", "minScore", "minRiskReward", "slAtrBuffer", "tpR", "maxAtrPctOfPrice", "minAtrPctOfPrice",
+    "maxStopAtrMultiple", "maxConflicts", "backtestPeriodDays", "backtestEntryTf", "backtestConcurrency",
+    "weights", "asi", "macd", "smc", "alerts",
+  ]);
+  for (const k of Object.keys(src)) {
+    if (!known.has(k)) rejected.push(`unknown setting rejected: ${k}`);
+  }
+
+  return { patch, rejected };
+}

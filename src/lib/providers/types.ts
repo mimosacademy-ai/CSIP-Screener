@@ -1,0 +1,104 @@
+import { TF_MS, type Timeframe } from "@/lib/config";
+
+export type Candle = {
+  openTimeMs: number;
+  closeTimeMs: number;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number; // base-asset volume
+  turnover: number; // quote (USDT) volume
+};
+
+export type InstrumentInfo = {
+  symbol: string; // canonical form, e.g. BTCUSDT
+  providerSymbol: string;
+  baseCoin: string;
+  quoteCoin: string;
+  tickSize: number;
+  pricePrecision: number;
+  status: string;
+  listedAt?: number | null;
+  provider: string;
+};
+
+export type Ticker = {
+  symbol: string;
+  lastPrice: number;
+  volume24h: number; // base
+  turnover24h: number; // quote (USDT)
+  priceChangePct24h: number;
+  high24h?: number;
+  low24h?: number;
+  ts: number;
+};
+
+export type MarketProvider = {
+  id: string;
+  label: string;
+  exchange: string;
+  reachable: boolean;
+  blockedReason?: string;
+  listInstruments(): Promise<InstrumentInfo[]>;
+  listTickers(): Promise<Ticker[]>;
+  getKlines(args: {
+    symbol: string;
+    tf: Timeframe;
+    startMs?: number;
+    endMs?: number;
+    limit: number;
+  }): Promise<Candle[]>;
+};
+
+export function providerError(message: string, opts?: { status?: number; blocked?: boolean }) {
+  const err = new Error(message) as Error & { status?: number; blocked?: boolean };
+  err.status = opts?.status;
+  err.blocked = opts?.blocked ?? false;
+  return err;
+}
+
+export function isBlocked(err: unknown): boolean {
+  const e = err as { status?: number; blocked?: boolean; message?: string };
+  if (e?.blocked) return true;
+  const s = e?.status;
+  if (s === 403 || s === 451) return true;
+  const msg = e?.message ?? "";
+  return /CloudFront|restricted location|blocked from your country|geo-block/i.test(msg);
+}
+
+export function intervalMs(tf: Timeframe): number {
+  return TF_MS[tf];
+}
+
+/**
+ * Data validation. Bars must be well-formed, monotonic and spaced by ~one interval.
+ * The provider-specific "bucket start" alignment (e.g. some venues anchor daily
+ * candles to UTC+8) is not enforced here; the platform uses the `1Dutc` bar for
+ * daily data so that all timestamps remain UTC-standardised.
+ */
+export function validateCandles(raw: Candle[], tf: Timeframe): Candle[] {
+  const step = intervalMs(tf);
+  const out: Candle[] = [];
+  let lastOpen = -1;
+  for (const c of raw) {
+    const duration = c.closeTimeMs - c.openTimeMs + 1;
+    const ok =
+      Number.isFinite(c.openTimeMs) &&
+      Number.isFinite(c.open) &&
+      Number.isFinite(c.high) &&
+      Number.isFinite(c.low) &&
+      Number.isFinite(c.close) &&
+      c.high >= Math.max(c.open, c.close) &&
+      c.low <= Math.min(c.open, c.close) &&
+      c.high >= c.low &&
+      c.close > 0 &&
+      Math.abs(duration - step) <= step * 0.02 &&
+      c.openTimeMs > lastOpen &&
+      (lastOpen < 0 || c.openTimeMs - lastOpen <= step * 2);
+    if (!ok) continue; // drop malformed / duplicate / unordered bars
+    out.push(c);
+    lastOpen = c.openTimeMs;
+  }
+  return out;
+}
