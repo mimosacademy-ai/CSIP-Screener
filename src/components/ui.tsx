@@ -2,6 +2,7 @@
 
 /** Small shared pieces: number formats, status badges and the condition list. */
 import { validityLabel } from "@/lib/engine/validity";
+import { useLivePrice } from "@/lib/stream/priceStore";
 
 export type Gate = { name: string; pass: boolean; reason: string };
 
@@ -46,5 +47,15 @@ export function GateList({ gates, direction }: { gates: Gate[]; direction: strin
         </li>
       ))}
     </ul>
+  );
+}
+
+export function LivePrice({ symbol, fallback }: { symbol: string; fallback: number | null }) {
+  const p = useLivePrice(symbol);
+  if (!p) return <span className="text-muted">{price(fallback)}</span>;
+  return (
+    <span className={p.stale ? "text-muted" : ""} title={p.stale ? "This price is out of date" : undefined}>
+      {price(p.price)}
+    </span>
   );
 }

@@ -30,6 +30,7 @@ import {
 } from "@/lib/config";
 import { activePresetConfig, activePresetId, getEffectiveSettings } from "./presets";
 import { analyzeMultiTimeframe, type MtfResult } from "./mtf";
+import { screenReading } from "./reading";
 import { decideSignalForTimeframe, type CandidateEvaluation } from "./signal";
 import { planOf, stateOf, statusReason } from "./validity";
 import { historicalReference } from "./backtest";
@@ -285,7 +286,7 @@ async function scanOnce(opts: ScanOptions): Promise<V3ScanSummary> {
           score: decision.score,
           rating: decision.rating,
           entryStatus,
-          detail: checklist(rec),
+          detail: { ...checklist(rec), reading: screenReading(mtf, tf) },
           durationMs: Date.now() - taskStart,
           cached,
         });

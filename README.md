@@ -57,6 +57,7 @@ The score measures how complete a setup is. It is not a probability of winning.
 | `src/lib/engine/replay.ts` | the backtest |
 | `src/lib/engine/chance.ts` | the backtest's comparison with the same trades at other times |
 | `src/lib/engine/v3scanner.ts` | the live scanner and signal tracking |
+| `src/lib/screener.ts` | the screener's filters, sorting and CSV |
 | `src/lib/providers/` | Pionex (default), Binance, Bybit, OKX |
 
 ## Tests

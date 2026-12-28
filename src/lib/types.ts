@@ -384,7 +384,25 @@ export type BoardRow = {
     stopLoss: number | null;
     tp3: number | null;
     netRr: number | null;
+    /** Missing in scans stored before the screener existed. */
+    reading?: ScreenReading | null;
   };
 };
 
-export type BoardResponse = { rows: BoardRow[]; total: number; ready: number; bothPrimaries: number; minScore: number };
+/** Indicator values of one pair and timeframe on its last closed candle. */
+export type ScreenReading = {
+  /** The side most of the five indicators lean to. */
+  trend: "BULLISH" | "BEARISH" | "NEUTRAL";
+  frames: Partial<Record<string, string>>;
+  ema: { side: number; distancePct: number | null };
+  smc: { structure: string | null; signal: { side: "LONG" | "SHORT"; age: number } | null };
+  wt: { wt1: number | null; wt2: number | null };
+  cipher: { side: "LONG" | "SHORT"; age: number; trigger: "DIVERGENCE" | "DOT" | "CROSS" } | null;
+  divergence: { side: "LONG" | "SHORT"; age: number } | null;
+  macd: number;
+  asi: number;
+  atrPct: number | null;
+  closeTimeMs: number;
+};
+
+export type BoardResponse = { wtLevels: { overbought: number; oversold: number }; rows: BoardRow[]; total: number; ready: number; bothPrimaries: number; minScore: number };

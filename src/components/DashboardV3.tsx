@@ -7,9 +7,9 @@
 import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
 import dynamic from "next/dynamic";
 import Link from "next/link";
-import { startPriceStream, stopPriceStream, useLivePrice } from "@/lib/stream/priceStore";
+import { startPriceStream, stopPriceStream } from "@/lib/stream/priceStore";
 import type { BoardResponse, BoardRow } from "@/lib/types";
-import { GateList, price, Side, signed, StatusBadge, tone } from "./ui";
+import { GateList, LivePrice, price, Side, signed, StatusBadge, tone } from "./ui";
 
 const SignalDetail = dynamic(() => import("./SignalDetail").then((m) => m.SignalDetail), {
   ssr: false,
@@ -320,16 +320,6 @@ function ScanLine({ progress }: { progress: Progress | null }) {
         </span>
       )}
     </p>
-  );
-}
-
-function LivePrice({ symbol, fallback }: { symbol: string; fallback: number | null }) {
-  const p = useLivePrice(symbol);
-  if (!p) return <span className="text-muted">{price(fallback)}</span>;
-  return (
-    <span className={p.stale ? "text-muted" : ""} title={p.stale ? "This price is out of date" : undefined}>
-      {price(p.price)}
-    </span>
   );
 }
 

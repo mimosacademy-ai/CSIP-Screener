@@ -5,6 +5,7 @@ import { usePathname } from "next/navigation";
 
 const LINKS = [
   ["/", "Setups"],
+  ["/screener", "Screener"],
   ["/backtest", "Backtest"],
   ["/history", "History"],
   ["/settings", "Settings"],
@@ -14,7 +15,7 @@ const LINKS = [
 export function Nav() {
   const path = usePathname();
   return (
-    <nav className="flex items-center gap-1" aria-label="Main">
+    <nav className="flex flex-wrap items-center gap-1" aria-label="Main">
       {LINKS.map(([href, label]) => (
         <Link key={href} className="nav-link" href={href} aria-current={path === href ? "page" : undefined}>
           {label}

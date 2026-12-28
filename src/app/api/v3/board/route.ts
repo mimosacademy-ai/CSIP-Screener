@@ -35,6 +35,7 @@ export async function GET(req: Request) {
     ready: all.filter((r) => r.detail.setup).length,
     bothPrimaries: all.filter((r) => primaries(r) === 2).length,
     minScore: settings.minScore,
+    wtLevels: { overbought: settings.vuManChu.obLevel, oversold: settings.vuManChu.osLevel },
   };
   return NextResponse.json(body);
 }

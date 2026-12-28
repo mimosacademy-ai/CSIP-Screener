@@ -11,6 +11,7 @@ import { blendedR, netRiskReward, newTrade, stepTrade, type PriceBar, type Trade
 import { evaluateEntryValidity, type StoredSignal } from "../src/lib/engine/validity";
 import { fromPionexSymbol, toPionexSymbol } from "../src/lib/providers/pionex";
 import { latestClosedOpenTime } from "../src/lib/engine/candles";
+import { fromQuery, NO_FILTERS, runScreen, sortRows, toCsv, toQuery, type ScreenRow } from "../src/lib/screener";
 import { findDivergences, fractalize } from "../src/lib/indicators/wavetrend";
 import type { CandleLike } from "../src/lib/indicators/core";
 
@@ -267,6 +268,42 @@ console.log("Comparison with chance");
   check("averages skip empty draws and ties count as as good", c.averages.join() === "-1,0.5,2" && near(c.mean, 0.5) && near(c.asGood, 2 / 3), c);
   check("pairs add up", JSON.stringify(mergeDraws([a, a])) === JSON.stringify({ sums: [2, -4, 0, 8], counts: [4, 4, 0, 4] }));
   check("a pair without draws means no comparison", mergeDraws([a, null]) === null && mergeDraws([]) === null && compareWithChance(1, null) === null);
+}
+
+/* ---------- screener ---------- */
+console.log("Screener");
+{
+  type Patch = { reading?: Partial<ScreenRow["detail"]["reading"]>; row?: Partial<ScreenRow>; gates?: string[]; setup?: boolean };
+  const mk = (symbol: string, p: Patch = {}): ScreenRow => ({
+    symbol, timeframe: "1h", action: "WAIT", score: 50, entryStatus: null, checkedAt: "2026-01-01T00:00:00Z", change24h: 1, turnover24h: 1e7, ...p.row,
+    detail: {
+      direction: "LONG", setup: p.setup ?? false, price: 1, stopLoss: null, tp3: null, netRr: null,
+      gates: ["Ultimate SMC", "VuManChu Cipher B"].map((name) => ({ name, pass: p.gates?.includes(name) ?? false, reason: "" })),
+      reading: { trend: "BULLISH", frames: { "1d": "BULLISH", "4h": "BULLISH", "1h": "BULLISH", "15m": "BEARISH" }, ema: { side: 1, distancePct: 2 }, smc: { structure: null, signal: null }, wt: { wt1: 0, wt2: 0 }, cipher: null, divergence: null, macd: 1, asi: -1, atrPct: 1, closeTimeMs: 0, ...p.reading },
+    },
+  });
+  const L = { overbought: 53, oversold: -53 };
+  const rows = [
+    mk("AUSDT", { reading: { wt: { wt1: -53, wt2: -50 } }, row: { score: 10 } }),
+    mk("BUSDT", { reading: { wt: { wt1: 53, wt2: 50 }, macd: -1 }, row: { change24h: null, score: 90, turnover24h: 6e7 } }),
+    mk("CUSDT", { gates: ["Ultimate SMC", "VuManChu Cipher B"], setup: true, reading: { frames: { "1d": "BEARISH", "4h": "BEARISH", "1h": "BEARISH", "15m": "BEARISH" }, trend: "BEARISH", ema: { side: -1, distancePct: -3 } }, row: { change24h: -4, timeframe: "4h" } }),
+    mk("DUSDT", { gates: ["Ultimate SMC"], reading: { ema: { side: 0, distancePct: null }, atrPct: null, wt: { wt1: null, wt2: null }, frames: { "4h": "BULLISH" } } }),
+  ];
+  const names = (f: object) => runScreen(rows, { ...NO_FILTERS, ...f }, L).rows.map((r) => r.symbol[0]).join("");
+  check("quick screens", names({}) === "ABCD" && names({ screen: "setup" }) === "C" && names({ screen: "primaries" }) === "C" && names({ screen: "oversold" }) === "A" && names({ screen: "overbought" }) === "B", names({ screen: "primaries" }));
+  check("aligned needs all four timeframes", names({ screen: "aligned" }) === "C", names({ screen: "aligned" }));
+  check("filters combine", names({ macd: "up", ema: "above" }) === "A" && names({ tf: "4h" }) === "C" && names({ minTurnover: 50 }) === "B" && names({ find: " b" }) === "B" && names({ trend: "BEARISH" }) === "C");
+  check("a missing EMA200 is neither above nor below, a missing ATR never passes a minimum", !names({ ema: "above" }).includes("D") && !names({ ema: "below" }).includes("D") && !names({ minAtr: 0.5 }).includes("D"));
+  check("counts follow the filters", runScreen(rows, { ...NO_FILTERS, tf: "4h", screen: "oversold" }, L).counts.setup === 1 && runScreen(rows, { ...NO_FILTERS, tf: "1h" }, L).counts.setup === 0);
+  const order = (key: "change" | "score", dir: 1 | -1) => sortRows(rows, { key, dir }).map((r) => r.symbol[0]).join("");
+  check("missing values sort last both ways", order("change", 1).endsWith("B") && order("change", -1).endsWith("B") && order("change", 1).startsWith("C"), order("change", 1));
+  check("score sorts high to low", order("score", -1) === "BCDA" || order("score", -1) === "BDCA", order("score", -1));
+  const f = { ...NO_FILTERS, screen: "oversold" as const, tf: "4h" as const, minAtr: 2, find: "BTC" };
+  const back = fromQuery(Object.fromEntries(new URLSearchParams(toQuery(f, { key: "wt", dir: 1 }))));
+  check("a link restores the screen", JSON.stringify(back) === JSON.stringify({ filters: f, sort: { key: "wt", dir: 1 } }), back);
+  check("a bad link falls back to defaults", JSON.stringify(fromQuery({ screen: "x", tf: "9h", minAtr: "-4", sort: "toString.asc", trend: ["a"] })) === JSON.stringify({ filters: NO_FILTERS, sort: { key: "score", dir: -1 } }));
+  const csv = toCsv(rows).trim().split("\n");
+  check("CSV has a header, one line per chart and equal columns", csv.length === 5 && csv.every((l) => l.split(",").length === csv[0].split(",").length));
 }
 
 /* ---------- small pieces ---------- */
