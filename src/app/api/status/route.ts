@@ -6,6 +6,7 @@ import { getEffectiveSettings } from "@/lib/engine/presets";
 import { OPEN_SIGNAL_STATUSES } from "@/lib/config";
 import { getRegistry, getBinanceHealth, binanceTurnoverSource } from "@/lib/providers/registry";
 import { ensureScheduler, schedulerInfo } from "@/lib/engine/scheduler";
+import { isStale, lastGoodScan } from "@/lib/engine/watch";
 import { priceHubStats } from "@/lib/stream/priceHub";
 import { isScanRunning } from "@/lib/engine/v3scanner";
 
@@ -47,7 +48,9 @@ export async function GET() {
   const unread = await db.select({ n: sql<number>`count(*)::int` }).from(alerts).where(sql`${alerts.readAt} is null`);
   const totalAlerts = await db.select({ n: sql<number>`count(*)::int` }).from(alerts);
 
+  const lastScan = await lastGoodScan();
   return NextResponse.json({
+    scanStale: { lastFinishedAt: lastScan, stale: isStale(lastScan, Date.now(), settings.alerts.staleScanMinutes) },
     settings: {
       exchange: settings.exchange,
       universeSize: settings.universeSize,

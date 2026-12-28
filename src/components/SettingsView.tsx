@@ -2,7 +2,8 @@
 
 /** Strategy, cost and scan settings. Trade rules are saved as the Custom preset. */
 import { useEffect, useState } from "react";
-import type { AppSettings, PresetConfig } from "@/lib/config";
+import type { AppSettings, PresetConfig, Timeframe } from "@/lib/config";
+import { MARKET_LABEL, MARKETS } from "@/lib/markets";
 
 type Presets = { active: string; activeConfig: PresetConfig; presets: Array<{ id: string; name: string; configuration: PresetConfig }> };
 type Field = { label: string; help?: string; unit?: string; step?: number; min: number; max: number };
@@ -18,7 +19,7 @@ const WEIGHTS: Array<[keyof PresetConfig["weights"], string]> = [
 ];
 
 export function SettingsView() {
-  const [settings, setSettings] = useState<AppSettings | null>(null);
+  const [settings, setSettings] = useState<(AppSettings & { telegramConfigured: boolean }) | null>(null);
   const [preset, setPreset] = useState<PresetConfig | null>(null);
   const [active, setActive] = useState("");
   const [names, setNames] = useState<Array<{ id: string; name: string }>>([]);
@@ -29,7 +30,7 @@ export function SettingsView() {
     try {
       const [s, p] = await Promise.all([fetch("/api/settings", { cache: "no-store" }), fetch("/api/presets", { cache: "no-store" })]);
       const presets = (await p.json()) as Presets;
-      setSettings((await s.json()) as AppSettings);
+      setSettings((await s.json()) as AppSettings & { telegramConfigured: boolean });
       setPreset(presets.activeConfig);
       setActive(presets.active);
       setNames(presets.presets);
@@ -49,6 +50,18 @@ export function SettingsView() {
     const res = await fetch(url, { method, headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
     const j = (await res.json()) as { error?: string; rejected?: string[]; errors?: string[] };
     setMessage(res.ok ? { ok: true, text: done } : { ok: false, text: [...(j.rejected ?? []), ...(j.errors ?? [])].join("; ") || j.error || "Not saved." });
+    if (res.ok) await load();
+    setBusy(false);
+  };
+  const restore = async (file: File) => {
+    setBusy(true);
+    const res = await fetch("/api/backup", { method: "POST", headers: { "content-type": "application/json" }, body: await file.text() });
+    const j = (await res.json()) as { error?: string; added: number; known: number; invalid: number; settings: boolean };
+    setMessage(
+      res.ok
+        ? { ok: true, text: `Restored ${j.added} signals. ${j.known} were already here${j.invalid ? `, ${j.invalid} could not be read` : ""}.${j.settings ? " Settings were restored too." : ""}` }
+        : { ok: false, text: j.error ?? "Not restored." },
+    );
     if (res.ok) await load();
     setBusy(false);
   };
@@ -73,8 +86,8 @@ export function SettingsView() {
         className="panel p-4 sm:p-6 space-y-5"
         onSubmit={(e) => {
           e.preventDefault();
-          const { minScore, minRiskReward, tpR, entryToleranceAtr, expiryCandles, slAtrBuffer, weights } = preset;
-          void send("/api/presets", "POST", { action: "edit", config: { minScore, minRiskReward, tpR, entryToleranceAtr, expiryCandles, slAtrBuffer, weights } }, "Trade rules saved as the Custom preset.");
+          const { minScore, minRiskReward, tpR, entryToleranceAtr, expiryCandles, slAtrBuffer, weights, signalTimeframes } = preset;
+          void send("/api/presets", "POST", { action: "edit", config: { minScore, minRiskReward, tpR, entryToleranceAtr, expiryCandles, slAtrBuffer, weights, signalTimeframes } }, "Trade rules saved as the Custom preset.");
         }}
       >
         <div className="flex flex-wrap items-end gap-3">
@@ -103,6 +116,15 @@ export function SettingsView() {
           </div>
         </div>
         <fieldset>
+          <legend className="mb-2">Timeframes that give signals</legend>
+          <div className="flex flex-wrap gap-x-6 gap-y-2">
+            {(["15m", "1h", "4h"] as Timeframe[]).map((t) => (
+              <Check key={t} label={t} checked={preset.signalTimeframes.includes(t)} onChange={(on) => setP({ signalTimeframes: (["15m", "1h", "4h"] as Timeframe[]).filter((x) => (x === t ? on : preset.signalTimeframes.includes(x))) })} />
+            ))}
+          </div>
+          <p className="text-[13px] text-muted mt-1">15m had the weakest backtest results, so it starts off.</p>
+        </fieldset>
+        <fieldset>
           <legend className="mb-2">
             Score weights <span className={total === 100 ? "text-muted" : "bear"}>add up to {total}{total === 100 ? "" : ", must be 100"}</span>
           </legend>
@@ -112,7 +134,7 @@ export function SettingsView() {
             ))}
           </div>
         </fieldset>
-        <button className="btn btn-primary" disabled={busy || total !== 100}>
+        <button className="btn btn-primary" disabled={busy || total !== 100 || !preset.signalTimeframes.length}>
           Save trade rules
         </button>
       </form>
@@ -121,8 +143,8 @@ export function SettingsView() {
         className="panel p-4 sm:p-6 space-y-5"
         onSubmit={(e) => {
           e.preventDefault();
-          const { confluence, exchange, universeSize, minTurnover24hUsd, feeRatePct, slippagePct, fundingReservePct, maxStopAtrMultiple, maxHoldBars } = settings;
-          void send("/api/settings", "PUT", { confluence, exchange, universeSize, minTurnover24hUsd, feeRatePct, slippagePct, fundingReservePct, maxStopAtrMultiple, maxHoldBars }, "Settings saved.");
+          const { confluence, exchange, universeSize, minTurnover24hUsd, feeRatePct, slippagePct, fundingReservePct, maxStopAtrMultiple, maxHoldBars, trailAtr, maxOpenPerSide, markets } = settings;
+          void send("/api/settings", "PUT", { confluence, exchange, universeSize, minTurnover24hUsd, feeRatePct, slippagePct, fundingReservePct, maxStopAtrMultiple, maxHoldBars, trailAtr, maxOpenPerSide, markets }, "Settings saved.");
         }}
       >
         <h2>Signals, market and costs</h2>
@@ -132,6 +154,16 @@ export function SettingsView() {
           <Num label="Confirmations required" unit="of EMA200, MACD, ASI" min={0} max={3} value={settings.confluence.minConfirmations} onChange={(v) => setC({ minConfirmations: v })} />
           <Num label="Widest stop allowed" unit="ATR" min={0.5} max={20} step={0.1} value={settings.maxStopAtrMultiple} onChange={(v) => setS({ maxStopAtrMultiple: v })} />
           <Num label="Close a trade after" unit="candles" min={1} max={1000} value={settings.maxHoldBars} onChange={(v) => setS({ maxHoldBars: v })} />
+          <Num label="Trailing stop after TP1" unit="ATR" help="0 sells the second half at TP2 and TP3 instead" min={0} max={20} step={0.5} value={settings.trailAtr} onChange={(v) => setS({ trailAtr: v })} />
+          <Num label="Most signals open in one direction" help="Coins move together, so five shorts are close to one large bet. 0 for no limit" min={0} max={100} value={settings.maxOpenPerSide} onChange={(v) => setS({ maxOpenPerSide: v })} />
+          <fieldset>
+            <legend className="mb-1">Markets to scan</legend>
+            <div className="flex flex-wrap gap-x-6 gap-y-2">
+              {MARKETS.map((m) => (
+                <Check key={m} label={MARKET_LABEL[m]} checked={settings.markets[m]} onChange={(on) => setS({ markets: { ...settings.markets, [m]: on } })} />
+              ))}
+            </div>
+          </fieldset>
           <label className="block">
             <span className="block mb-1">Exchange</span>
             <select value={settings.exchange} onChange={(e) => setS({ exchange: e.target.value as AppSettings["exchange"] })}>
@@ -150,7 +182,80 @@ export function SettingsView() {
           Save settings
         </button>
       </form>
+
+      <form
+        className="panel p-4 sm:p-6 space-y-5"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void send("/api/settings", "PUT", { alerts: settings.alerts }, "Alert settings saved.");
+        }}
+      >
+        <div>
+          <h2>Telegram alerts</h2>
+          {settings.telegramConfigured ? (
+            <p className="text-muted">Connected. New signals, exits and scan warnings are sent to your chat.</p>
+          ) : (
+            <ol className="text-muted list-decimal pl-5 space-y-1 max-w-[75ch]">
+              <li>In Telegram, message @BotFather, send /newbot and copy the token it gives you.</li>
+              <li>Send any message to your new bot, then message @userinfobot to read your own chat ID.</li>
+              <li>On your host, add TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID as environment variables and restart. Never enter the token on this page.</li>
+            </ol>
+          )}
+        </div>
+        <div className="grid sm:grid-cols-2 gap-x-8 gap-y-4">
+          <Num label="Warn when no scan has finished for" unit="minutes" help="0 for no warning" min={0} max={1440} value={settings.alerts.staleScanMinutes} onChange={(v) => setS({ alerts: { ...settings.alerts, staleScanMinutes: v } })} />
+          <div className="space-y-2">
+            <Check label="Record and send alerts" checked={settings.alerts.enabled} onChange={(on) => setS({ alerts: { ...settings.alerts, enabled: on } })} />
+            <Check label="Send a backup file once a day" checked={settings.alerts.dailyBackup} onChange={(on) => setS({ alerts: { ...settings.alerts, dailyBackup: on } })} />
+          </div>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <button className="btn btn-primary" disabled={busy}>
+            Save alerts
+          </button>
+          <button type="button" className="btn" disabled={busy || !settings.telegramConfigured} onClick={() => void send("/api/alerts", "POST", { test: true }, "Test message sent. Check Telegram.")}>
+            Send test message
+          </button>
+        </div>
+      </form>
+
+      <section className="panel p-4 sm:p-6 space-y-4">
+        <div>
+          <h2>Backup</h2>
+          <p className="text-muted max-w-[75ch]">
+            Free databases expire. Keep a copy of your signals here, and restore it into a new one. Restoring only adds signals that are missing; it never changes recorded ones.
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <a className="btn btn-primary" href="/api/backup" download>
+            Download backup
+          </a>
+          <label className="btn cursor-pointer focus-within:outline-2">
+            Restore from file
+            <input
+              type="file"
+              accept="application/json,.json"
+              className="sr-only"
+              disabled={busy}
+              onChange={(e) => {
+                const input = e.target;
+                const file = input.files?.[0];
+                if (file) void restore(file).finally(() => (input.value = ""));
+              }}
+            />
+          </label>
+        </div>
+      </section>
     </div>
+  );
+}
+
+function Check({ label, checked, onChange }: { label: string; checked: boolean; onChange: (on: boolean) => void }) {
+  return (
+    <label className="flex items-center gap-2">
+      <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} />
+      {label}
+    </label>
   );
 }
 

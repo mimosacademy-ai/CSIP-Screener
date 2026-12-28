@@ -5,7 +5,7 @@
  */
 import { TF_MS, type AppSettings, type Direction, type EntryStatus, type Timeframe } from "@/lib/config";
 import { fmtPrice } from "./confluence";
-import { newTrade, roundTripCostPct, stepTrade, type TradePlan, type TradeState } from "./trade";
+import { newTrade, roundTripCostPct, stepTrade, stopNow, type TradePlan, type TradeState } from "./trade";
 
 /** The columns of a stored signal that define its trade. */
 export type StoredSignal = {
@@ -29,6 +29,7 @@ export type StoredSignal = {
   realizedR: number | null;
   maxFavorableR: number | null;
   maxAdverseR: number | null;
+  trailDistance?: number | null;
 };
 
 const ms = (d: Date | string | null | undefined): number | null => (d ? new Date(d).getTime() : null);
@@ -46,6 +47,7 @@ export function planOf(sig: StoredSignal, s: AppSettings): TradePlan {
     confirmedMs,
     entryExpiresMs: ms(sig.expiresAt) ?? confirmedMs + s.entryExpiryCandles * step,
     maxHoldMs: s.maxHoldBars * step,
+    trail: sig.trailDistance ?? null,
   };
 }
 
@@ -78,6 +80,8 @@ export type ValidityEvaluation = {
   ageMs: number;
   /** Open result at the live price, before costs. */
   openR: number | null;
+  /** The stop as it stands: the original one, entry, or the trailing stop. */
+  stopNow: number;
   reason: string;
 };
 
@@ -94,6 +98,7 @@ const REASONS: Record<EntryStatus, string> = {
   TP3_HIT: "TP3 reached: fully closed.",
   STOP_LOSS_HIT: "Stop loss reached before TP1.",
   CLOSED_BE: "TP1 was taken, then the rest closed at the entry price.",
+  CLOSED_TRAIL: "TP1 was taken, then the trailing stop closed the rest in profit.",
   CLOSED_TIME: "Closed at market when the maximum holding time ran out.",
 };
 
@@ -129,6 +134,7 @@ export function evaluateEntryValidity(
     ageBars: Math.floor(ageMs / TF_MS[sig.entryTf as Timeframe]),
     ageMs,
     openR: price !== null && next.phase === "OPEN" && risk > 0 ? (sign * (price - (next.fill as number))) / risk : null,
+    stopNow: stopNow(plan, next),
     reason:
       price === null && prev.phase !== "CLOSED"
         ? "No live price for this pair right now."
@@ -163,6 +169,8 @@ export function validityLabel(s: string): { text: string; tone: "bull" | "bear" 
       return { text: "INVALIDATED", tone: "bear" };
     case "CLOSED_BE":
       return { text: "CLOSED AT BREAKEVEN", tone: "bull" };
+    case "CLOSED_TRAIL":
+      return { text: "TRAILING STOP HIT", tone: "bull" };
     case "CLOSED_TIME":
       return { text: "TIME EXIT", tone: "neutral" };
     case "STOP_LOSS_HIT":

@@ -190,6 +190,7 @@ export type ConfluenceResult = {
   netRr: number | null;
   stopAtr: number | null;
   anchorMs: number | null;
+  atr: number;
 };
 
 const TRIGGER_TEXT: Record<VmcTrigger, [string, string]> = {
@@ -329,6 +330,7 @@ export function evaluateConfluence(leg: LegState, tf: Timeframe, htf: HtfSide[],
     netRr,
     stopAtr,
     anchorMs: leg.smc.anchorMs,
+    atr: leg.atr,
   };
 }
 
@@ -344,5 +346,6 @@ export function planFrom(r: ConfluenceResult, tf: Timeframe, confirmedMs: number
     confirmedMs,
     entryExpiresMs: confirmedMs + s.entryExpiryCandles * TF_MS[tf],
     maxHoldMs: s.maxHoldBars * TF_MS[tf],
+    trail: s.trailAtr > 0 ? s.trailAtr * r.atr : null,
   };
 }

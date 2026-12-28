@@ -3,7 +3,7 @@ import { desc, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { alerts } from "@/db/schema";
 import { getSettings } from "@/lib/settings";
-import { countUnread, listAlerts, markAlertsRead } from "@/lib/engine/alerts";
+import { countUnread, listAlerts, markAlertsRead, sendTelegram } from "@/lib/engine/alerts";
 
 export const dynamic = "force-dynamic";
 
@@ -16,7 +16,11 @@ export async function GET(req: Request) {
 }
 
 export async function POST(req: Request) {
-  const body = (await req.json()) as { ids?: number[]; all?: boolean };
+  const body = (await req.json()) as { ids?: number[]; all?: boolean; test?: boolean };
+  if (body.test) {
+    const sent = await sendTelegram("Confluence is connected", "Signals, exits and scan warnings will arrive here.");
+    return NextResponse.json(sent, { status: sent.ok ? 200 : 502 });
+  }
   if (body.all) {
     await db.update(alerts).set({ readAt: new Date() }).where(sql`${alerts.readAt} is null`);
   } else if (body.ids?.length) {

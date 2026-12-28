@@ -1,6 +1,6 @@
 # Confluence
 
-Scans Pionex USDT perpetuals on 15m, 1h and 4h for setups where two indicators
+Scans Pionex USDT perpetuals on 1h and 4h for setups where two indicators
 agree, **Ultimate SMC** and **VuManChu Cipher B**, confirmed by EMA200, MACD,
 ASI(10) and ATR(14). It shows signals, follows each one on paper and backtests
 the same rules. It never places orders and needs no exchange key.
@@ -51,10 +51,24 @@ A signal is published on a closed candle only when all of these hold:
 | Reward after costs | at least 2R at TP3 after fees, slippage and funding |
 | Score | at least 75 of 100 |
 
-Half closes at TP1 (1R) and the stop moves to entry; a quarter closes at TP2 (2R)
-and at TP3 (3R). A setup not entered within 4 candles expires. When one candle
+Half closes at TP1 (1R). The stop of the other half moves to entry, then follows
+the best price at 3 ATR. At most two signals are open in one direction; when more
+qualify at once, the highest scores get the places. A setup not entered within 4 candles expires. When one candle
 touches both the stop and a target, the stop counts. These are the Intraday
 values; Scalper, Swing and Custom differ, and all can be changed in Settings.
+
+Defaults that were tested on about 400 days of 1h and four years of 4h candles,
+chosen on the older 65% and checked once on the rest:
+
+| Choice | Why |
+|---|---|
+| 1h and 4h, not 15m | 15m had the weakest backtest |
+| Trailing stop of 3 ATR after TP1 | a little better than TP2 and TP3 on 1h, no clear difference on 4h |
+| Two signals per direction | smaller worst losing run in both periods |
+| Crypto only | keeps one kind of market in the record; older data showed no clear difference |
+| Funding and open interest are not conditions | neither helped on new data; funding is recorded with each signal |
+
+None of this shows an edge over chance yet. The differences are small.
 
 The score measures how complete a setup is. It is not a probability of winning.
 
@@ -77,9 +91,17 @@ The score measures how complete a setup is. It is not a probability of winning.
 and `npm run test:integration` use the database and live exchange data;
 `test:scanner` writes real scan results to the database in `.env`.
 
+## Keep it running
+
+- **Always on.** For scanning around the clock use plans that do not sleep, for the app and for the database.
+- **Alerts.** Set `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` on the server; Settings has the steps and a test button. You get signals, exits, and a warning when no scan has finished for 15 minutes.
+- **Uptime monitor.** `/api/health?scan=1` answers 503 when scans have stopped and needs no password. A server that is down cannot send its own warning, so let an outside monitor check this.
+- **Backup.** Settings downloads a file that a new, empty database can be restored from. With Telegram connected, a copy is sent there every day. History exports CSV.
+
 ## Limits
 
 - Fees (0.06% per side), slippage (0.03% per side) and funding (0.01% per trade) are estimates. Set your own in Settings.
 - Pionex keeps about 10,000 candles per timeframe, so 15m backtests reach back roughly 100 days.
 - Pairs are picked by today's volume, which flatters older backtest periods.
-- Pionex also lists tokenised stocks and commodities (GOOGLX, XAU); they are scanned like any other pair.
+- Pionex also lists tokenised stocks and commodities (GOOGLX, XAU). They are off by default and told apart by name (`src/lib/markets.ts`), so a new listing can land in the wrong group.
+- Backtests treat each pair on its own; the limit on signals open at once is not applied there.

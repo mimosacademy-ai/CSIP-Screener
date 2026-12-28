@@ -13,13 +13,15 @@
  *
  * Overlapping full scans are prevented by a run lock.
  */
-import { desc } from "drizzle-orm";
+import { desc, inArray } from "drizzle-orm";
 import { db } from "@/db";
-import { instruments, scanJobs } from "@/db/schema";
+import { instruments, scanJobs, signals } from "@/db/schema";
+import { OPEN_SIGNAL_STATUSES } from "@/lib/config";
 import { isScanRunning, monitorEntryValidity, runV3Scan } from "./v3scanner";
 import { getEffectiveSettings } from "./presets";
+import { watchScans } from "./watch";
 
-import { startPriceHub, priceHubStats, setDesiredSymbols } from "@/lib/stream/priceHub";
+import { startPriceHub, priceHubStats } from "@/lib/stream/priceHub";
 
 export type ScheduleInfo = {
   now: number;
@@ -114,9 +116,7 @@ async function refreshUniverseIfNeeded(s: SchedState, universeRefreshSeconds: nu
     const reg = await getRegistry();
     const settings = await loadSettings();
     await refreshUniverse(settings);
-    const rows = await db.select({ symbol: instruments.symbol }).from(instruments).orderBy(instruments.rank).limit(settings.universeSize);
-    setDesiredSymbols(rows.map((r) => r.symbol));
-    startPriceHub(rows.map((r) => r.symbol));
+    startPriceHub(await streamedSymbols(settings.universeSize));
     s.lastScanError = null;
     void reg;
     void getBinanceHealth;
@@ -126,8 +126,17 @@ async function refreshUniverseIfNeeded(s: SchedState, universeRefreshSeconds: nu
   }
 }
 
+/** Pairs to stream prices for. Open signals come first: they need a price even after their pair left the scan. */
+export async function streamedSymbols(limit: number): Promise<string[]> {
+  const open = await db.selectDistinct({ symbol: signals.symbol }).from(signals).where(inArray(signals.status, OPEN_SIGNAL_STATUSES));
+  const ranked = await db.select({ symbol: instruments.symbol }).from(instruments).orderBy(instruments.rank).limit(limit);
+  return [...new Set([...open, ...ranked].map((r) => r.symbol))];
+}
+
 async function loop() {
   const s = state();
+  // Before the busy check: a scan that hangs is one of the things to notice.
+  void watchScans().catch((err) => console.error("[watch]", (err as Error).message));
   if (s.busy) return;
   let settings;
   try {
@@ -190,8 +199,7 @@ export function ensureScheduler() {
   // Start the price hub immediately (it does not wait for the first scan).
   void (async () => {
     try {
-      const rows = await db.select({ symbol: instruments.symbol }).from(instruments).orderBy(instruments.rank).limit(300);
-      startPriceHub(rows.map((r) => r.symbol));
+      startPriceHub(await streamedSymbols(300));
     } catch {
       startPriceHub();
     }

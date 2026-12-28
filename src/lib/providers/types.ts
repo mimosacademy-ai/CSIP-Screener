@@ -49,6 +49,8 @@ export type MarketProvider = {
     endMs?: number;
     limit: number;
   }): Promise<Candle[]>;
+  /** Last settled funding rate as a fraction, where the exchange offers it. */
+  getFundingRate?(symbol: string): Promise<number | null>;
 };
 
 export function providerError(message: string, opts?: { status?: number; blocked?: boolean }) {

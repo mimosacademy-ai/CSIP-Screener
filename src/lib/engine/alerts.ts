@@ -17,7 +17,9 @@ export type AlertType =
   | "STOP_LOSS_HIT"
   | "SIGNAL_INVALIDATED"
   | "SIGNAL_EXPIRED"
-  | "SCAN_ERROR";
+  | "SCAN_ERROR"
+  | "SCAN_STALLED"
+  | "SCAN_RESUMED";
 
 export type CreateAlertInput = {
   type: AlertType;
@@ -29,21 +31,40 @@ export type CreateAlertInput = {
   payload?: Record<string, unknown>;
 };
 
-async function sendTelegram(text: string): Promise<boolean> {
-  const token = process.env.TELEGRAM_BOT_TOKEN;
-  const chatId = process.env.TELEGRAM_CHAT_ID;
-  if (!token || !chatId) return false;
+export function telegramConfigured(): boolean {
+  return Boolean(process.env.TELEGRAM_BOT_TOKEN && process.env.TELEGRAM_CHAT_ID);
+}
+
+export type TelegramResult = { ok: boolean; error?: string };
+
+/** The bot token is part of the address, so errors never repeat the address. */
+async function telegram(method: string, init: RequestInit): Promise<TelegramResult> {
+  if (!telegramConfigured()) return { ok: false, error: "TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID are not set on the server." };
   try {
-    const res = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ chat_id: chatId, text, parse_mode: "HTML" }),
-      signal: AbortSignal.timeout(10_000),
-    });
-    return res.ok;
+    const res = await fetch(`https://api.telegram.org/bot${process.env.TELEGRAM_BOT_TOKEN}/${method}`, { method: "POST", signal: AbortSignal.timeout(20_000), ...init });
+    if (res.ok) return { ok: true };
+    const body = (await res.json().catch(() => null)) as { description?: string } | null;
+    return { ok: false, error: `Telegram answered: ${body?.description ?? `HTTP ${res.status}`}` };
   } catch {
-    return false;
+    return { ok: false, error: "Telegram could not be reached." };
   }
+}
+
+const escapeHtml = (v: string) => v.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+export function sendTelegram(title: string, message: string): Promise<TelegramResult> {
+  return telegram("sendMessage", {
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ chat_id: process.env.TELEGRAM_CHAT_ID, text: `<b>${escapeHtml(title)}</b>\n${escapeHtml(message)}`, parse_mode: "HTML" }),
+  });
+}
+
+export function sendTelegramFile(name: string, content: string, caption: string): Promise<TelegramResult> {
+  const form = new FormData();
+  form.set("chat_id", process.env.TELEGRAM_CHAT_ID ?? "");
+  form.set("caption", caption);
+  form.set("document", new Blob([content], { type: "application/json" }), name);
+  return telegram("sendDocument", { body: form });
 }
 
 export async function createAlert(input: CreateAlertInput): Promise<{ created: boolean; id?: number }> {
@@ -65,7 +86,7 @@ export async function createAlert(input: CreateAlertInput): Promise<{ created: b
     .onConflictDoNothing({ target: alerts.dedupeKey })
     .returning({ id: alerts.id });
   if (!rows.length) return { created: false };
-  const ok = await sendTelegram(`<b>${input.title}</b>\n${input.message}`);
+  const { ok } = await sendTelegram(input.title, input.message);
   if (ok) {
     await db.update(alerts).set({ telegramSentAt: new Date(), telegramOk: true }).where(eq(alerts.id, rows[0].id));
   }

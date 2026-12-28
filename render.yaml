@@ -1,7 +1,8 @@
 # One-click hosting on render.com: the app and its Postgres database.
 # The free plans sleep after 15 minutes without visitors, which also stops
 # scanning, and the free database expires after 30 days. Use paid plans to
-# scan around the clock.
+# scan around the clock: change both plans on render.com, under each one's
+# settings. They are left on free here so that a deploy never starts a charge.
 services:
   - type: web
     name: confluence-signals

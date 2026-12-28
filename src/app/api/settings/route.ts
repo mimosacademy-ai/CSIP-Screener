@@ -1,11 +1,12 @@
 import { NextResponse } from "next/server";
 import { getSettings, saveSettings, validateWeights } from "@/lib/settings";
+import { telegramConfigured } from "@/lib/engine/alerts";
 import { sanitizeSettingsPatch } from "@/lib/settings-validator";
 
 export const dynamic = "force-dynamic";
 
 export async function GET() {
-  return NextResponse.json(await getSettings());
+  return NextResponse.json({ ...(await getSettings()), telegramConfigured: telegramConfigured() });
 }
 
 /**

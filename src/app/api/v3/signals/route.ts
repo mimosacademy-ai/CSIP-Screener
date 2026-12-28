@@ -90,6 +90,8 @@ export async function GET(req: Request) {
       openR: v.openR,
       netRr: r.netRr,
       btcAlignment: r.btcAlignment,
+      trailDistance: f(r.trailDistance),
+      stopNow: f(v.stopNow),
       expiresAt: r.expiresAt,
       entryPrice: r.triggeredAt ? r.entryPrice : null,
       ageBars: v.ageBars,

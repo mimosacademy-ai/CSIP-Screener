@@ -61,6 +61,14 @@ export function sanitizeSettingsPatch(input: unknown): { patch: SettingsPatch; r
   if (allow("allowProviderFailover")) patch.allowProviderFailover = bool(src.allowProviderFailover, d.allowProviderFailover);
   if (allow("universeSize")) patch.universeSize = Math.round(num(src.universeSize, 10, 500, d.universeSize));
   if (allow("minTurnover24hUsd")) patch.minTurnover24hUsd = num(src.minTurnover24hUsd, 0, 500_000_000, d.minTurnover24hUsd);
+  if (allow("markets") && typeof src.markets === "object" && src.markets !== null) {
+    const m = src.markets as Record<string, unknown>;
+    const markets = { crypto: bool(m.crypto, d.markets.crypto), stock: bool(m.stock, d.markets.stock), commodity: bool(m.commodity, d.markets.commodity) };
+    if (Object.values(markets).some(Boolean)) patch.markets = markets;
+    else rejected.push("choose at least one market to scan");
+  }
+  if (allow("trailAtr")) patch.trailAtr = num(src.trailAtr, 0, 20, d.trailAtr);
+  if (allow("maxOpenPerSide")) patch.maxOpenPerSide = Math.round(num(src.maxOpenPerSide, 0, 100, d.maxOpenPerSide));
   if (allow("scanIntervalSeconds")) patch.scanIntervalSeconds = Math.round(num(src.scanIntervalSeconds, 30, 3600, d.scanIntervalSeconds));
   if (allow("maxPairsPerScan")) patch.maxPairsPerScan = Math.round(num(src.maxPairsPerScan, 1, 500, d.maxPairsPerScan));
   if (allow("scanConcurrency")) patch.scanConcurrency = Math.round(num(src.scanConcurrency, 1, 24, d.scanConcurrency));
@@ -159,6 +167,8 @@ export function sanitizeSettingsPatch(input: unknown): { patch: SettingsPatch; r
       notifySl: bool(a.notifySl, d.alerts.notifySl),
       notifyInvalidation: bool(a.notifyInvalidation, d.alerts.notifyInvalidation),
       telegram: bool(a.telegram, d.alerts.telegram),
+      staleScanMinutes: Math.round(num(a.staleScanMinutes, 0, 1440, d.alerts.staleScanMinutes)),
+      dailyBackup: bool(a.dailyBackup, d.alerts.dailyBackup),
     };
   }
 
@@ -168,7 +178,7 @@ export function sanitizeSettingsPatch(input: unknown): { patch: SettingsPatch; r
     "scanConcurrency", "universeRefreshSeconds", "tickIntervalSeconds", "preferredTimeframe", "signalTimeframes",
     "emaPeriod", "atrPeriod", "minScore", "minRiskReward", "slAtrBuffer", "tpR", "maxAtrPctOfPrice", "minAtrPctOfPrice",
     "maxStopAtrMultiple", "minStopAtrMultiple", "maxHoldBars", "feeRatePct", "slippagePct", "fundingReservePct", "confluence", "backtestPeriodDays", "backtestEntryTf", "backtestConcurrency",
-    "weights", "asi", "macd", "smc", "alerts",
+    "weights", "asi", "macd", "smc", "alerts", "markets", "trailAtr", "maxOpenPerSide",
   ]);
   for (const k of Object.keys(src)) {
     if (!known.has(k)) rejected.push(`unknown setting rejected: ${k}`);

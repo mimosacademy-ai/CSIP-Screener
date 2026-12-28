@@ -4,10 +4,12 @@
  * No API credentials are required for the market-data layer (public endpoints).
  */
 
+import type { Market } from "./markets";
+
 export type Timeframe = "5m" | "15m" | "1h" | "4h" | "1d";
 
 /** Strategy version recorded on every signal so historical results stay attributable. */
-export const STRATEGY_VERSION = "v4";
+export const STRATEGY_VERSION = "v5";
 
 export const ALL_TIMEFRAMES: Timeframe[] = ["1d", "4h", "1h", "15m", "5m"];
 
@@ -45,6 +47,8 @@ export const DEFAULT_SETTINGS = {
   allowProviderFailover: false,
   universeSize: 150,
   minTurnover24hUsd: 1_000_000,
+  /** What to scan. Tokenised shares and commodities follow other markets, so they start off. */
+  markets: { crypto: true, stock: false, commodity: false } as Record<Market, boolean>,
 
   /** Screening engine */
   /** Primary full scan: every 5 minutes. */
@@ -173,6 +177,13 @@ export const DEFAULT_SETTINGS = {
   slAtrBuffer: 0.5,
   tpR: [1, 2, 3] as [number, number, number],
   /**
+   * After TP1 the stop of the second half follows the best price at this many ATR.
+   * 0 sells it at TP2 and TP3 instead. 3 was the best choice on older data.
+   */
+  trailAtr: 3,
+  /** Open signals allowed in one direction at a time, 0 for no limit. */
+  maxOpenPerSide: 2,
+  /**
    * Volatility band in PERCENT-of-price units (ATR/close*100):
    *   0.05% floor (dead market) -> 0.15%-2.0% ideal -> 5% ceiling (chaotic).
    * ATR suitability never decides direction.
@@ -186,7 +197,7 @@ export const DEFAULT_SETTINGS = {
   /** Tighter structural stops are widened to N * ATR. */
   minStopAtrMultiple: 1,
   /** Timeframes that each independently generate their own signal. */
-  signalTimeframes: ["15m", "1h", "4h"] as Timeframe[],
+  signalTimeframes: ["1h", "4h"] as Timeframe[],
   /** Macro context timeframes (never produce their own signal). */
   contextTimeframes: ["1d"] as Timeframe[],
   strategyVersion: STRATEGY_VERSION,
@@ -199,7 +210,7 @@ export const DEFAULT_SETTINGS = {
   /** Historical testing */
   /** Pionex keeps about 10,000 candles per interval, so 15m reaches back ~100 days. */
   backtestPeriodDays: 90,
-  backtestEntryTf: "15m" as Timeframe,
+  backtestEntryTf: "1h" as Timeframe,
   backtestMaxBarsPerSymbol: 40000,
   backtestMinDataCoveragePct: 60,
   backtestConcurrency: 2,
@@ -214,6 +225,10 @@ export const DEFAULT_SETTINGS = {
     notifySl: true,
     notifyInvalidation: true,
     telegram: false,
+    /** Alert when no scan has finished for this many minutes, 0 for never. */
+    staleScanMinutes: 15,
+    /** Send a restorable copy of the records to Telegram once a day. */
+    dailyBackup: true,
   },
 };
 
@@ -271,8 +286,8 @@ export const PRESETS: Record<PresetId, PresetConfig> = {
   scalper: {
     id: "scalper",
     name: "Scalper",
-    version: 2,
-    description: "Short-term momentum with precise entry timing on M15.",
+    version: 3,
+    description: "Short-term momentum on M15. The weakest timeframe in backtests; use it to study, not as a default.",
     preferredTimeframe: "15m",
     signalTimeframes: ["15m", "1h", "4h"],
     confirmationTimeframes: ["1d", "4h", "1h"],
@@ -295,10 +310,10 @@ export const PRESETS: Record<PresetId, PresetConfig> = {
   intraday: {
     id: "intraday",
     name: "Intraday",
-    version: 2,
+    version: 3,
     description: "Intraday trend continuation and structured reversals on H1.",
     preferredTimeframe: "1h",
-    signalTimeframes: ["15m", "1h", "4h"],
+    signalTimeframes: ["1h", "4h"],
     confirmationTimeframes: ["1d", "4h"],
     minRating: "B",
     minScore: 75,
@@ -318,10 +333,10 @@ export const PRESETS: Record<PresetId, PresetConfig> = {
   swing: {
     id: "swing",
     name: "Swing",
-    version: 2,
+    version: 3,
     description: "Higher-timeframe market structure and sustained movement on H4.",
     preferredTimeframe: "4h",
-    signalTimeframes: ["15m", "1h", "4h"],
+    signalTimeframes: ["1h", "4h"],
     confirmationTimeframes: ["1d"],
     minRating: "B",
     minScore: 75,
@@ -358,6 +373,8 @@ export const ENTRY_STATUSES = [
   "STOP_LOSS_HIT",
   /** Took TP1 (and maybe TP2), then the breakeven stop closed the rest. */
   "CLOSED_BE",
+  /** Took TP1, then the trailing stop closed the rest in profit. */
+  "CLOSED_TRAIL",
   /** Closed at market when the maximum holding time ran out. */
   "CLOSED_TIME",
 ] as const;
@@ -372,6 +389,7 @@ export const TERMINAL_ENTRY_STATUSES: EntryStatus[] = [
   "STOP_LOSS_HIT",
   "TP3_HIT",
   "CLOSED_BE",
+  "CLOSED_TRAIL",
   "CLOSED_TIME",
 ];
 

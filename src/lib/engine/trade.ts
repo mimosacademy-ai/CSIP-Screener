@@ -7,6 +7,8 @@
  *          -> TP1 trades first                                 -> MISSED_ENTRY
  *          -> the entry window runs out                        -> EXPIRED
  *  open    -> 50% off at TP1, stop moves to the fill price, 25% at TP2, 25% at TP3
+ *             With a trailing stop the second half has no target: after TP1 its stop
+ *             follows the best price at a fixed distance and never falls below the fill.
  *
  * When one candle touches both the stop and a target, the stop counts first.
  */
@@ -27,6 +29,8 @@ export type TradePlan = {
   entryExpiresMs: number;
   /** An open trade is closed at market after this long. */
   maxHoldMs: number;
+  /** Distance of the trailing stop used after TP1; without it TP2 and TP3 apply. */
+  trail?: number | null;
 };
 
 export type TradeState = {
@@ -82,6 +86,25 @@ export function blendedR(plan: TradePlan, fill: number, tpHit: number, exit: num
   return r + left * rAt(exit) - (fill * costPct) / 100 / risk;
 }
 
+/** Where the stop stands: the original one, entry after TP1, or the trailing stop beyond that. */
+export function stopNow(plan: TradePlan, st: TradeState): number {
+  if (st.fill === null || st.tpHit === 0) return plan.stop;
+  if (!plan.trail) return st.fill;
+  const gain = st.mfe * Math.abs(st.fill - plan.stop) - plan.trail;
+  return st.fill + (plan.direction === "LONG" ? 1 : -1) * Math.max(0, gain);
+}
+
+export type PositionSize = { quantity: number; notional: number; leverage: number; lossAtStop: number };
+
+/** Size at which hitting the stop, costs included, loses `riskPct` of the account. */
+export function positionSize(equity: number, riskPct: number, entry: number, stop: number, costPct: number): PositionSize | null {
+  const perUnit = Math.abs(entry - stop) + (entry * costPct) / 100;
+  if (![equity, riskPct, entry, stop].every((v) => Number.isFinite(v) && v > 0) || entry === stop) return null;
+  const lossAtStop = (equity * riskPct) / 100;
+  const quantity = lossAtStop / perUnit;
+  return { quantity, notional: quantity * entry, leverage: (quantity * entry) / equity, lossAtStop };
+}
+
 /** Advances a trade by one bar. A live tick is a bar with open = high = low = close. */
 export function stepTrade(plan: TradePlan, prev: TradeState, bar: PriceBar, costPct: number): TradeState {
   if (prev.phase === "CLOSED") return prev;
@@ -127,18 +150,20 @@ export function stepTrade(plan: TradePlan, prev: TradeState, bar: PriceBar, cost
 
   const fill = st.fill as number;
   const risk = Math.abs(fill - plan.stop) || Number.EPSILON;
-  const stop = st.tpHit > 0 ? fill : plan.stop;
+  const trail = Boolean(plan.trail);
+  // The best price of earlier bars only: within a bar the order of high and low is unknown.
+  const stop = stopNow(plan, st);
   st.mae = Math.min(st.mae, (sign * (worst - fill)) / risk);
   if (through(worst, stop)) {
-    if (targetsCount && beyond(best, plan.tp[st.tpHit as 0 | 1 | 2])) st.ambiguous = true;
+    if (targetsCount && !(trail && st.tpHit > 0) && beyond(best, plan.tp[st.tpHit as 0 | 1 | 2])) st.ambiguous = true;
     // A gap through the stop fills at the open, not at the stop price.
     const exit = through(bar.open, stop) ? bar.open : stop;
-    return close(st.tpHit > 0 ? "CLOSED_BE" : "STOP_LOSS_HIT", exit, bar.closeMs);
+    return close(st.tpHit === 0 ? "STOP_LOSS_HIT" : trail && stop !== fill ? "CLOSED_TRAIL" : "CLOSED_BE", exit, bar.closeMs);
   }
   if (!targetsCount) return st;
   st.mfe = Math.max(st.mfe, (sign * (best - fill)) / risk);
   const before = st.tpHit;
-  while (st.tpHit < 3 && beyond(best, plan.tp[st.tpHit as 0 | 1 | 2])) st.tpHit = (st.tpHit + 1) as TradeState["tpHit"];
+  while (st.tpHit < (trail ? 1 : 3) && beyond(best, plan.tp[st.tpHit as 0 | 1 | 2])) st.tpHit = (st.tpHit + 1) as TradeState["tpHit"];
   if (st.tpHit === 3) return close("TP3_HIT", plan.tp[2], bar.closeMs);
   if (st.tpHit > before) {
     st.status = st.tpHit === 2 ? "TP2_HIT" : "TP1_HIT";

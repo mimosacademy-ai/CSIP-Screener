@@ -258,10 +258,12 @@ export function summarize(run: ReplayResult, s: AppSettings, fromMs: number, toM
     assumptions: [
       "Setups are judged on closed candles; the earliest fill is the next candle's open.",
       `A setup waits ${s.entryExpiryCandles} candles for price to trade in its entry zone, then expires.`,
-      "Half is closed at TP1 and the stop moves to entry; a quarter closes at TP2 and a quarter at TP3.",
+      s.trailAtr > 0
+        ? `Half is closed at TP1. The stop of the other half moves to entry, then follows the best price at ${s.trailAtr} ATR.`
+        : "Half is closed at TP1 and the stop moves to entry; a quarter closes at TP2 and a quarter at TP3.",
       "When one candle touches both the stop and a target, the stop counts first.",
       `Costs per trade: ${roundTripCostPct(s).toFixed(2)}% of position size (fee ${s.feeRatePct}% and slippage ${s.slippagePct}% per side, funding ${s.fundingReservePct}%). These are estimates.`,
-      `One position at a time per pair and timeframe, held at most ${s.maxHoldBars} candles.`,
+      `One position at a time per pair and timeframe, held at most ${s.maxHoldBars} candles. The live limit on signals open at once is not applied here.`,
       "Win means TP1 was reached before the stop. Time exits count towards R but not the win rate.",
     ],
   };

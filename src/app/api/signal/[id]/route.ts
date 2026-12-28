@@ -5,6 +5,8 @@ import { candles as candlesTable, instruments, signals } from "@/db/schema";
 import { getEffectiveSettings } from "@/lib/engine/presets";
 import { TF_MS, type Timeframe } from "@/lib/config";
 import { getProvider } from "@/lib/providers";
+import { roundTripCostPct, stopNow } from "@/lib/engine/trade";
+import { planOf, stateOf } from "@/lib/engine/validity";
 import { smcSeries, type SmcSettings } from "@/lib/indicators/smc";
 import { vuManChuSeries } from "@/lib/indicators/wavetrend";
 import { asiSeries } from "@/lib/indicators/asi";
@@ -163,7 +165,10 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }
         : (maxHigh! - sig.entryPrice) / Math.abs(sig.entryPrice - sig.stopLoss)
       : null;
 
+  const state = stateOf(sig);
   return NextResponse.json({
+    stopNow: state.phase === "OPEN" ? stopNow(planOf(sig, settings), state) : null,
+    costPct: roundTripCostPct(settings),
     signal: {
       ...sig,
       candleOpenTimeMs: String(sig.candleOpenTimeMs),

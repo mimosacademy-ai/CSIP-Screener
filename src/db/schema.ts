@@ -135,6 +135,10 @@ export const signals = pgTable(
     netRr: doublePrecision("net_rr"),
     /** WITH or AGAINST Bitcoin's EMA200 side at the signal; null when it does not apply or was not recorded. */
     btcAlignment: text("btc_alignment"),
+    /** Distance of the trailing stop after TP1; null sells at TP2 and TP3. */
+    trailDistance: doublePrecision("trail_distance"),
+    /** Last settled funding rate at the signal, as a fraction; positive means longs pay. */
+    fundingRate: doublePrecision("funding_rate"),
     /** End of the entry window. */
     expiresAt: timestamp("expires_at", { withTimezone: true }),
     /** When price filled the entry; entry_price then holds the fill. */

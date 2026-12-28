@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import type { StatusResponse } from "@/lib/types";
+import { utc } from "./ui";
 
 export function HeaderStatus() {
   const [status, setStatus] = useState<StatusResponse | null>(null);
@@ -29,6 +30,11 @@ export function HeaderStatus() {
 
   return (
     <>
+      {status?.scanStale.stale && status.scanStale.lastFinishedAt && (
+        <span role="status" className="badge badge-bear" title="Setups are not being checked, so an empty list does not mean there are none.">
+          Last scan {utc(status.scanStale.lastFinishedAt)} UTC
+        </span>
+      )}
       <span
         className={
           status?.provider.failover

@@ -35,6 +35,8 @@ type OpenSignal = {
   tp1: number;
   tp2: number;
   tp3: number;
+  trailDistance: number | null;
+  stopNow: number;
   netRr: number | null;
   livePrice: number | null;
   historicalWinRate: number | null;
@@ -136,6 +138,8 @@ export function DashboardV3() {
     [board, tf, side, search],
   );
 
+  const held = (board?.rows ?? []).filter((r) => r.entryStatus === "SIDE_FULL");
+
   const scanNow = async () => {
     setMessage("Scan started.");
     const res = await fetch("/api/schedule", { method: "POST" });
@@ -198,6 +202,11 @@ export function DashboardV3() {
 
       <section>
         <h2 className="mb-2">Open signals</h2>
+        {held.length > 0 && (
+          <p className="text-muted mb-2 max-w-[80ch]">
+            Not opened, because the limit of signals in one direction was reached: {held.map((r) => `${r.symbol.replace("USDT", "")} ${r.timeframe} ${r.detail.direction.toLowerCase()}`).join(", ")}. Change the limit in Settings.
+          </p>
+        )}
         {signals === null ? (
           <p className="text-muted">Loading…</p>
         ) : signals.length === 0 ? (
@@ -240,10 +249,18 @@ export function DashboardV3() {
                       <LivePrice symbol={s.symbol} fallback={s.livePrice} />
                     </td>
                     <td className="num">{s.entryPrice ? `Filled ${price(s.entryPrice)}` : `${price(s.entryZoneLow)} to ${price(s.entryZoneHigh)}`}</td>
-                    <td className="num">{price(s.stopLoss)}</td>
+                    <td className="num" title={s.stopNow === s.stopLoss ? undefined : `Started at ${price(s.stopLoss)}`}>{price(s.stopNow)}</td>
                     <td className="num">{price(s.tp1)}</td>
-                    <td className="num">{price(s.tp2)}</td>
-                    <td className="num">{price(s.tp3)}</td>
+                    {s.trailDistance ? (
+                      <td className="num text-muted" colSpan={2} title="Half closes at TP1. The stop of the other half then follows the best price at this distance.">
+                        Trails by {price(s.trailDistance)}
+                      </td>
+                    ) : (
+                      <>
+                        <td className="num">{price(s.tp2)}</td>
+                        <td className="num">{price(s.tp3)}</td>
+                      </>
+                    )}
                     <td className={`num ${tone(s.openR)}`}>{s.entryPrice ? signed(s.openR, 2, "R") : "–"}</td>
                     <td className="num">{s.netRr === null ? "–" : `${s.netRr.toFixed(2)}R`}</td>
                     <td className="num">{s.score}</td>

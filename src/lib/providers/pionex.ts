@@ -124,6 +124,12 @@ async function getKlines(args: { symbol: string; tf: Timeframe; startMs?: number
   return validateCandles(sorted.slice(-args.limit), args.tf);
 }
 
+async function getFundingRate(symbol: string): Promise<number | null> {
+  const res = await call<{ rates: Array<{ fundingRate: string }> }>("/api/v1/market/fundingRates", { symbol: toPionexSymbol(symbol), limit: 1 });
+  const rate = Number(res.data?.rates[0]?.fundingRate ?? NaN);
+  return Number.isFinite(rate) ? rate : null;
+}
+
 export async function probePionex(): Promise<{ ok: boolean; reason?: string }> {
   try {
     const res = await fetch(`${HOST}/api/v1/market/klines?symbol=BTC_USDT_PERP&interval=1D&limit=1`, {
@@ -144,4 +150,5 @@ export const pionexProvider: MarketProvider = {
   listInstruments,
   listTickers,
   getKlines,
+  getFundingRate,
 };

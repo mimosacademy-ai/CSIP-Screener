@@ -65,6 +65,9 @@ export function HistoryView() {
           <h1>Signal history</h1>
           <p className="text-muted max-w-[70ch]">Signals published by the live scanner. Results are paper results: this app never places orders.</p>
         </div>
+        <a className="btn" href="/api/backup?format=csv" download>
+          Download CSV
+        </a>
         <select aria-label="Outcome" value={outcome} onChange={(e) => setOutcome(e.target.value)}>
           <option value="">Open and closed</option>
           <option value="open">Open</option>

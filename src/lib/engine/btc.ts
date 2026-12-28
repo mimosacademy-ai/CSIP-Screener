@@ -7,12 +7,13 @@
  */
 import type { AppSettings, Direction } from "@/lib/config";
 import type { CandleLike } from "@/lib/indicators/core";
+import { marketOf } from "@/lib/markets";
 import { htfSideLookup } from "./replay";
 
 export const BTC_SYMBOL = "BTCUSDT";
 export type BtcAlignment = "WITH" | "AGAINST";
 
-/** Null for Bitcoin itself and whenever Bitcoin's candle or EMA200 is not available. */
+/** Null for Bitcoin itself, for shares and commodities, and whenever Bitcoin's candle or EMA200 is not available. */
 export function btcAlignment(
   symbol: string,
   direction: Direction,
@@ -20,7 +21,7 @@ export function btcAlignment(
   signalCloseMs: number,
   s: AppSettings,
 ): BtcAlignment | null {
-  if (symbol === BTC_SYMBOL || !btcCandles.some((c) => c.closeTimeMs === signalCloseMs)) return null;
+  if (symbol === BTC_SYMBOL || marketOf(symbol) !== "crypto" || !btcCandles.some((c) => c.closeTimeMs === signalCloseMs)) return null;
   const side = htfSideLookup(btcCandles, s)(signalCloseMs);
   if (side === 0) return null;
   return side > 0 === (direction === "LONG") ? "WITH" : "AGAINST";

@@ -36,7 +36,8 @@ import { planOf, stateOf, statusReason } from "./validity";
 import { historicalReference } from "./backtest";
 import { BTC_SYMBOL, btcAlignment, type BtcAlignment } from "./btc";
 import { getCandles } from "./candles";
-import { roundTripCostPct, stepTrade, type PriceBar, type TradeState } from "./trade";
+import { fmtPrice } from "./confluence";
+import { roundTripCostPct, stepTrade, stopNow, type PriceBar, type TradeState } from "./trade";
 import { markHistoryOk, refreshUniverse, type UniverseRow } from "./universe";
 import { createAlert, type AlertType } from "./alerts";
 import { livePrice } from "@/lib/stream/priceHub";
@@ -247,6 +248,8 @@ async function scanOnce(opts: ScanOptions): Promise<V3ScanSummary> {
   // Concurrency is bounded (settings.scanConcurrency) to respect exchange rate
   // limits while using the network in parallel instead of sequentially.
   const t0 = Date.now();
+  // Setups are published after every pair is read, so that the best ones get the places.
+  const passing: Array<{ ctx: SignalContext; rec: CandidateEvaluation; tf: Timeframe }> = [];
   await pooledMap(rows, Math.max(1, settings.scanConcurrency), async (row: UniverseRow) => {
     let mtf: MtfResult | null = null;
     try {
@@ -275,19 +278,13 @@ async function scanOnce(opts: ScanOptions): Promise<V3ScanSummary> {
         const rec = decision.recommended;
         const cached = (mtf as unknown as { _cached?: boolean })._cached === true;
         if (!rec) throw new Error((mtf as unknown as { failures?: string[] }).failures?.find((f) => f.startsWith(tf)) ?? "No candles");
-        let entryStatus: string | null = null;
-        if (decision.action !== "WAIT") {
-          const stored = await publishSignal(ctx, rec, tf);
-          if (stored === "NEW") signalsDetected++;
-          entryStatus = stored;
-        }
+        if (decision.action !== "WAIT") passing.push({ ctx, rec, tf });
         byRating[decision.rating] = (byRating[decision.rating] ?? 0) + 1;
         bump(row.symbol, tf, {
           ok: true,
           signalAction: decision.action,
           score: decision.score,
           rating: decision.rating,
-          entryStatus,
           detail: { ...checklist(rec), reading: screenReading(mtf, tf) },
           durationMs: Date.now() - taskStart,
           cached,
@@ -305,6 +302,19 @@ async function scanOnce(opts: ScanOptions): Promise<V3ScanSummary> {
   });
 
   await flushTasks(true);
+  passing.sort((a, b) => b.rec.score - a.rec.score || a.ctx.row.rank - b.ctx.row.rank);
+  for (const { ctx, rec, tf } of passing) {
+    try {
+      const entryStatus = await publishSignal(ctx, rec, tf);
+      if (entryStatus === "NEW") signalsDetected++;
+      await db
+        .update(scanTasks)
+        .set({ entryStatus })
+        .where(and(eq(scanTasks.scanJobId, job.id), eq(scanTasks.symbol, ctx.row.symbol), eq(scanTasks.timeframe, tf)));
+    } catch (err) {
+      errors.push({ symbol: ctx.row.symbol, timeframe: tf, error: (err as Error).message });
+    }
+  }
   await markHistoryOk(scannedOk);
   // A scan writes one checklist per pair and frame; a day of them is plenty.
   await db.delete(scanTasks).where(lt(scanTasks.scanJobId, job.id - 288));
@@ -399,12 +409,21 @@ async function readBtcAlignment(symbol: string, direction: Direction, tf: Timefr
   }
 }
 
+/** For the record only. Funding did not improve results when it was tested as a filter. */
+async function readFunding(symbol: string): Promise<number | null> {
+  try {
+    return (await (await getProvider()).getFundingRate?.(symbol)) ?? null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Stores a passing setup once. The ID comes from the candle that carried the SMC
  * signal, so rescans of the same setup never create a second signal, and published
  * levels never change.
  */
-async function publishSignal(ctx: SignalContext, rec: CandidateEvaluation, tf: Timeframe): Promise<"NEW" | "PUBLISHED" | "POSITION_OPEN"> {
+async function publishSignal(ctx: SignalContext, rec: CandidateEvaluation, tf: Timeframe): Promise<"NEW" | "PUBLISHED" | "POSITION_OPEN" | "SIDE_FULL"> {
   const { row, mtf, settings, preset } = ctx;
   const analysis = mtf.analyses[tf];
   const direction = rec.direction;
@@ -419,12 +438,23 @@ async function publishSignal(ctx: SignalContext, rec: CandidateEvaluation, tf: T
   if (existing.some((e) => e.signalId === id)) return "PUBLISHED";
   // One position per pair and timeframe, as in the backtest.
   if (existing.length) return "POSITION_OPEN";
+  if (settings.maxOpenPerSide > 0) {
+    const [open] = await db
+      .select({ n: sql<number>`count(*)::int` })
+      .from(signalsTable)
+      .where(and(eq(signalsTable.direction, direction), inArray(signalsTable.status, OPEN_SIGNAL_STATUSES)));
+    if (open.n >= settings.maxOpenPerSide) return "SIDE_FULL";
+  }
 
   const now = new Date();
   const confirmedMs = analysis.closeTimeMs + 1;
   const history = await historicalReference(row.symbol, direction, tf);
   const stop = rec.stopLoss as number;
-  const btc = await readBtcAlignment(row.symbol, direction, tf, analysis.closeTimeMs, settings);
+  const [btc, fundingRate] = await Promise.all([
+    readBtcAlignment(row.symbol, direction, tf, analysis.closeTimeMs, settings),
+    readFunding(row.symbol),
+  ]);
+  const trail = settings.trailAtr > 0 ? settings.trailAtr * rec.atr : null;
   const inserted = await db
     .insert(signalsTable)
     .values({
@@ -460,6 +490,8 @@ async function publishSignal(ctx: SignalContext, rec: CandidateEvaluation, tf: T
       rrTp3: rec.rrTp3,
       netRr: rec.netRr,
       btcAlignment: btc,
+      trailDistance: trail,
+      fundingRate,
       riskPerUnit: Math.abs(rec.triggerPrice - stop),
       slSource: rec.slSource,
       indicators: {
@@ -493,7 +525,7 @@ async function publishSignal(ctx: SignalContext, rec: CandidateEvaluation, tf: T
     await createAlert({
       type: rec.rating === "A" ? (direction === "LONG" ? "NEW_A_PLUS_LONG" : "NEW_A_PLUS_SHORT") : "NEW_SIGNAL",
       title: `${direction} ${row.symbol} ${tf.toUpperCase()}, score ${rec.score}`,
-      message: `Entry ${rec.entryZoneLow} to ${rec.entryZoneHigh}. Stop ${stop}. TP ${rec.tp1} / ${rec.tp2} / ${rec.tp3}. ${preset.name} preset.`,
+      message: `Entry ${rec.entryZoneLow} to ${rec.entryZoneHigh}. Stop ${stop}. ${trail ? `Close half at TP1 ${rec.tp1}, then trail the rest by ${fmtPrice(trail)}.` : `TP ${rec.tp1} / ${rec.tp2} / ${rec.tp3}.`} ${preset.name} preset.`,
       symbol: row.symbol,
       signalId: id,
       severity: rec.rating === "A" ? "success" : "info",
@@ -678,7 +710,7 @@ async function monitorOnce(settings?: AppSettings): Promise<MonitorCounts> {
         await createAlert({
           ...a,
           title: `${sig.symbol} ${sig.direction} ${sig.entryTf.toUpperCase()}: ${st.status.replace(/_/g, " ").toLowerCase()}`,
-          message: statusReason(st.status) + (st.r === null ? "" : ` Result ${st.r >= 0 ? "+" : ""}${st.r.toFixed(2)}R.`),
+          message: (st.status === "TP1_HIT" && plan.trail ? `TP1 reached: half closed. Stop now ${fmtPrice(stopNow(plan, st))}, then ${fmtPrice(plan.trail)} behind the best price.` : statusReason(st.status)) + (st.r === null ? "" : ` Result ${st.r >= 0 ? "+" : ""}${st.r.toFixed(2)}R.`),
           symbol: sig.symbol,
           signalId: sig.signalId,
         });

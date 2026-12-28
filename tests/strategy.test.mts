@@ -8,11 +8,15 @@ import { applyPresetToSettings } from "../src/lib/engine/presets";
 import { htfSideLookup, replay, summarize, wilson, type ReplayTrade } from "../src/lib/engine/replay";
 import { nextAlignedScan } from "../src/lib/engine/scheduler";
 import { roundToTick, tickDecimals } from "../src/lib/engine/signal";
-import { blendedR, netRiskReward, newTrade, stepTrade, type PriceBar, type TradePlan } from "../src/lib/engine/trade";
+import { blendedR, netRiskReward, newTrade, positionSize, stepTrade, stopNow, type PriceBar, type TradePlan } from "../src/lib/engine/trade";
 import { evaluateEntryValidity, type StoredSignal } from "../src/lib/engine/validity";
 import { fromPionexSymbol, toPionexSymbol } from "../src/lib/providers/pionex";
 import { latestClosedOpenTime } from "../src/lib/engine/candles";
 import { fromQuery, NO_FILTERS, runScreen, sortRows, toCsv, toQuery, type ScreenRow } from "../src/lib/screener";
+import { marketOf } from "../src/lib/markets";
+import { sanitizeSettingsPatch } from "../src/lib/settings-validator";
+import { isStale } from "../src/lib/engine/watch";
+import { readSignal, signalsCsv } from "../src/lib/engine/backup";
 import { passwordMatches } from "../src/proxy";
 import { findDivergences, fractalize } from "../src/lib/indicators/wavetrend";
 import type { CandleLike } from "../src/lib/indicators/core";
@@ -93,6 +97,41 @@ t = run(short, [bar(0, 100, 111, 95, 105)]);
 check("shorts mirror longs: stop", t.status === "STOP_LOSS_HIT" && near(t.r, -1), t);
 check("net reward to risk includes costs on both sides", near(netRiskReward(100, 99, 103, 0.2), 2.8 / 1.2));
 check("blendedR of an untouched exit at entry is minus the cost", near(blendedR(plan, 100, 0, 100, 0.19), -0.019));
+
+/* ---------- trailing stop ---------- */
+console.log("Trailing stop after TP1");
+const trailing: TradePlan = { ...plan, trail: 15 };
+t = run(trailing, [bar(0, 100, 111, 99, 109), bar(1, 109, 110, 99, 101)]);
+check("too little gain to trail: the rest closes at entry", t.status === "CLOSED_BE" && near(t.r, 0.5), t);
+t = run(trailing, [bar(0, 100, 111, 99, 110), bar(1, 110, 140, 109, 138), bar(2, 138, 139, 120, 121)]);
+check("the rest closes 15 below the best price: 0.5x1 + 0.5x2.5", t.status === "CLOSED_TRAIL" && near(t.r, 1.75) && t.exit === 125, t);
+t = run(trailing, [bar(0, 100, 111, 99, 110), bar(1, 110, 190, 109, 188)]);
+check("TP2 and TP3 do not close anything", t.phase === "OPEN" && t.tpHit === 1, t);
+check("the stop only moves in the trade's favour", stopNow(trailing, t) === 175 && stopNow(trailing, stepTrade(trailing, t, bar(2, 188, 189, 180, 181), 0)) === 175);
+t = run(trailing, [bar(0, 100, 111, 99, 110), bar(1, 110, 140, 109, 138), bar(2, 118, 119, 110, 112)]);
+check("a gap through the trailing stop fills at the open", t.exit === 118, t);
+t = run({ ...short, trail: 15 }, [bar(0, 100, 101, 89, 90), bar(1, 90, 91, 60, 62), bar(2, 62, 80, 61, 79)]);
+check("shorts mirror longs", t.status === "CLOSED_TRAIL" && t.exit === 75 && near(t.r, 1.75), t);
+check("before TP1 the first stop stands", stopNow(trailing, run(trailing, [bar(0, 100, 109, 99, 108)])) === 90);
+
+console.log("Position size");
+{
+  const p = positionSize(1000, 1, 100, 95, 0.2);
+  check("the stop loses the chosen share, costs included", p !== null && near(p.quantity * (5 + 0.2), 10) && near(p.lossAtStop, 10), p);
+  check("a tight stop shows the leverage it needs", near(positionSize(1000, 1, 100, 99.8, 0)?.leverage as number, 5));
+  check("bad input gives no size", [positionSize(0, 1, 100, 95, 0), positionSize(1000, NaN, 100, 95, 0), positionSize(1000, 1, 100, 100, 0)].every((x) => x === null));
+}
+
+console.log("Markets, settings and records");
+check("coins", ["BTCUSDT", "AVAXUSDT", "TRXUSDT", "SPXUSDT", "SNXUSDT", "1000XUSDT", "0GUSDT", "PEPEUSDT"].every((x) => marketOf(x) === "crypto"));
+check("shares, share funds and revised contracts", ["AAPLXUSDT", "QQQXUSDT", "MUXUSDT", "SNDKXV1USDT", "8SNDKXUSDT", "OPENAIUSDT"].every((x) => marketOf(x) === "stock"));
+check("commodities", ["XAUUSDT", "WTIUSDT", "BRENTOILUSDT", "XAGUSDT"].every((x) => marketOf(x) === "commodity"));
+check("defaults: crypto only, 1h and 4h, two per side, trailing 3 ATR", s.markets.crypto && !s.markets.stock && !s.markets.commodity && s.signalTimeframes.join() === "1h,4h" && s.maxOpenPerSide === 2 && s.trailAtr === 3);
+check("at least one market must stay on", sanitizeSettingsPatch({ markets: { crypto: false, stock: false, commodity: false } }).rejected.length === 1);
+check("the new settings are accepted and bounded", JSON.stringify(sanitizeSettingsPatch({ trailAtr: 99, maxOpenPerSide: 3.4 })) === JSON.stringify({ patch: { trailAtr: 20, maxOpenPerSide: 3 }, rejected: [] }));
+check("scans count as stopped only after the limit", !isStale(0, 15 * 60_000, 15) && isStale(0, 15 * 60_000 + 1, 15) && !isStale(null, 1e12, 15) && !isStale(0, 1e12, 0));
+check("a backup row without its required values is refused", readSignal({ symbol: "BTCUSDT" }) === null && readSignal(null) === null);
+check("CSV has equal columns", signalsCsv([]).trim().split(",").length === 21);
 
 /* ---------- live view ---------- */
 console.log("Live signal state");
@@ -266,7 +305,7 @@ console.log("Replay");
     const index = m.findIndex((c) => c.closeTimeMs + 1 === a.signalMs);
     const tol = loose.entryToleranceAtr * buildAtr[index];
     const entry = m[index].close;
-    return { index, plan: { direction: a.direction, entry, zoneLow: entry - tol, zoneHigh: entry + tol, stop: a.stop, tp: a.tp, confirmedMs: a.signalMs, entryExpiresMs: a.signalMs + loose.entryExpiryCandles * HOUR, maxHoldMs: loose.maxHoldBars * HOUR } };
+    return { index, plan: { direction: a.direction, entry, zoneLow: entry - tol, zoneHigh: entry + tol, stop: a.stop, tp: a.tp, confirmedMs: a.signalMs, entryExpiresMs: a.signalMs + loose.entryExpiryCandles * HOUR, maxHoldMs: loose.maxHoldBars * HOUR, trail: loose.trailAtr * buildAtr[index] } };
   });
   const still = chanceDraws(m, buildAtr, plans, 0, loose, [0]);
   check("setups moved by nothing give the strategy's own result", still.counts[0] === r.trades.length && near(still.sums[0], x.totalR), [still, x.totalR]);

@@ -56,7 +56,7 @@ function movePlan(p: TradePlan, at: CandleLike, scale: number): TradePlan | null
   const tp = p.tp.map(level) as [number, number, number];
   const stop = level(p.stop);
   if (stop <= 0 || tp[2] <= 0) return null;
-  return { ...p, entry: at.close, zoneLow: level(p.zoneLow), zoneHigh: level(p.zoneHigh), stop, tp, confirmedMs: p.confirmedMs + later, entryExpiresMs: p.entryExpiresMs + later };
+  return { ...p, trail: p.trail ? p.trail * scale : null, entry: at.close, zoneLow: level(p.zoneLow), zoneHigh: level(p.zoneHigh), stop, tp, confirmedMs: p.confirmedMs + later, entryExpiresMs: p.entryExpiresMs + later };
 }
 
 /** Null when any part is missing, because a partial sum would compare different trades. */

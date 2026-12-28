@@ -2,8 +2,7 @@ import { getRegistry, getBinanceHealth, binanceTurnoverSource, probeBinance } fr
 import { getSettings } from "@/lib/settings";
 import { binanceFutureSymbols } from "@/lib/providers/binance";
 import { startPriceHub, tickPriceHub, livePrices } from "@/lib/stream/priceHub";
-import { db } from "@/db";
-import { instruments } from "@/db/schema";
+import { streamedSymbols } from "@/lib/engine/scheduler";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -17,13 +16,8 @@ export async function GET(req: Request) {
   const encoder = new TextEncoder();
   const settings = await getSettings();
 
-  const symbols = await db
-    .select({ symbol: instruments.symbol })
-    .from(instruments)
-    .orderBy(instruments.rank)
-    .limit(settings.universeSize);
-
-  const hub = startPriceHub(symbols.map((s) => s.symbol));
+  const symbols = await streamedSymbols(settings.universeSize);
+  const hub = startPriceHub(symbols);
 
   const stream = new ReadableStream({
     async start(controller) {
@@ -47,7 +41,7 @@ export async function GET(req: Request) {
         }
         const now = Date.now();
         const rows: Array<{ symbol: string; price: number; prevPrice: number; ts: number; provider: string }> = [];
-        const allowed = new Set(symbols.map((x) => x.symbol));
+        const allowed = new Set(symbols);
         for (const [symbol, point] of livePrices()) {
           if (allowed.size && !allowed.has(symbol)) continue;
           rows.push({ symbol, price: point.price, prevPrice: point.prevPrice, ts: point.updatedAt, provider: point.provider });

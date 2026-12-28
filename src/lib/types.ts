@@ -49,6 +49,8 @@ export type SignalRow = {
   maxAdverseR: number | null;
   netRr: number | null;
   btcAlignment: string | null;
+  trailDistance: number | null;
+  fundingRate: number | null;
   entryStatus: string | null;
   expiresAt: string | null;
   triggeredAt: string | null;
@@ -71,6 +73,7 @@ export type PairRow = {
 };
 
 export type StatusResponse = {
+  scanStale: { lastFinishedAt: number | null; stale: boolean };
   settings: {
     exchange: string;
     universeSize: number;

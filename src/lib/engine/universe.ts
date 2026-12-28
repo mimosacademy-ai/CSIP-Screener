@@ -3,12 +3,13 @@
  * 24-hour turnover. Derived live from the exchange; nothing is hardcoded.
  * Excludes non-tradable / suspended contracts and pre-listing instruments.
  */
-import { desc, eq, inArray } from "drizzle-orm";
+import { desc, eq, inArray, notInArray } from "drizzle-orm";
 import { db } from "@/db";
 import { instruments } from "@/db/schema";
 import { getProvider } from "@/lib/providers";
 import { pooledMap } from "@/lib/providers/http";
 import type { AppSettings } from "@/lib/config";
+import { marketOf } from "@/lib/markets";
 import type { InstrumentInfo, Ticker } from "@/lib/providers/types";
 
 export type UniverseRow = {
@@ -32,13 +33,13 @@ export async function refreshUniverse(settings: AppSettings): Promise<{
   provider: string;
   totalInstruments: number;
   totalTickers: number;
-  excluded: { nonTradable: number; quoteMismatch: number; lowTurnover: number; missingTicker: number };
+  excluded: { nonTradable: number; quoteMismatch: number; lowTurnover: number; missingTicker: number; otherMarket: number };
 }> {
   const provider = await getProvider();
   const [infos, tickers] = await Promise.all([provider.listInstruments(), provider.listTickers()]);
   const tickerMap = new Map<string, Ticker>(tickers.map((t) => [t.symbol, t]));
 
-  const excluded = { nonTradable: 0, quoteMismatch: 0, lowTurnover: 0, missingTicker: 0 };
+  const excluded = { nonTradable: 0, quoteMismatch: 0, lowTurnover: 0, missingTicker: 0, otherMarket: 0 };
   const candidates: Array<InstrumentInfo & { turnover: number; volume: number; last: number; changePct: number }> = [];
   for (const info of infos) {
     const isTradable = info.status === "Trading";
@@ -48,6 +49,10 @@ export async function refreshUniverse(settings: AppSettings): Promise<{
     }
     if (info.quoteCoin !== "USDT") {
       excluded.quoteMismatch++;
+      continue;
+    }
+    if (!settings.markets[marketOf(info.symbol)]) {
+      excluded.otherMarket++;
       continue;
     }
     const t = tickerMap.get(info.symbol);
@@ -99,6 +104,8 @@ export async function refreshUniverse(settings: AppSettings): Promise<{
   }));
 
   if (rows.length) {
+    // Pairs that dropped out keep their row but lose their rank, or the backtest would still pick them.
+    await db.update(instruments).set({ rank: 9999 }).where(notInArray(instruments.symbol, rows.map((r) => r.symbol)));
     for (const r of rows) {
       await db
         .insert(instruments)

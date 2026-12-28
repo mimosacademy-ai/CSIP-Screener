@@ -14,11 +14,14 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { SignalChart, type ChartBar, type Levels, type OverlayEvent, type OverlayZone } from "./SignalChart";
 import { OscillatorPanel, WaveTrendPanel } from "./OscillatorPanels";
+import { PositionSize } from "./PositionSize";
 import { useLivePrice } from "@/lib/stream/priceStore";
 import { BtcBadge, GateList, price, StatusBadge } from "./ui";
 import type { AnalysisResponse, SignalRow } from "@/lib/types";
 
 type SignalDetailResponse = {
+  stopNow: number | null;
+  costPct: number;
   signal: SignalRow;
   chart: {
     tf: string;
@@ -160,7 +163,7 @@ export function SignalDetail({ signalId, onBack, backLabel = "Back to setups" }:
   const levels: Levels = useMemo(
     () =>
       sig
-        ? { direction: sig.direction, entry: sig.entryPrice ?? sig.triggerPrice, stopLoss: sig.stopLoss, tp1: sig.tp1, tp2: sig.tp2, tp3: sig.tp3 }
+        ? { direction: sig.direction, entry: sig.entryPrice ?? sig.triggerPrice, stopLoss: sig.stopLoss, tp1: sig.tp1, ...(sig.trailDistance ? {} : { tp2: sig.tp2, tp3: sig.tp3 }) }
         : {},
     [sig],
   );
@@ -236,8 +239,17 @@ export function SignalDetail({ signalId, onBack, backLabel = "Back to setups" }:
           <Info k="Planned entry" v={num(sig.triggerPrice)} />
           <Info k="Entry zone" v={`${num(sig.entryZoneLow)} – ${num(sig.entryZoneHigh)}`} />
           <Info k="Stop loss" v={num(sig.stopLoss)} tone="bear" />
-          <Info k="TP1 / TP2 / TP3" v={`${num(sig.tp1)} / ${num(sig.tp2)} / ${num(sig.tp3)}`} tone="bull" />
-          <Info k="Net reward" v={sig.netRr === null ? "—" : `${sig.netRr.toFixed(2)}R at TP3, after costs`} />
+          {sig.trailDistance ? (
+            <Info k="TP1, then trailing stop" v={`${num(sig.tp1)}, then ${num(sig.trailDistance)} behind the best price`} tone="bull" />
+          ) : (
+            <Info k="TP1 / TP2 / TP3" v={`${num(sig.tp1)} / ${num(sig.tp2)} / ${num(sig.tp3)}`} tone="bull" />
+          )}
+          {detail.stopNow !== null && detail.stopNow !== sig.stopLoss && <Info k="Stop now" v={num(detail.stopNow)} />}
+          <Info
+            k="Funding at the signal"
+            v={sig.fundingRate === null ? "Not recorded" : `${(sig.fundingRate * 100).toFixed(4)}%, ${sig.fundingRate === 0 ? "nobody pays" : sig.fundingRate > 0 === (sig.direction === "LONG") ? "this side pays" : "this side receives"}`}
+          />
+          <Info k="Net reward" v={sig.netRr === null ? "—" : `${sig.netRr.toFixed(2)}R at ${num(sig.tp3)}, after costs`} />
           <Info k="Stop placement" v={sig.slSource ?? "—"} />
           <Info k="Score / rating" v={`${sig.score} · ${sig.rating}`} />
           <Info
@@ -250,6 +262,8 @@ export function SignalDetail({ signalId, onBack, backLabel = "Back to setups" }:
           <Info k="Recorded ATR" v={`${num(ind?.atr.value)} (${ind?.atr.pctOfPrice.toFixed(3)}%)`} />
         </div>
       </div>
+
+      {!sig.exitAt && <PositionSize entry={sig.entryPrice ?? sig.triggerPrice} stop={sig.stopLoss} costPct={detail.costPct} coin={sig.symbol.replace("USDT", "")} />}
 
       {/* ---------- view switch + chart ---------- */}
       <div className="panel">
