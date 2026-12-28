@@ -23,7 +23,7 @@ export async function GET(req: Request) {
   let validity = null;
   if (url.searchParams.get("monitor") === "1") {
     try {
-      validity = await monitorEntryValidity(settings, preset);
+      validity = await monitorEntryValidity();
     } catch (err) {
       validity = { error: (err as Error).message };
     }

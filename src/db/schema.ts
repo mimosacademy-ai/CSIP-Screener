@@ -130,6 +130,13 @@ export const signals = pgTable(
     entryStatus: text("entry_status"),
     presetId: text("preset_id"),
     strategyVersion: text("strategy_version").notNull().default("v3"),
+    /** Close of the SMC signal candle that identifies the setup. */
+    anchorTimeMs: bigint("anchor_time_ms", { mode: "number" }),
+    netRr: doublePrecision("net_rr"),
+    /** End of the entry window. */
+    expiresAt: timestamp("expires_at", { withTimezone: true }),
+    /** When price filled the entry; entry_price then holds the fill. */
+    triggeredAt: timestamp("triggered_at", { withTimezone: true }),
 
     historicalWinRate: doublePrecision("historical_win_rate"),
     historicalSampleSize: integer("historical_sample_size"),
@@ -239,6 +246,10 @@ export const backtestResults = pgTable(
     sufficientData: boolean("sufficient_data").notNull().default(false),
     metrics: jsonb("metrics").notNull(),
     walkForward: jsonb("walk_forward"),
+    /** Every closed trade of the replay (direction BOTH only). */
+    trades: jsonb("trades"),
+    presetId: text("preset_id"),
+    strategyVersion: text("strategy_version"),
     dataFromMs: bigint("data_from_ms", { mode: "number" }),
     dataToMs: bigint("data_to_ms", { mode: "number" }),
     computedAt: timestamp("computed_at", { withTimezone: true }).notNull().defaultNow(),
@@ -295,6 +306,8 @@ export const scanTasks = pgTable(
     score: integer("score"),
     rating: text("rating"),
     entryStatus: text("entry_status"),
+    /** Condition checklist of the best candidate, for the setup board. */
+    detail: jsonb("detail"),
     cached: boolean("cached").notNull().default(false),
     durationMs: integer("duration_ms"),
     errorMessage: text("error_message"),

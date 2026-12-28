@@ -1,67 +1,73 @@
 import { NextResponse } from "next/server";
-import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, type SQL } from "drizzle-orm";
 import { db } from "@/db";
 import { backtestJobs, backtestResults, instruments } from "@/db/schema";
-import { getSettings } from "@/lib/settings";
-import { runBacktestJob } from "@/lib/engine/backtest";
-import { TF_MS } from "@/lib/config";
+import { MIN_SAMPLE, runningJobId, startBacktestJob } from "@/lib/engine/backtest";
+import { activePresetId, getEffectiveSettings } from "@/lib/engine/presets";
+import { mergeRuns, summarize, type BacktestMetrics, type ReplayTrade } from "@/lib/engine/replay";
+import { STRATEGY_VERSION, type Timeframe } from "@/lib/config";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 300;
 
+const FRAMES: Timeframe[] = ["15m", "1h", "4h"];
+
+/** Stored results for one frame and period under the active preset, plus their combined statistics. */
 export async function GET(req: Request) {
   const url = new URL(req.url);
-  const symbol = url.searchParams.get("symbol");
-  const rows = symbol
-    ? await db.select().from(backtestResults).where(eq(backtestResults.symbol, symbol.toUpperCase())).limit(20)
-    : await db.select().from(backtestResults).orderBy(desc(backtestResults.computedAt)).limit(80);
+  const settings = await getEffectiveSettings();
+  const symbol = url.searchParams.get("symbol")?.toUpperCase();
+  const tf = (url.searchParams.get("tf") ?? settings.backtestEntryTf) as Timeframe;
+  const days = Number(url.searchParams.get("days")) || settings.backtestPeriodDays;
+  const conds: SQL[] = [
+    eq(backtestResults.direction, "BOTH"),
+    eq(backtestResults.entryTf, tf),
+    eq(backtestResults.periodDays, days),
+    eq(backtestResults.presetId, activePresetId()),
+    eq(backtestResults.strategyVersion, STRATEGY_VERSION),
+  ];
+  if (symbol) conds.push(eq(backtestResults.symbol, symbol));
+  const rows = await db.select().from(backtestResults).where(and(...conds)).orderBy(desc(backtestResults.sampleSize));
+  await runningJobId();
   const jobs = await db.select().from(backtestJobs).orderBy(desc(backtestJobs.startedAt)).limit(5);
-  return NextResponse.json({ rows, jobs });
+
+  const usable = rows.filter((r) => r.sufficientData);
+  const combined = usable.length
+    ? summarize(
+        mergeRuns(
+          usable.map((r) => {
+            const m = r.metrics as BacktestMetrics;
+            return { trades: (r.trades ?? []) as ReplayTrade[], signals: m.totalSignals, unfilled: m.unfilled, openAtEnd: m.openAtEnd, funnel: m.funnel };
+          }),
+        ),
+        settings,
+        Math.min(...usable.map((r) => r.dataFromMs ?? Infinity)),
+        Math.max(...usable.map((r) => r.dataToMs ?? 0)),
+      )
+    : null;
+  return NextResponse.json({ tf, days, preset: activePresetId(), minSample: MIN_SAMPLE, combined, rows, jobs });
 }
 
+/** Starts a replay in the background. `wait: true` answers when it has finished. */
 export async function POST(req: Request) {
-  const body = (await req.json().catch(() => ({}))) as {
-    symbols?: string[];
-    all?: boolean;
-    limit?: number;
-    periodDays?: number;
-    entryTf?: string;
-    onlyTf?: boolean;
-  };
-  const settings = await getSettings();
-  const periodDays = body.periodDays ?? settings.backtestPeriodDays;
-  const entryTf = (body.entryTf ?? settings.backtestEntryTf) as keyof typeof TF_MS;
+  const body = (await req.json().catch(() => ({}))) as { symbols?: unknown; limit?: unknown; periodDays?: unknown; entryTf?: unknown; wait?: unknown };
+  const settings = await getEffectiveSettings();
+  const periodDays = Math.round(Math.max(7, Math.min(365, Number(body.periodDays) || settings.backtestPeriodDays)));
+  const entryTf = FRAMES.includes(body.entryTf as Timeframe) ? (body.entryTf as Timeframe) : settings.backtestEntryTf;
 
-  let symbols: string[] = [];
-  if (body.all) {
-    const rows = await db
-      .select({ symbol: instruments.symbol })
-      .from(instruments)
-      .where(sql`${instruments.historyOk} = true`)
-      .orderBy(instruments.rank)
-      .limit(Math.min(60, body.limit ?? 25));
-    symbols = rows.map((r) => r.symbol);
-  } else if (body.symbols?.length) {
-    symbols = body.symbols.map((s) => s.toUpperCase());
-  } else {
-    const rows = await db
-      .select({ symbol: backtestResults.symbol })
-      .from(backtestResults)
-      .where(and(inArray(backtestResults.direction, ["LONG", "SHORT"])))
-      .groupBy(backtestResults.symbol)
-      .limit(10);
-    symbols = rows.map((r) => r.symbol);
-  }
+  const live = await runningJobId();
+  if (live !== null) return NextResponse.json({ error: "A backtest is already running.", jobId: live }, { status: 409 });
 
-  if (!symbols.length) {
-    return NextResponse.json({ error: "No symbols available. Run a scan first (POST /api/scan)." }, { status: 400 });
+  const wanted = Array.isArray(body.symbols) ? body.symbols.filter((s): s is string => typeof s === "string").map((s) => s.toUpperCase()).slice(0, 60) : [];
+  const limit = Math.max(1, Math.min(60, Number(body.limit) || 20));
+  const known = wanted.length
+    ? await db.select({ symbol: instruments.symbol }).from(instruments).where(inArray(instruments.symbol, wanted))
+    : await db.select({ symbol: instruments.symbol }).from(instruments).orderBy(instruments.rank).limit(limit);
+  if (!known.length) {
+    return NextResponse.json({ error: wanted.length ? "None of these pairs is in the scanned universe." : "No pairs yet. Run a scan first." }, { status: 400 });
   }
-
-  // Run synchronously for small batches so the UI can show real results at once.
-  if (symbols.length <= 3) {
-    const res = await runBacktestJob({ symbols, periodDays, entryTf, concurrency: 1 });
-    return NextResponse.json({ mode: "SYNC", ...res, symbols });
-  }
-  const res = await runBacktestJob({ symbols, periodDays, entryTf, concurrency: settings.backtestConcurrency });
-  return NextResponse.json({ mode: "BATCH", ...res, symbols });
+  const { jobId, done } = await startBacktestJob({ symbols: known.map((k) => k.symbol), periodDays, entryTf });
+  if (body.wait === true) return NextResponse.json({ jobId, ...(await done) });
+  done.catch((err) => console.error("[backtest]", (err as Error).message));
+  return NextResponse.json({ jobId, pairs: known.length }, { status: 202 });
 }

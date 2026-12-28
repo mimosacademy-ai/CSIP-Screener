@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { and, eq, gte, lte } from "drizzle-orm";
 import { db } from "@/db";
 import { candles as candlesTable, instruments, signals } from "@/db/schema";
-import { getSettings } from "@/lib/settings";
+import { getEffectiveSettings } from "@/lib/engine/presets";
 import { TF_MS, type Timeframe } from "@/lib/config";
 import { getProvider } from "@/lib/providers";
 import { smcSeries, type SmcSettings } from "@/lib/indicators/smc";
@@ -49,7 +49,7 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }
   const rows = await db.select().from(signals).where(eq(signals.signalId, id)).limit(1);
   if (!rows.length) return NextResponse.json({ error: `Signal ${id} not found` }, { status: 404 });
   const sig = rows[0];
-  const settings = await getSettings();
+  const settings = await getEffectiveSettings();
 
   const tf = sig.entryTf as Timeframe;
   const step = TF_MS[tf];
@@ -57,8 +57,9 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }
   const inst = await db.select().from(instruments).where(eq(instruments.symbol, sig.symbol)).limit(1);
   const tickSize = inst[0]?.tickSize ?? 0.0001;
 
-  // ---- candles covering [signal - before, signal + after] ----
-  const fromMs = signalOpenMs - before * step;
+  // As many earlier candles as the scanner had, so EMA200 and structure match what it saw.
+  const history = settings.candlesPerTimeframe[tf];
+  const fromMs = signalOpenMs - (history - 1) * step;
   const toMs = signalOpenMs + after * step;
   let dbRows = await db
     .select()
@@ -68,11 +69,11 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }
     )
     .orderBy(candlesTable.openTimeMs);
 
-  if (dbRows.length < before) {
+  if (dbRows.length < settings.confluence.emaWarmupBars) {
     // backfill from the exchange (persisted for reproducibility)
     try {
       const provider = await getProvider();
-      const fetched = await provider.getKlines({ symbol: sig.symbol, tf, startMs: fromMs, endMs: Math.max(toMs, Date.now()), limit: Math.max(before + after, 60) });
+      const fetched = await provider.getKlines({ symbol: sig.symbol, tf, startMs: fromMs, endMs: Math.max(toMs, Date.now()), limit: history });
       if (fetched.length) {
         await db
           .insert(candlesTable)
@@ -112,11 +113,11 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }
 
   const candles = dbRows.map(toCandle).filter((c) => c.closeTimeMs <= Date.now());
   if (candles.length < 30) {
-    return NextResponse.json({ error: "DATA UNAVAILABLE — insufficient historical candles around this signal" }, { status: 503 });
+    return NextResponse.json({ error: "Not enough candles are stored around this signal." }, { status: 503 });
   }
   const signalIndex = candles.findIndex((c) => c.openTimeMs === signalOpenMs);
   if (signalIndex < 0) {
-    return NextResponse.json({ error: "DATA UNAVAILABLE — the signal candle is outside the available window" }, { status: 503 });
+    return NextResponse.json({ error: "The signal candle is no longer available." }, { status: 503 });
   }
 
   // ---- indicators over the window (values read AT the signal bar => no lookahead) ----
@@ -135,9 +136,16 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }
 
   const i = signalIndex;
   const at = <T,>(arr: T[]): T | undefined => arr[i];
+  // The chart shows only the stretch around the signal.
+  const first = Math.max(0, i - before);
+  const points = (values: number[]) =>
+    values
+      .map((value, idx) => ({ time: Math.floor(candles[idx].openTimeMs / 1000), value }))
+      .slice(first)
+      .filter((p) => Number.isFinite(p.value));
 
-  const smcZones = smc.zones.filter((z) => z.barIndex <= i && z.barIndex >= i - settings.smc.obLookback - 40).slice(-14);
-  const smcEvents = smc.events.filter((e) => e.barIndex <= i && e.barIndex >= i - 60).slice(-24);
+  const smcZones = smc.zones.filter((z) => z.barIndex <= i && z.barIndex >= first).slice(-14);
+  const smcEvents = smc.events.filter((e) => e.barIndex <= i && e.barIndex >= first).slice(-24);
 
   const subsequent = candles.slice(i + 1, i + after + 1);
   const maxHigh = subsequent.length ? Math.max(...subsequent.map((x) => x.high)) : null;
@@ -166,10 +174,10 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }
     chart: {
       tf,
       tfMs: step,
-      signalIndex,
+      signalIndex: i - first,
       signalOpenTimeMs: signalOpenMs,
       tickSize,
-      provider: dbRows[0]?.provider ?? "BINANCE",
+      provider: dbRows[0]?.provider ?? sig.exchange,
       candles: candles.map((x, idx) => ({
         time: Math.floor(x.openTimeMs / 1000),
         openTimeMs: x.openTimeMs,
@@ -181,8 +189,8 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }
         volume: x.volume,
         isSignalBar: idx === i,
         isAfterSignal: idx > i,
-      })),
-      ema200: candles.map((x, idx) => ({ time: Math.floor(x.openTimeMs / 1000), value: emaSeries[idx] })),
+      })).slice(first),
+      ema200: points(emaSeries),
       zones: smcZones,
       events: smcEvents.map((e) => ({ kind: e.kind, side: e.side, time: Math.floor(e.openTimeMs / 1000), price: e.price })),
     },
@@ -231,14 +239,14 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }
         rsiMFI: at(vmc.rsiMFI) ?? null,
         stochK: at(vmc.stochK) ?? null,
         stochD: at(vmc.stochD) ?? null,
-        wt1Series: vmc.wt1.map((v, idx) => ({ time: Math.floor(candles[idx].openTimeMs / 1000), value: v })),
-        wt2Series: vmc.wt2.map((v, idx) => ({ time: Math.floor(candles[idx].openTimeMs / 1000), value: v })),
+        wt1Series: points(vmc.wt1),
+        wt2Series: points(vmc.wt2),
       },
       asi: {
         si: at(asi.si) ?? null,
         asi: at(asi.asi) ?? null,
         asiSmooth: at(asi.asiSmooth) ?? null,
-        series: asi.asiSmooth.map((v, idx) => ({ time: Math.floor(candles[idx].openTimeMs / 1000), value: v })),
+        series: points(asi.asiSmooth),
       },
       macd: {
         macd: at(macd.macd) ?? null,
@@ -246,9 +254,9 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }
         histogram: at(macd.hist) ?? null,
         crossUp: macd.crossUp[i],
         crossDown: macd.crossDown[i],
-        macdSeries: macd.macd.map((v, idx) => ({ time: Math.floor(candles[idx].openTimeMs / 1000), value: v })),
-        signalSeries: macd.signal.map((v, idx) => ({ time: Math.floor(candles[idx].openTimeMs / 1000), value: v })),
-        histSeries: macd.hist.map((v, idx) => ({ time: Math.floor(candles[idx].openTimeMs / 1000), value: v })),
+        macdSeries: points(macd.macd),
+        signalSeries: points(macd.signal),
+        histSeries: points(macd.hist),
       },
     },
     outcome: {

@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { and, desc, eq } from "drizzle-orm";
 import { db } from "@/db";
 import { backtestResults, instruments, signals } from "@/db/schema";
-import { getSettings, } from "@/lib/settings";
+import { getEffectiveSettings } from "@/lib/engine/presets";
 import { TF_MS, type Timeframe } from "@/lib/config";
 import { getCandles } from "@/lib/engine/candles";
 import { analyzeMultiTimeframe } from "@/lib/engine/mtf";
@@ -17,7 +17,7 @@ export async function GET(req: Request, ctx: { params: Promise<{ symbol: string 
   const { symbol: rawSymbol } = await ctx.params;
   const symbol = decodeURIComponent(rawSymbol).toUpperCase();
   const url = new URL(req.url);
-  const settings = await getSettings();
+  const settings = await getEffectiveSettings();
   const entryTf = (url.searchParams.get("tf") ?? settings.preferredTimeframe) as Timeframe;
 
   const inst = await db.select().from(instruments).where(eq(instruments.symbol, symbol)).limit(1);
@@ -31,13 +31,12 @@ export async function GET(req: Request, ctx: { params: Promise<{ symbol: string 
     mtf,
     settings,
     { symbol, tickSize: inst[0].tickSize, pricePrecision: inst[0].pricePrecision },
-    null,
   );
 
   // ---- chart payload for the recommended entry timeframe ----
-  const chartTf = decision.recommendedTf ?? entryTf;
-  const chartLimit = Math.min(settings.candlesPerTimeframe[chartTf], 300);
-  const candleRes = await getCandles(symbol, chartTf, chartLimit, {});
+  const chartTf = url.searchParams.has("tf") ? entryTf : (decision.recommendedTf ?? entryTf);
+  // Same window as the analysis, so EMA200 and structure on the chart match it.
+  const candleRes = await getCandles(symbol, chartTf, settings.candlesPerTimeframe[chartTf], {});
   const chartCandles = candleRes.candles;
   const emaSeries = ema(closes(chartCandles), settings.emaPeriod);
   const smc = smcSeries(chartCandles, {
@@ -66,7 +65,7 @@ export async function GET(req: Request, ctx: { params: Promise<{ symbol: string 
         )
         .limit(3)
     : [];
-  const btForDirection = btRows.find((r) => r.direction === rec?.direction) ?? btRows.find((r) => r.direction === "BOTH") ?? null;
+  const btForDirection = btRows.find((r) => r.direction === "BOTH") ?? null;
 
   const liveSignals = await db
     .select()

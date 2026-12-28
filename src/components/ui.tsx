@@ -1,0 +1,50 @@
+"use client";
+
+/** Small shared pieces: number formats, status badges and the condition list. */
+import { validityLabel } from "@/lib/engine/validity";
+
+export type Gate = { name: string; pass: boolean; reason: string };
+
+export function price(v: number | null | undefined): string {
+  if (v === null || v === undefined || !Number.isFinite(v)) return "–";
+  const a = Math.abs(v);
+  const d = a >= 1000 ? 1 : a >= 10 ? 2 : a >= 1 ? 4 : a === 0 ? 0 : Math.min(10, 3 - Math.floor(Math.log10(a)));
+  return v.toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
+}
+export const signed = (v: number | null | undefined, d = 2, unit = ""): string => {
+  if (v === null || v === undefined || !Number.isFinite(v)) return "–";
+  const s = Math.abs(v).toFixed(d);
+  return `${Number(s) === 0 ? "" : v > 0 ? "+" : "−"}${s}${unit}`;
+};
+export const tone = (v: number | null | undefined) => (!v || Math.abs(v) < 0.005 ? "" : v > 0 ? "bull" : "bear");
+export const utc = (v: string | number | null | undefined) => (v ? new Date(v).toISOString().slice(0, 16).replace("T", " ") : "–");
+
+export function Side({ d }: { d: string }) {
+  return <span className={`badge ${d === "LONG" ? "badge-bull" : "badge-bear"}`}>{d === "LONG" ? "▲ Long" : "▼ Short"}</span>;
+}
+
+export function StatusBadge({ status, title }: { status: string; title?: string }) {
+  const v = validityLabel(status);
+  const text = v.text.charAt(0) + v.text.slice(1).toLowerCase().replace(/\btp(\d)/g, "TP$1");
+  return (
+    <span className={`badge badge-${v.tone}`} title={title}>
+      {text.replace(/^Tp/, "TP")}
+    </span>
+  );
+}
+
+export function GateList({ gates, direction }: { gates: Gate[]; direction: string }) {
+  return (
+    <ul className="px-3.5 pb-3">
+      {gates.map((g) => (
+        <li key={g.name} className="grid grid-cols-[18px_150px_1fr] gap-x-2 py-1 items-baseline">
+          <span aria-label={g.pass ? "Met" : "Not met"} className={g.pass ? (direction === "LONG" ? "bull" : "bear") : "text-muted"}>
+            {g.pass ? "■" : "□"}
+          </span>
+          <span>{g.name}</span>
+          <span className="text-muted">{g.reason}</span>
+        </li>
+      ))}
+    </ul>
+  );
+}

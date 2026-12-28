@@ -40,7 +40,7 @@ export function AiAnalyst({ contextSignalId, onClose, expanded }: { contextSigna
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const sessionId = useRef(`s-${Math.random().toString(36).slice(2, 8)}`);
+  const sessionId = useRef("");
   const endRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -68,7 +68,8 @@ export function AiAnalyst({ contextSignalId, onClose, expanded }: { contextSigna
       setBusy(true);
       setError(null);
       setTurns((t) => [...t, { role: "user", content: question }]);
-      try {
+      sessionId.current ||= `s-${Math.random().toString(36).slice(2, 8)}`;
+    try {
         const res = await fetch("/api/ai/chat", {
           method: "POST",
           headers: { "content-type": "application/json" },
@@ -88,15 +89,15 @@ export function AiAnalyst({ contextSignalId, onClose, expanded }: { contextSigna
 
   return (
     <div className={`flex flex-col ${expanded ? "h-[70vh]" : "h-[520px]"}`}>
-      <div className="px-3 py-2 border-b border-[#1e2430] flex items-center gap-2">
-        <span className="text-[11px] uppercase tracking-wider text-muted">AI Trading Analyst</span>
+      <div className="px-3 py-2 border-b border-[var(--border)] flex items-center gap-2">
+        <span className="text-[13px] text-muted">AI Trading Analyst</span>
         {status && (
           <span className={`badge ${status.enabled ? "badge-bull" : "badge-pending"}`}>
             {status.enabled ? `${status.model} · ONLINE` : status.disabledByEnv ? "DISABLED" : "API KEY MISSING"}
           </span>
         )}
         {status && (
-          <span className="text-[10px] text-muted" title={`limit ${status.limits.hourlyRequestLimit}/hour`}>
+          <span className="text-[12px] text-muted" title={`limit ${status.limits.hourlyRequestLimit}/hour`}>
             {status.remainingRequests} calls left this hour
           </span>
         )}
@@ -109,7 +110,7 @@ export function AiAnalyst({ contextSignalId, onClose, expanded }: { contextSigna
       </div>
 
       {status && !status.enabled && (
-        <div className="px-3 py-2 text-[10px] pending leading-relaxed border-b border-[#1e2430]">
+        <div className="px-3 py-2 text-[12px] pending leading-relaxed border-b border-[var(--border)]">
           {status.note}
           {status.disabledByEnv ? " Enabled only when OPENAI_API_KEY is set and AI_ANALYST_DISABLED is not 1." : " Set OPENAI_API_KEY to enable."}
         </div>
@@ -117,14 +118,14 @@ export function AiAnalyst({ contextSignalId, onClose, expanded }: { contextSigna
 
       <div className="flex-1 overflow-y-auto p-3 space-y-3">
         {turns.length === 0 && (
-          <div className="text-[11px] text-muted space-y-2">
+          <div className="text-[13px] text-muted space-y-2">
             <div>
               Ask about any signal, rating, entry validity, multi-timeframe alignment or historical performance. Answers are grounded in live
               engine data through read-only MCP tools — the AI never invents prices or statistics.
             </div>
             <div className="flex flex-wrap gap-1.5 pt-1">
               {SUGGESTIONS.map((s) => (
-                <button key={s} className="btn text-[10px]" onClick={() => void send(s)} disabled={busy}>
+                <button key={s} className="btn text-[12px]" onClick={() => void send(s)} disabled={busy}>
                   {s}
                 </button>
               ))}
@@ -133,11 +134,11 @@ export function AiAnalyst({ contextSignalId, onClose, expanded }: { contextSigna
         )}
         {turns.map((t, i) => (
           <div key={i} className={t.role === "user" ? "text-right" : ""}>
-            <div className={`inline-block text-left max-w-full px-3 py-2 rounded-lg text-[11px] leading-relaxed whitespace-pre-wrap ${t.role === "user" ? "bg-[#16324a] text-[#bfe0ff]" : "panel-2"}`}>
+            <div className={`inline-block text-left max-w-full px-3 py-2 rounded-lg text-[13px] leading-relaxed whitespace-pre-wrap ${t.role === "user" ? "bg-[#16324a] text-[#bfe0ff]" : "panel-2"}`}>
               {t.content}
             </div>
             {t.toolCalls && t.toolCalls.length > 0 && (
-              <div className="text-[9px] text-muted mt-1 flex flex-wrap gap-1">
+              <div className="text-[11px] text-muted mt-1 flex flex-wrap gap-1">
                 {t.toolCalls.map((tc, k) => (
                   <span key={k} className={tc.ok ? "bull" : "bear"}>
                     {tc.tool} ({tc.durationMs}ms)
@@ -147,12 +148,12 @@ export function AiAnalyst({ contextSignalId, onClose, expanded }: { contextSigna
             )}
           </div>
         ))}
-        {busy && <div className="text-[11px] text-muted">Retrieving engine data via MCP tools and analysing…</div>}
-        {error && <div className="text-[11px] bear">{error}</div>}
+        {busy && <div className="text-[13px] text-muted">Retrieving engine data via MCP tools and analysing…</div>}
+        {error && <div className="text-[13px] bear">{error}</div>}
         <div ref={endRef} />
       </div>
 
-      <div className="p-2 border-t border-[#1e2430] flex gap-2">
+      <div className="p-2 border-t border-[var(--border)] flex gap-2">
         <input
           className="flex-1"
           placeholder={contextSignalId ? `Ask about ${contextSignalId.slice(0, 28)}…` : "Ask the analyst…"}
@@ -177,7 +178,7 @@ export function AiAnalyst({ contextSignalId, onClose, expanded }: { contextSigna
           Send
         </button>
       </div>
-      <div className="px-2 pb-2 text-[9px] text-muted">
+      <div className="px-2 pb-2 text-[11px] text-muted">
         Read-only MCP tools: {status?.tools.length ?? 0}. The AI cannot place orders, access secrets or mutate data. AI output is interpretation, not a
         prediction.
       </div>

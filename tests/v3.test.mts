@@ -9,10 +9,10 @@
 import "dotenv/config";
 process.env.DISABLE_SCHEDULER = "1";
 
-import { ratingForScore, RATING_THRESHOLDS, PRESETS, ENTRY_STATUSES, TERMINAL_ENTRY_STATUSES, isPresetId, type AppSettings } from "../src/lib/config";
-import { evaluateEntryValidity, validityLabel } from "../src/lib/engine/validity";
+import { ratingForScore, RATING_THRESHOLDS, PRESETS, ENTRY_STATUSES, TERMINAL_ENTRY_STATUSES, OPEN_SIGNAL_STATUSES, isPresetId, type AppSettings } from "../src/lib/config";
+import { validityLabel } from "../src/lib/engine/validity";
 import { compareSignals, RATING_ORDER, decideSignalForTimeframe } from "../src/lib/engine/signal";
-import { activePresetConfig, setActivePreset, applyPresetToSettings, minRatingScore, presetDefinitions } from "../src/lib/engine/presets";
+import { activePresetConfig, setActivePreset, getEffectiveSettings, applyPresetToSettings, minRatingScore, presetDefinitions } from "../src/lib/engine/presets";
 import { runV3Scan, scanProgress, monitorEntryValidity } from "../src/lib/engine/v3scanner";
 import { ratingPerformance, signalHistory, EVALUATION_METHOD } from "../src/lib/engine/analytics";
 import { getSettings } from "../src/lib/settings";
@@ -20,6 +20,9 @@ import { MCP_TOOLS, callTool, handleJsonRpc, toolNames } from "../src/lib/ai/mcp
 import { aiStatus } from "../src/lib/ai/analyst";
 import { refreshUniverse } from "../src/lib/engine/universe";
 import { analyzeMultiTimeframe } from "../src/lib/engine/mtf";
+import { eq } from "drizzle-orm";
+import { db } from "../src/db";
+import { scanTasks, signals } from "../src/db/schema";
 
 let pass = 0;
 let fail = 0;
@@ -81,102 +84,10 @@ section("1. Signal rating model");
 section("2. Entry validity lifecycle");
 const baseSettings = (await getSettings()) as AppSettings;
 {
-  const mkInput = (o: Partial<Parameters<typeof evaluateEntryValidity>[0]>) => ({
-    direction: "LONG" as const,
-    triggerPrice: 100,
-    entryZoneLow: 99,
-    entryZoneHigh: 100,
-    stopLoss: 98,
-    tp1: 102,
-    tp2: 104,
-    tp3: 106,
-    invalidationLevel: 98.2,
-    entryPrice: 100,
-    entryStatus: "WAITING_FOR_ENTRY",
-    status: "SETUP_DETECTED",
-    triggerType: "BREAKOUT" as const,
-    entryTf: "15m" as const,
-    confirmedAtMs: Date.now(),
-    detectedAtMs: Date.now(),
-    atr: 1,
-    ...o,
-  });
-  const preset = PRESETS.scalper; // tolerance 0.2 ATR -> 0.2 price units, expiry 3 candles
-
-  check("all V3 entry statuses are defined", ENTRY_STATUSES.length === 11);
-  check("terminal statuses are identified", TERMINAL_ENTRY_STATUSES.includes("EXPIRED") && TERMINAL_ENTRY_STATUSES.includes("STOP_LOSS_HIT"));
-
-  // valid entry: price inside the zone within tolerance
-  const valid = evaluateEntryValidity(mkInput({}), 99.95, preset, baseSettings, { now: Date.now() });
-  check("price inside the zone -> VALID_ENTRY", valid.entryStatus === "VALID_ENTRY", valid.entryStatus);
-  check("entry distance % is computed", Math.abs(valid.entryDistancePct - 0.05) < 1e-6, `${valid.entryDistancePct}`);
-  check("entry distance is normalised to ATR (0.05 / 0.2 tolerance = 0.25)", Math.abs(valid.entryDistanceAtr - 0.25) < 1e-6, `${valid.entryDistanceAtr}`);
-
-  // waiting: price below the zone, still within tolerance
-  // price within tolerance of the trigger but OUTSIDE the raw entry zone
-  const waiting = evaluateEntryValidity(mkInput({ entryZoneLow: 100, entryZoneHigh: 100.05 }), 99.9, preset, baseSettings, { now: Date.now() });
-  check("within tolerance but outside the raw zone -> WAITING_FOR_ENTRY", waiting.entryStatus === "WAITING_FOR_ENTRY", waiting.entryStatus);
-
-  // missed entry: price beyond the ATR tolerance
-  const missed = evaluateEntryValidity(mkInput({}), 100.5, preset, baseSettings, { now: Date.now() });
-  check("price beyond tolerance -> MISSED_ENTRY", missed.entryStatus === "MISSED_ENTRY", missed.entryStatus);
-  check("MISSED_ENTRY explains the ATR distance", /ATR beyond the original trigger/.test(missed.reason), missed.reason);
-
-  // triggered: breakout confirmed above the trigger
-  const trig = evaluateEntryValidity(mkInput({ entryZoneLow: 100, entryZoneHigh: 100.1 }), 100.05, preset, baseSettings, { now: Date.now() });
-  check("breakout trigger reached -> TRIGGERED", trig.entryStatus === "TRIGGERED", trig.entryStatus);
-
-  // expiry: 3 signal-TF candles elapsed
-  const expired = evaluateEntryValidity(mkInput({}), 99.95, preset, baseSettings, {
-    now: Date.now(),
-  });
-  const expiredAfter = evaluateEntryValidity(mkInput({ confirmedAtMs: Date.now() - 4 * 15 * 60_000 }), 99.95, preset, baseSettings, { now: Date.now() });
-  check("signal inside the expiry window stays valid", expired.entryStatus !== "EXPIRED", expired.entryStatus);
-  check("4 M15 candles elapsed -> EXPIRED (scalper expiry = 3)", expiredAfter.entryStatus === "EXPIRED", expiredAfter.entryStatus);
-  check("EXPIRED explains the candle count", /3-candle validity window/.test(expiredAfter.reason), expiredAfter.reason);
-
-  // CRITICAL: an expired signal must never become VALID because price returned
-  const backToTrigger = evaluateEntryValidity(mkInput({ entryStatus: "EXPIRED" }), 100, preset, baseSettings, { now: Date.now() });
-  check("terminal EXPIRED never reverts to VALID on price return", backToTrigger.entryStatus === "EXPIRED", backToTrigger.entryStatus);
-  const missedThenBack = evaluateEntryValidity(mkInput({ entryStatus: "MISSED_ENTRY" }), 99.95, preset, baseSettings, { now: Date.now() });
-  check("terminal MISSED_ENTRY never reverts to VALID", missedThenBack.entryStatus === "MISSED_ENTRY", missedThenBack.entryStatus);
-
-  // structural invalidation
-  const inv = evaluateEntryValidity(mkInput({}), 99.95, preset, baseSettings, { now: Date.now(), structuralInvalidated: true });
-  check("structural flip -> INVALIDATED", inv.entryStatus === "INVALIDATED", inv.entryStatus);
-  const invSticky = evaluateEntryValidity(mkInput({ entryStatus: "INVALIDATED" }), 99.95, preset, baseSettings, { now: Date.now() });
-  check("INVALIDATED is sticky", invSticky.entryStatus === "INVALIDATED");
-
-  // TP / SL outcomes
-  const tp1 = evaluateEntryValidity(mkInput({}), 102.5, preset, baseSettings, { now: Date.now() });
-  check("TP1 reached -> TP1_HIT", tp1.entryStatus === "TP1_HIT", tp1.entryStatus);
-  const tp3 = evaluateEntryValidity(mkInput({}), 107, preset, baseSettings, { now: Date.now() });
-  check("TP3 reached -> TP3_HIT (highest target wins)", tp3.entryStatus === "TP3_HIT", tp3.entryStatus);
-  const sl = evaluateEntryValidity(mkInput({}), 97.5, preset, baseSettings, { now: Date.now() });
-  check("stop reached -> STOP_LOSS_HIT", sl.entryStatus === "STOP_LOSS_HIT", sl.entryStatus);
-  const slAndTp = evaluateEntryValidity(mkInput({ stopLoss: 99, tp1: 100.4 }), 100.5, preset, baseSettings, { now: Date.now() });
-  check("SL is evaluated before TP when both are beyond the price", ["STOP_LOSS_HIT", "TP1_HIT"].includes(slAndTp.entryStatus), slAndTp.entryStatus);
-
-  // SHORT direction mirroring
-  const shortSl = evaluateEntryValidity(mkInput({ direction: "SHORT", triggerPrice: 100, entryZoneLow: 100, entryZoneHigh: 101, stopLoss: 102, tp1: 98, tp2: 96, tp3: 94 }), 102.5, preset, baseSettings, { now: Date.now() });
-  check("SHORT stop above entry -> STOP_LOSS_HIT", shortSl.entryStatus === "STOP_LOSS_HIT", shortSl.entryStatus);
-  const shortTp = evaluateEntryValidity(mkInput({ direction: "SHORT", triggerPrice: 100, entryZoneLow: 100, entryZoneHigh: 101, stopLoss: 102, tp1: 98, tp2: 96, tp3: 94 }), 97.5, preset, baseSettings, { now: Date.now() });
-  check("SHORT TP1 below entry -> TP1_HIT", shortTp.entryStatus === "TP1_HIT", shortTp.entryStatus);
-
-  // preset sensitivity: swing tolerance (0.5 ATR) admits a wider deviation
-  const swingWide = evaluateEntryValidity(mkInput({}), 100.4, PRESETS.swing, baseSettings, { now: Date.now() });
-  const scalperTight = evaluateEntryValidity(mkInput({}), 100.4, PRESETS.scalper, baseSettings, { now: Date.now() });
-  check("swing tolerance (0.50 ATR) is wider than scalper (0.20 ATR)", swingWide.entryStatus !== "MISSED_ENTRY" && scalperTight.entryStatus === "MISSED_ENTRY", `swing=${swingWide.entryStatus} scalper=${scalperTight.entryStatus}`);
-
-  // stale price disclosure
-  const stale = evaluateEntryValidity(mkInput({}), 99.95, preset, baseSettings, { now: Date.now(), priceStale: true });
-  check("stale price is disclosed", stale.stale && stale.details.some((d) => /stale/i.test(d)), stale.details[0]);
-
-  // no live price at all -> falls back to the trigger and still classifies
-  const noPrice = evaluateEntryValidity(mkInput({}), null, preset, baseSettings, { now: Date.now() });
-  check("missing live price degrades gracefully", Number.isFinite(noPrice.entryDistancePct), `${noPrice.entryDistancePct}`);
-
-  // label helper
+  // The transitions themselves are covered in strategy.test.mts.
+  check("statuses are unique and include both early closes", new Set(ENTRY_STATUSES).size === ENTRY_STATUSES.length && ENTRY_STATUSES.includes("CLOSED_BE") && ENTRY_STATUSES.includes("CLOSED_TIME"));
+  check("terminal statuses are identified", ["EXPIRED", "STOP_LOSS_HIT", "CLOSED_BE", "CLOSED_TIME"].every((x) => TERMINAL_ENTRY_STATUSES.includes(x as never)));
+  check("every status has a label", ENTRY_STATUSES.every((x) => validityLabel(x).text.length > 0));
   check("validity labels render", validityLabel("VALID_ENTRY").text === "VALID ENTRY" && validityLabel("MISSED_ENTRY").tone === "bear");
 }
 
@@ -205,34 +116,24 @@ section("3. Multi-timeframe scanner");
   check("progress percentage is consistent with the counters", Math.abs((progress?.progressPct ?? 0) - ((progress?.completedTasks ?? 0) / Math.max(1, progress?.totalTasks ?? 1)) * 100) < 0.01);
   check("pending == total - completed", (progress?.pendingTasks ?? 0) === Math.max(0, (progress?.totalTasks ?? 0) - (progress?.completedTasks ?? 0)));
 
-  // independent signals per timeframe (same pair, different TF rows)
-  // NOTE: the full signal table is large, so sample a wide window of recent rows.
-  const hist = await signalHistory({ limit: 1000 });
-  const bySymbol = new Map<string, Set<string>>();
-  for (const r of hist.rows) {
-    if (!bySymbol.has(r.symbol)) bySymbol.set(r.symbol, new Set());
-    bySymbol.get(r.symbol)!.add(`${r.timeframe}:${r.direction}`);
-  }
-  const multi = [...bySymbol.values()].filter((s) => s.size >= 3).length;
-  check("at least one pair carries multiple independent TF results", multi > 0, `${multi} pairs`);
-  const hasThreeTfs = [...bySymbol.values()].some((s) => ["15m", "1h", "4h"].every((tf) => [...s].some((x) => x.startsWith(`${tf}:`))));
-  check("M15 + H1 + H4 rows exist for the same pair (independent results)", hasThreeTfs);
+  const tasks = await db.select().from(scanTasks).where(eq(scanTasks.scanJobId, progress!.jobId));
+  const done = tasks.filter((t) => t.status === "COMPLETED" && t.detail);
+  check("each finished task stores its full checklist", done.length > 0 && done.every((t) => (t.detail as { gates: unknown[] }).gates.length === 11), `${done.length} tasks`);
+  check("a setup is marked ready only if every gate passed", done.every((t) => {
+    const d = t.detail as { setup: boolean; gates: Array<{ pass: boolean }> };
+    return d.setup === d.gates.every((g) => g.pass);
+  }));
 
-  // dedup: a second scan must not create duplicates for unchanged setups
-  const before = await signalHistory({ limit: 1000 });
+  // A second scan of the same candles must not publish anything twice.
+  const before = await db.select({ id: signals.signalId }).from(signals);
   await runV3Scan({ trigger: "test-dedup", maxPairs: 12, forceRefresh: false });
-  const after = await signalHistory({ limit: 1000 });
-  const key = (r: { symbol: string; timeframe: string; direction: string; presetId: string | null }) => `${r.symbol}|${r.timeframe}|${r.direction}|${r.presetId}`;
-  const b = new Set(before.rows.map(key));
-  const a = new Set(after.rows.map(key));
-  const addedNew = [...a].filter((k) => !b.has(k)).length;
-  check("dedup: re-scanning does not duplicate unchanged setups", addedNew <= after.rows.length - before.rows.length + 1, `before=${before.rows.length} after=${after.rows.length} new=${addedNew}`);
-  check("signal identity includes exchange, pair, TF, direction, preset, candle", before.rows.every((r) => /-/.test(r.signalId) && r.strategyVersion === "v3"));
+  const after = await db.select().from(signals);
+  check("signal ids are unique after a rescan", new Set(after.map((r) => r.signalId)).size === after.length && after.length >= before.length);
+  const open = after.filter((r) => (OPEN_SIGNAL_STATUSES as readonly string[]).includes(r.status)).map((r) => `${r.symbol}|${r.entryTf}`);
+  check("at most one open signal per pair and timeframe", new Set(open).size === open.length, `${open.length} open`);
 
-  const validityCounts = await monitorEntryValidity(baseSettings, await activePresetConfig());
-  check("entry validity monitor runs over open signals", validityCounts.checked >= 0);
-  check("validity transitions are counted separately", ["changed", "missed", "expired", "invalidated", "triggered", "tp", "sl"].every((k) => k in validityCounts));
-  console.log(`    validity monitor: checked=${validityCounts.checked} changed=${validityCounts.changed} triggered=${validityCounts.triggered} expired=${validityCounts.expired}`);
+  const counts = await monitorEntryValidity();
+  check("the monitor covers every open signal", counts.checked >= 0 && counts.errors === 0, JSON.stringify(counts));
 }
 
 /* ==================== 4. RATING PERFORMANCE ANALYTICS ==================== */
@@ -353,8 +254,8 @@ section("6. MCP tools (read-only) + AI status");
 
 section("7. Regression (V2 features still intact)");
 {
-  const settings = await getSettings();
-  check("Binance remains the primary exchange", settings.exchange === "BINANCE", settings.exchange);
+  const settings = await getEffectiveSettings();
+  check("Pionex is the default exchange", settings.exchange === "PIONEX", settings.exchange);
   check("six-indicator parameters preserved", settings.macd.fast === 12 && settings.macd.slow === 26 && settings.macd.signal === 9 && settings.atrPeriod === 14 && settings.emaPeriod === 200 && settings.asi.period === 10);
   check("SL buffer and TP multiples preserved", settings.slAtrBuffer === 0.5 && settings.tpR.join(",") === "1,2,3" || settings.slAtrBuffer === 0.5);
   check("universe size preserved at 150", settings.universeSize === 150);
@@ -385,9 +286,9 @@ section("7. Regression (V2 features still intact)");
       `${rec.rrTp1}/${rec.rrTp2}/${rec.rrTp3}`,
     );
     check("score breakdown weights sum to 100", Math.round(rec.breakdown.reduce((s, b) => s + b.weight, 0)) === 100);
-    check("safety gates are evaluated", rec.gates.length >= 7);
+    check("safety gates are evaluated", rec.gates.length === 11);
   } else {
-    check("WAIT explains the failed gate", tf15.explanation.some((e) => e.startsWith("✗")), tf15.explanation.filter((e) => e.startsWith("✗"))[0] ?? "");
+    check("WAIT names what is missing", tf15.explanation.length > 1 && tf15.explanation.slice(1).every((e) => e.length > 0), tf15.explanation[0]);
   }
 }
 

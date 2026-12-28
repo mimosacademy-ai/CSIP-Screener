@@ -3,7 +3,7 @@
  * duplicate prevention, UTC normalisation, malformed-bar rejection and
  * in-progress-bar filtering (only CLOSED candles are ever used for analysis).
  */
-import { and, asc, desc, eq, gte } from "drizzle-orm";
+import { and, asc, desc, eq, gte, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { candles as candlesTable } from "@/db/schema";
 import { TF_MS, type Timeframe } from "@/lib/config";
@@ -17,24 +17,17 @@ const memCache: Map<string, CacheEntry> = globalForCache.__candleCache ?? new Ma
 globalForCache.__candleCache = memCache;
 const MEM_CACHE_MAX = 4000;
 
+/** Exchanges need a moment to publish a bar after it closes. */
+const PUBLISH_DELAY_MS = 3_000;
+
 /**
- * Freshness window per timeframe. Higher timeframes do NOT need to be re-fetched
- * on every scan: a 1D candle only changes once per day. This is what makes a warm
- * Top-150 scan fast — no repeated historical downloads.
+ * Open time of the newest bar that should already be available. Anything older in
+ * a cache is out of date: comparing against this (rather than an age limit) is
+ * what guarantees that a signal is evaluated on the bar that just closed.
  */
-/**
- * Freshness window per timeframe. A candle only changes when it CLOSES, so the
- * optimal TTL is "time remaining until the next candle closes + a small buffer".
- * This is what makes a warm Top-150 scan fast: a 1H candle is refetched at most
- * once per hour instead of on every scan, with no risk of serving stale data.
- */
-function cacheTtl(tf: Timeframe): number {
-  const interval = TF_MS[tf];
-  const now = Date.now();
-  const msIntoCandle = now % interval;
-  const remaining = interval - msIntoCandle;
-  // Refetch just after the candle closes (+3s so the exchange has published it).
-  return Math.min(interval, Math.max(3_000, remaining + 3_000));
+export function latestClosedOpenTime(tf: Timeframe, now = Date.now()): number {
+  const step = TF_MS[tf];
+  return Math.floor((now - PUBLISH_DELAY_MS) / step) * step - step;
 }
 
 function trimMemCache() {
@@ -59,11 +52,11 @@ function dropUnclosed(rows: Candle[]): Candle[] {
   return rows.filter((c) => c.closeTimeMs <= now);
 }
 
-async function readDb(symbol: string, tf: Timeframe, limit: number): Promise<Candle[]> {
+async function readDb(symbol: string, tf: Timeframe, limit: number, provider: string): Promise<Candle[]> {
   const rows = await db
     .select()
     .from(candlesTable)
-    .where(and(eq(candlesTable.symbol, symbol), eq(candlesTable.tf, tf)))
+    .where(and(eq(candlesTable.symbol, symbol), eq(candlesTable.tf, tf), eq(candlesTable.provider, provider)))
     .orderBy(desc(candlesTable.openTimeMs))
     .limit(limit);
   return rows
@@ -103,7 +96,18 @@ async function persist(symbol: string, tf: Timeframe, rows: Candle[], provider: 
     const res = await db
       .insert(candlesTable)
       .values(chunk)
-      .onConflictDoNothing({ target: [candlesTable.symbol, candlesTable.tf, candlesTable.openTimeMs] })
+      .onConflictDoUpdate({
+        target: [candlesTable.symbol, candlesTable.tf, candlesTable.openTimeMs],
+        set: {
+          open: sql`excluded.open`,
+          high: sql`excluded.high`,
+          low: sql`excluded.low`,
+          close: sql`excluded.close`,
+          volume: sql`excluded.volume`,
+          turnover: sql`excluded.turnover`,
+          provider: sql`excluded.provider`,
+        },
+      })
       .returning({ id: candlesTable.id });
     inserted += res.length;
   }
@@ -124,13 +128,15 @@ export async function getCandles(
   opts: GetCandlesOptions = {},
 ): Promise<CandleFetchResult> {
   const persistEnabled = opts.persist ?? true;
-  const key = `${symbol}:${tf}:${limit}`;
+  const provider = await getProvider();
+  const key = `${provider.id}:${symbol}:${tf}:${limit}`;
   const now = Date.now();
   const interval = TF_MS[tf];
+  const newestExpected = latestClosedOpenTime(tf, now);
 
   if (!opts.refreshFromApi) {
     const cached = memCache.get(key);
-    if (cached && now - cached.fetchedAt < cacheTtl(tf)) {
+    if (cached && cached.fetchedAt >= newestExpected + interval + PUBLISH_DELAY_MS) {
       const closed = dropUnclosed(cached.candles);
       return {
         candles: closed,
@@ -144,11 +150,12 @@ export async function getCandles(
     }
   }
 
-  const provider = await getProvider();
   const apiCalls = 0;
-  let dbRows = await readDb(symbol, tf, limit);
+  let dbRows = await readDb(symbol, tf, limit, provider.id);
+  // A hole larger than one request can fill would leave a gap in the series.
+  if (dbRows.length && (now - dbRows[dbRows.length - 1].openTimeMs) / interval > limit) dbRows = [];
 
-  const dbFresh = dbRows.length >= limit && dbRows[dbRows.length - 1].closeTimeMs >= now - 2 * interval;
+  const dbFresh = dbRows.length >= limit && dbRows[dbRows.length - 1].openTimeMs >= newestExpected;
   if (dbFresh && !opts.refreshFromApi) {
     memCache.set(key, { candles: dbRows, fetchedAt: now, provider: provider.id });
     trimMemCache();
@@ -166,14 +173,15 @@ export async function getCandles(
   // Determine what needs fetching from the exchange.
   let fetchStart: number;
   let fetchLimit: number;
-  if (dbRows.length > 0) {
+  if (dbRows.length >= limit) {
     const lastOpen = dbRows[dbRows.length - 1].openTimeMs;
     fetchStart = lastOpen + interval;
     const missing = Math.ceil((now - fetchStart) / interval) + 1;
     fetchLimit = Math.max(2, Math.min(opts.maxBars ?? 1000, missing));
   } else {
-    fetchStart = Math.floor((now - limit * interval) / interval) * interval;
-    fetchLimit = Math.max(2, Math.min(opts.maxBars ?? 1000, limit));
+    fetchStart = Math.floor(now / interval) * interval - limit * interval;
+    // One extra: the newest bar returned is still open and gets dropped below.
+    fetchLimit = Math.max(2, Math.min(opts.maxBars ?? 1000, limit + 1));
   }
 
   let fetched: Candle[] = [];
@@ -202,7 +210,7 @@ export async function getCandles(
   // Merge in memory instead of re-reading the whole series from the database.
   // The previous read-back after every persist cost one extra SELECT per fetch
   // (600 extra SELECTs on a full Top-150 scan) for no additional information.
-  const merged = dedupeMerge([...dbRows, ...fetched]).slice(-limit);
+  const merged = dedupeMerge([...dbRows, ...dropUnclosed(fetched)]).slice(-limit);
   memCache.set(key, { candles: merged, fetchedAt: now, provider: provider.id });
   trimMemCache();
   return {

@@ -1,48 +1,37 @@
 import type { Metadata } from "next";
+import { Archivo } from "next/font/google";
 import Link from "next/link";
 import "./globals.css";
 import "./nav.css";
 import { HeaderStatus } from "@/components/HeaderStatus";
+import { Nav } from "@/components/Nav";
+
+const archivo = Archivo({ subsets: ["latin"], axes: ["wdth"], variable: "--font-archivo" });
 
 export const metadata: Metadata = {
-  title: "Crypto Signal Intelligence · Multi-Timeframe Screening",
+  title: "Confluence: SMC and Cipher B signals",
   description:
-    "Continuous screening of the Top 150 USDT perpetual pairs with Ultimate SMC, VuManChu Cipher B, EMA200, ASI(10), MACD and ATR14, multi-timeframe confirmation, risk management and genuine historical backtesting.",
+    "Scans Pionex USDT perpetuals for setups where Ultimate SMC and VuManChu Cipher B agree, confirmed by EMA200, MACD, ASI(10) and ATR(14).",
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en">
+    <html lang="en" className={archivo.variable}>
       <body>
-        <div className="min-h-screen flex flex-col">
-          <header className="border-b border-[#1e2430] bg-[#0a0c10] sticky top-0 z-40">
-            <div className="px-4 h-12 flex items-center gap-6">
-              <Link href="/" className="flex items-center gap-2 shrink-0">
-                <span className="text-[13px] font-semibold tracking-wide">
-                  CRYPTO <span className="text-[#31c0ff]">SIGNAL INTELLIGENCE</span>
-                </span>
-              </Link>
-              <nav className="flex items-center gap-1 text-[12px]">
-                <Link className="nav-link" href="/">
-                  Scanner
-                </Link>
-                <Link className="nav-link" href="/history">
-                  Signal History
-                </Link>
-                <Link className="nav-link" href="/mcp">
-                  MCP Tools
-                </Link>
-                <Link className="nav-link" href="/settings">
-                  Settings
-                </Link>
-              </nav>
-              <div className="ml-auto flex items-center gap-3 text-[11px] text-muted">
-                <HeaderStatus />
-              </div>
+        <header className="border-b border-[var(--border)]">
+          <div className="px-3 sm:px-6 py-2 flex flex-wrap items-center gap-x-6 gap-y-1">
+            <Link href="/" className="font-semibold text-[16px]" style={{ fontStretch: "85%" }}>
+              Confluence
+            </Link>
+            <div className="overflow-x-auto max-w-full">
+              <Nav />
             </div>
-          </header>
-          <main className="flex-1 min-w-0">{children}</main>
-        </div>
+            <div className="ml-auto flex items-center gap-4 text-[13px]">
+              <HeaderStatus />
+            </div>
+          </div>
+        </header>
+        <main>{children}</main>
       </body>
     </html>
   );

@@ -13,21 +13,12 @@
  *
  * Overlapping full scans are prevented by a run lock.
  */
-import { desc, eq } from "drizzle-orm";
+import { desc } from "drizzle-orm";
 import { db } from "@/db";
-import { instruments, scanRuns } from "@/db/schema";
-import { runPriceTick, isScanRunning } from "./scanner";
-import { runV3Scan, monitorEntryValidity } from "./v3scanner";
-import { activePresetConfig, applyPresetToSettings } from "./presets";
-import type { AppSettings } from "@/lib/config";
+import { instruments, scanJobs } from "@/db/schema";
+import { isScanRunning, monitorEntryValidity, runV3Scan } from "./v3scanner";
+import { getEffectiveSettings } from "./presets";
 
-/** Effective settings = base settings overridden by the active preset. */
-async function effectiveSettings(): Promise<AppSettings> {
-  const { getSettings } = await import("@/lib/settings");
-  const base = await getSettings();
-  const preset = await activePresetConfig();
-  return applyPresetToSettings(preset, base);
-}
 import { startPriceHub, priceHubStats, setDesiredSymbols } from "@/lib/stream/priceHub";
 
 export type ScheduleInfo = {
@@ -77,6 +68,13 @@ type SchedState = {
 const globalForScheduler = globalThis as typeof globalThis & { __schedulerState?: SchedState };
 
 const LOOP_MS = 1000;
+
+/** Scans start just after a multiple of the interval, when candles have just closed. */
+export function nextAlignedScan(now: number, intervalSeconds: number): number {
+  const step = intervalSeconds * 1000;
+  const settle = 5_000;
+  return Math.floor((now - settle) / step) * step + step + settle;
+}
 
 function state(): SchedState {
   if (!globalForScheduler.__schedulerState) {
@@ -145,19 +143,16 @@ async function loop() {
   if (scanDue && !isScanRunning()) {
     s.busy = true;
     s.lastScanStartedAt = now;
-    s.nextScanAt = now + settings.scanIntervalSeconds * 1000;
+    s.nextScanAt = nextAlignedScan(now, settings.scanIntervalSeconds);
     try {
-      const eff = await effectiveSettings();
-      const summary = await runV3Scan({ trigger: "scheduler", maxPairs: eff.maxPairsPerScan, forceRefresh: false });
+      const summary = await runV3Scan({ trigger: "scheduler", maxPairs: settings.maxPairsPerScan, forceRefresh: false });
       s.lastScanCompletedAt = Date.now();
       s.lastScanStatus = summary.status;
       s.lastScanDurationMs = summary.durationMs;
       s.lastScanRunId = summary.runId;
       s.lastScanCounterAt = Date.now();
       s.lastScanError = summary.errors.length ? `${summary.errors.length} pair(s) failed` : null;
-      // keep the interval anchored to the completion time so back-to-back scans
-      // never overlap, but never push the next run further than one interval
-      s.nextScanAt = Math.min(Date.now() + settings.scanIntervalSeconds * 1000, s.nextScanAt);
+      s.nextScanAt = nextAlignedScan(Date.now(), settings.scanIntervalSeconds);
     } catch (err) {
       s.lastScanStatus = "FAILED";
       s.lastScanCompletedAt = Date.now();
@@ -176,7 +171,7 @@ async function loop() {
       s.lastScanCounterAt = now;
       // Entry validity is re-evaluated from cached live prices — this never
       // re-runs the six-indicator analysis.
-      await monitorEntryValidity(settings, await activePresetConfig());
+      await monitorEntryValidity();
     }
   } catch {
     /* price tick failures are non-fatal */
@@ -227,12 +222,12 @@ export async function scheduleInfo(): Promise<ScheduleInfo> {
   ensureScheduler();
   const s = state();
   const settings = await loadSettings();
-  const lastRun = await db.select().from(scanRuns).orderBy(desc(scanRuns.startedAt)).limit(1);
+  const lastRun = await db.select().from(scanJobs).orderBy(desc(scanJobs.startedAt)).limit(1);
   const run = lastRun[0];
   const now = Date.now();
   const startedFromRun = run ? new Date(run.startedAt).getTime() : null;
   const lastScanStartedAt = s.lastScanStartedAt ?? startedFromRun;
-  const completedFromRun = run?.finishedAt ? new Date(run.finishedAt).getTime() : null;
+  const completedFromRun = run?.completedAt ? new Date(run.completedAt).getTime() : null;
   const lastScanCompletedAt = s.lastScanCompletedAt ?? completedFromRun;
   const intervalMs = settings.scanIntervalSeconds * 1000;
   const anchor = lastScanCompletedAt ?? lastScanStartedAt ?? now;
@@ -257,10 +252,10 @@ export async function scheduleInfo(): Promise<ScheduleInfo> {
     secondsUntilNextScan: nextScanAt ? Math.max(0, Math.round((nextScanAt - now) / 1000)) : null,
     universeRefreshPending:
       s.lastUniverseRefreshAt === null || now - s.lastUniverseRefreshAt >= settings.universeRefreshSeconds * 1000,
-    pairsSelected: run?.pairsSelected ?? null,
-    pairsScanned: run?.pairsScanned ?? null,
-    pairsFailed: run?.pairsFailed ?? null,
-    pairsPending: run?.pairsPending ?? null,
+    pairsSelected: run?.totalPairs ?? null,
+    pairsScanned: run?.completedPairs ?? null,
+    pairsFailed: run ? run.failedTasks : null,
+    pairsPending: run ? Math.max(0, run.totalPairs - run.completedPairs) : null,
     signalsDetected: run?.signalsDetected ?? null,
     schedulerRunning: Boolean(s.timer),
     priceHub: priceHubStats(),
@@ -277,14 +272,13 @@ export async function requestManualScan(refresh = false, limit?: number) {
   s.lastScanStartedAt = Date.now();
   try {
     const settings = await loadSettings();
-    if (limit && limit > 0) settings.maxPairsPerScan = Math.min(limit, settings.universeSize);
-    const eff = await effectiveSettings();
-    const summary = await runV3Scan({ trigger: "manual", maxPairs: eff.maxPairsPerScan, forceRefresh: refresh });
+    const maxPairs = limit && limit > 0 ? Math.min(limit, settings.universeSize) : settings.maxPairsPerScan;
+    const summary = await runV3Scan({ trigger: "manual", maxPairs, forceRefresh: refresh });
     s.lastScanCompletedAt = Date.now();
     s.lastScanStatus = summary.status;
     s.lastScanDurationMs = summary.durationMs;
     s.lastScanRunId = summary.runId;
-    s.nextScanAt = Date.now() + settings.scanIntervalSeconds * 1000;
+    s.nextScanAt = nextAlignedScan(Date.now(), settings.scanIntervalSeconds);
     return { accepted: true, reason: null, runId: summary.runId, summary };
   } catch (err) {
     s.lastScanError = (err as Error).message;
@@ -292,22 +286,4 @@ export async function requestManualScan(refresh = false, limit?: number) {
   } finally {
     s.busy = false;
   }
-}
-
-export function scanProgressFromDb(runId: number | null) {
-  if (!runId) return null;
-  return db
-    .select({
-      pairsSelected: scanRuns.pairsSelected,
-      pairsScanned: scanRuns.pairsScanned,
-      pairsFailed: scanRuns.pairsFailed,
-      pairsPending: scanRuns.pairsPending,
-      status: scanRuns.status,
-      startedAt: scanRuns.startedAt,
-      finishedAt: scanRuns.finishedAt,
-      durationMs: scanRuns.durationMs,
-    })
-    .from(scanRuns)
-    .where(eq(scanRuns.id, runId))
-    .limit(1);
 }

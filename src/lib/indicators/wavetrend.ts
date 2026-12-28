@@ -71,7 +71,10 @@ export type DivergenceResult = {
   bullDivHidden: boolean[];
 };
 
-/** Pine `f_fractalize(src)`: 1 = top fractal, -1 = bottom fractal (centre index i-2). */
+/**
+ * Pine `f_fractalize(src)`: 1 = top fractal, -1 = bottom fractal. The value sits on
+ * the CONFIRMATION bar i; the pivot itself is bar i-2.
+ */
 export function fractalize(src: number[]): number[] {
   const out = nanArray(src.length);
   for (let i = 4; i < src.length; i++) {
@@ -108,46 +111,23 @@ export function findDivergences(
   const bearDivHidden = new Array<boolean>(n).fill(false);
   const bullDivHidden = new Array<boolean>(n).fill(false);
 
-  let lastTopVal = NaN;
-  let lastTopHigh = NaN;
-  let lastBotVal = NaN;
-  let lastBotLow = NaN;
-
-  for (let i = 0; i < n; i++) {
-    // valuewhen(fractalTop, src[2], 0)[2]  -> most recent pivot with centre <= i-4
-    const prevCenter = i - 4;
-    if (prevCenter >= 0 && fz[prevCenter] === 1) {
-      lastTopVal = src[prevCenter];
-      lastTopHigh = priceHighs[prevCenter];
+  // Pine compares with `valuewhen(fractal, src[2], 0)[2]`: the last qualifying
+  // fractal as it was known two bars ago.
+  let topIdx = -1;
+  let botIdx = -1;
+  for (let i = 2; i < n; i++) {
+    if (fractalTop[i - 2]) topIdx = i - 4;
+    if (fractalBot[i - 2]) botIdx = i - 4;
+    const p = i - 2;
+    fractalTop[i] = fz[i] === 1 && (!useLimits || src[p] >= topLimit);
+    fractalBot[i] = fz[i] === -1 && (!useLimits || src[p] <= botLimit);
+    if (fractalTop[i] && topIdx >= 0) {
+      bearDiv[i] = priceHighs[p] > priceHighs[topIdx] && src[p] < src[topIdx];
+      bearDivHidden[i] = priceHighs[p] < priceHighs[topIdx] && src[p] > src[topIdx];
     }
-    if (prevCenter >= 0 && fz[prevCenter] === -1) {
-      lastBotVal = src[prevCenter];
-      lastBotLow = priceLows[prevCenter];
-    }
-
-    const centerTop = i - 2 >= 0 ? fz[i - 2] === 1 : false;
-    const centerBot = i - 2 >= 0 ? fz[i - 2] === -1 : false;
-    if (centerTop) {
-      if (!useLimits || src[i - 2] >= topLimit) {
-        fractalTop[i] = true;
-        const curVal = src[i - 2];
-        const curHigh = priceHighs[i - 2];
-        if (Number.isFinite(lastTopVal)) {
-          if (curHigh > lastTopHigh && curVal < lastTopVal) bearDiv[i] = true;
-          if (curHigh < lastTopHigh && curVal > lastTopVal) bearDivHidden[i] = true;
-        }
-      }
-    }
-    if (centerBot) {
-      if (!useLimits || src[i - 2] <= botLimit) {
-        fractalBot[i] = true;
-        const curVal = src[i - 2];
-        const curLow = priceLows[i - 2];
-        if (Number.isFinite(lastBotVal)) {
-          if (curLow < lastBotLow && curVal > lastBotVal) bullDiv[i] = true;
-          if (curLow > lastBotLow && curVal < lastBotVal) bullDivHidden[i] = true;
-        }
-      }
+    if (fractalBot[i] && botIdx >= 0) {
+      bullDiv[i] = priceLows[p] < priceLows[botIdx] && src[p] > src[botIdx];
+      bullDivHidden[i] = priceLows[p] > priceLows[botIdx] && src[p] < src[botIdx];
     }
   }
   return { fractalTop, fractalBot, bearDiv, bullDiv, bearDivHidden, bullDivHidden };
@@ -241,14 +221,12 @@ export function vuManChuSeries(candles: CandleLike[], s: VuManChuSettings): VuMa
   const goldBuy = new Array<boolean>(n).fill(false);
 
   // lastRsi = valuewhen(wtFractalBot, rsi[2], 0)[2]  -> RSI value at the last bottom pivot
-  const fz = fractalize(wt2);
   let lastPivotRsi = NaN;
   let prevBotVal = NaN;
   for (let i = 0; i < n; i++) {
-    const prevCenter = i - 4;
-    if (prevCenter >= 0 && fz[prevCenter] === -1) {
-      lastPivotRsi = rsi[prevCenter];
-      prevBotVal = wt2[prevCenter];
+    if (i >= 4 && main.fractalBot[i - 2]) {
+      lastPivotRsi = rsi[i - 4];
+      prevBotVal = wt2[i - 4];
     }
 
     buySignal[i] = wtCross[i] && wtCrossUp[i] && wtOversold[i];
@@ -257,7 +235,7 @@ export function vuManChuSeries(candles: CandleLike[], s: VuManChuSettings): VuMa
     sellSignalDiv[i] = main.bearDiv[i] || add.bearDiv[i];
 
     if (
-      buySignalDiv[i] &&
+      main.bullDiv[i] &&
       Number.isFinite(prevBotVal) &&
       prevBotVal <= s.osLevel3 &&
       Number.isFinite(wt2[i]) &&
@@ -338,9 +316,8 @@ export function analyzeVuManChu(candles: CandleLike[], s: VuManChuSettings) {
   }
   if (full.buySignalDiv[i]) bullVotes.push("WT bullish divergence");
   if (full.sellSignalDiv[i]) bearVotes.push("WT bearish divergence");
-  if (full.bullDivHidden[i]) bearVotes.push("WT hidden bullish divergence");
-  if (full.bearDivHidden[i]) bullVotes.push("WT hidden bearish divergence");
-  if (full.goldBuy[i]) bullVotes.push("WT gold buy");
+  if (full.bullDivHidden[i]) bullVotes.push("WT hidden bullish divergence");
+  if (full.bearDivHidden[i]) bearVotes.push("WT hidden bearish divergence");
 
   const bull = bullVotes.length;
   const bear = bearVotes.length;
@@ -350,7 +327,7 @@ export function analyzeVuManChu(candles: CandleLike[], s: VuManChuSettings) {
   const score = Math.round(Math.max(0, Math.min(100, 50 + ratio * 50)));
 
   const lastCrossIdx = findLastTrue(full.wtCross);
-  const lastDivIdx = findLastTrue(full.buySignalDiv.concat(full.sellSignalDiv));
+  const lastDivIdx = findLastTrue(full.buySignalDiv.map((v, k) => v || full.sellSignalDiv[k]));
 
   return {
     direction,

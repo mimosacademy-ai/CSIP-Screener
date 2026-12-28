@@ -7,7 +7,7 @@
 export type Timeframe = "5m" | "15m" | "1h" | "4h" | "1d";
 
 /** Strategy version recorded on every signal so historical results stay attributable. */
-export const STRATEGY_VERSION = "v3";
+export const STRATEGY_VERSION = "v4";
 
 export const ALL_TIMEFRAMES: Timeframe[] = ["1d", "4h", "1h", "15m", "5m"];
 
@@ -27,50 +27,24 @@ export const TF_LABEL: Record<Timeframe, string> = {
   "1d": "1D",
 };
 
+/** Values of signals.status that still need monitoring. */
+export const OPEN_SIGNAL_STATUSES: string[] = [
+  "SETUP_DETECTED",
+  "ACTIVE_SIGNAL",
+  "TP1_HIT",
+  "TP2_HIT",
+];
+
 export const ENTRY_TIMEFRAMES: Timeframe[] = ["5m", "15m", "1h", "4h"];
 
 export type Direction = "LONG" | "SHORT";
-export type SignalStatus =
-  | "SETUP_DETECTED"
-  | "WAITING_FOR_TRIGGER"
-  | "ENTRY_TRIGGERED"
-  | "ACTIVE_SIGNAL"
-  | "TP1_HIT"
-  | "TP2_HIT"
-  | "TP3_HIT"
-  | "STOP_LOSS_HIT"
-  | "EXPIRED"
-  | "INVALIDATED";
-
-export const SIGNAL_STATUSES: SignalStatus[] = [
-  "SETUP_DETECTED",
-  "WAITING_FOR_TRIGGER",
-  "ENTRY_TRIGGERED",
-  "ACTIVE_SIGNAL",
-  "TP1_HIT",
-  "TP2_HIT",
-  "TP3_HIT",
-  "STOP_LOSS_HIT",
-  "EXPIRED",
-  "INVALIDATED",
-];
-
-/** Signals that still need live monitoring. */
-export const OPEN_STATUSES: SignalStatus[] = [
-  "SETUP_DETECTED",
-  "WAITING_FOR_TRIGGER",
-  "ENTRY_TRIGGERED",
-  "ACTIVE_SIGNAL",
-  "TP1_HIT",
-  "TP2_HIT",
-];
-
 export const DEFAULT_SETTINGS = {
-  /** Exchange connection. BINANCE (USD-M futures) is the primary datasource. */
-  exchange: "BINANCE" as "BINANCE" | "BYBIT" | "OKX",
-  allowProviderFailover: true,
+  /** Exchange whose perpetual futures are scanned. Public market data only. */
+  exchange: "PIONEX" as "PIONEX" | "BINANCE" | "BYBIT" | "OKX",
+  /** Off by default: levels from another exchange are not the levels you would trade. */
+  allowProviderFailover: false,
   universeSize: 150,
-  minTurnover24hUsd: 2_000_000,
+  minTurnover24hUsd: 1_000_000,
 
   /** Screening engine */
   /** Primary full scan: every 5 minutes. */
@@ -79,13 +53,13 @@ export const DEFAULT_SETTINGS = {
   scanConcurrency: 6,
   /** Universe refresh: every 30 minutes, independent of the scan schedule. */
   universeRefreshSeconds: 1800,
-  tickIntervalSeconds: 45,
+  tickIntervalSeconds: 15,
   candlesPerTimeframe: {
-    "1d": 320,
-    "4h": 320,
-    "1h": 260,
-    "15m": 260,
-    "5m": 220,
+    "1d": 499,
+    "4h": 499,
+    "1h": 499,
+    "15m": 499,
+    "5m": 499,
   } as Record<Timeframe, number>,
   maxCandleApiBars: 1000,
 
@@ -161,20 +135,41 @@ export const DEFAULT_SETTINGS = {
     stochUseLog: true,
   },
 
+  /** How the two primary indicators and the confirmations combine. */
+  confluence: {
+    /** The SMC signal may be this many candles old. */
+    smcWindowBars: 3,
+    /** The VuManChu trigger may be this many candles old. */
+    vmcWindowBars: 10,
+    /** An opposing divergence (or gold dot) this recent blocks the setup. */
+    opposingDivergenceBars: 3,
+    /** How many of EMA200, MACD and ASI must agree. */
+    minConfirmations: 3,
+    /** Closed candles required before EMA200 is trusted. */
+    emaWarmupBars: 260,
+  },
+
   /** Signal scoring weights (must sum to 100) */
   weights: {
-    smc: 25,
-    mtfAlignment: 20,
-    vuManChu: 20,
+    smc: 30,
+    mtfAlignment: 15,
+    vuManChu: 25,
     ema200: 10,
     macd: 10,
-    asi: 10,
+    asi: 5,
     atr: 5,
   },
 
   /** Risk management */
-  minScore: 70,
-  minRiskReward: 1.5,
+  minScore: 75,
+  /** Reward to risk of the final target after costs. */
+  minRiskReward: 2,
+  /** Entry zone half-width, in ATR. */
+  entryToleranceAtr: 0.35,
+  /** Candles a published setup waits for a fill. */
+  entryExpiryCandles: 4,
+  /** Candles an open trade may last before it is closed at market. */
+  maxHoldBars: 72,
   slAtrBuffer: 0.5,
   tpR: [1, 2, 3] as [number, number, number],
   /**
@@ -188,27 +183,25 @@ export const DEFAULT_SETTINGS = {
   maxAtrPctOfPrice: 5,
   /** Structural stop sanity: reject setups whose stop is wider than N * ATR. */
   maxStopAtrMultiple: 3,
-  /** Reject setups with more than N unresolved indicator conflicts. */
-  maxConflicts: 5,
+  /** Tighter structural stops are widened to N * ATR. */
+  minStopAtrMultiple: 1,
   /** Timeframes that each independently generate their own signal. */
   signalTimeframes: ["15m", "1h", "4h"] as Timeframe[],
   /** Macro context timeframes (never produce their own signal). */
   contextTimeframes: ["1d"] as Timeframe[],
-  /** Minimum score that counts as a rated signal (A/B/C below this is WAIT). */
-  minRatedScore: 50,
   strategyVersion: STRATEGY_VERSION,
-  signalExpiryBars: 12, // pending setups expire after N entry-tf bars
-  triggerExpiryBars: 24,
-  feeRatePct: 0.055, // Bybit linear taker fee approx.
+  /** Estimates, per side, in percent. Check them against your own fee tier. */
+  feeRatePct: 0.06,
   slippagePct: 0.03,
+  /** Funding allowance for the whole trade, in percent. */
+  fundingReservePct: 0.01,
 
   /** Historical testing */
-  backtestPeriodDays: 180,
+  /** Pionex keeps about 10,000 candles per interval, so 15m reaches back ~100 days. */
+  backtestPeriodDays: 90,
   backtestEntryTf: "15m" as Timeframe,
   backtestMaxBarsPerSymbol: 40000,
   backtestMinDataCoveragePct: 60,
-  backtestFeePct: 0.055,
-  backtestSlippagePct: 0.03,
   backtestConcurrency: 2,
 
   /** Alerts */
@@ -278,19 +271,19 @@ export const PRESETS: Record<PresetId, PresetConfig> = {
   scalper: {
     id: "scalper",
     name: "Scalper",
-    version: 1,
+    version: 2,
     description: "Short-term momentum with precise entry timing on M15.",
     preferredTimeframe: "15m",
     signalTimeframes: ["15m", "1h", "4h"],
     confirmationTimeframes: ["1d", "4h", "1h"],
     minRating: "B",
-    minScore: 65,
+    minScore: 75,
     minRiskReward: 1.5,
     entryToleranceAtr: 0.2,
     expiryCandles: 3,
     slAtrBuffer: 0.5,
-    tpR: [1, 1.5, 2],
-    weights: { smc: 25, mtfAlignment: 20, vuManChu: 25, ema200: 10, macd: 10, asi: 5, atr: 5 },
+    tpR: [1, 2, 3],
+    weights: { smc: 25, mtfAlignment: 15, vuManChu: 30, ema200: 10, macd: 10, asi: 5, atr: 5 },
     emphasis: [
       "Strong emphasis on WaveTrend and MACD confirmation for short-term momentum.",
       "Mandatory SMC structure validation before an entry is offered.",
@@ -302,19 +295,19 @@ export const PRESETS: Record<PresetId, PresetConfig> = {
   intraday: {
     id: "intraday",
     name: "Intraday",
-    version: 1,
+    version: 2,
     description: "Intraday trend continuation and structured reversals on H1.",
     preferredTimeframe: "1h",
     signalTimeframes: ["15m", "1h", "4h"],
     confirmationTimeframes: ["1d", "4h"],
     minRating: "B",
-    minScore: 65,
+    minScore: 75,
     minRiskReward: 2,
     entryToleranceAtr: 0.35,
     expiryCandles: 4,
     slAtrBuffer: 0.5,
     tpR: [1, 2, 3],
-    weights: { smc: 30, mtfAlignment: 25, vuManChu: 15, ema200: 10, macd: 10, asi: 5, atr: 5 },
+    weights: { smc: 30, mtfAlignment: 15, vuManChu: 25, ema200: 10, macd: 10, asi: 5, atr: 5 },
     emphasis: [
       "Strong emphasis on SMC market structure and higher-timeframe trend alignment.",
       "Balanced entry tolerance (0.35 ATR) for intraday continuation.",
@@ -325,19 +318,19 @@ export const PRESETS: Record<PresetId, PresetConfig> = {
   swing: {
     id: "swing",
     name: "Swing",
-    version: 1,
+    version: 2,
     description: "Higher-timeframe market structure and sustained movement on H4.",
     preferredTimeframe: "4h",
     signalTimeframes: ["15m", "1h", "4h"],
     confirmationTimeframes: ["1d"],
     minRating: "B",
-    minScore: 65,
+    minScore: 75,
     minRiskReward: 2.5,
     entryToleranceAtr: 0.5,
     expiryCandles: 6,
     slAtrBuffer: 0.75,
     tpR: [1.5, 3, 4.5],
-    weights: { smc: 35, mtfAlignment: 30, vuManChu: 10, ema200: 15, macd: 5, asi: 5, atr: 0 },
+    weights: { smc: 35, mtfAlignment: 20, vuManChu: 20, ema200: 10, macd: 5, asi: 5, atr: 5 },
     emphasis: [
       "Strong emphasis on SMC structure and the Daily trend.",
       "Widest entry tolerance (0.50 ATR) and the longest expiry (6 H4 candles).",
@@ -363,6 +356,10 @@ export const ENTRY_STATUSES = [
   "TP2_HIT",
   "TP3_HIT",
   "STOP_LOSS_HIT",
+  /** Took TP1 (and maybe TP2), then the breakeven stop closed the rest. */
+  "CLOSED_BE",
+  /** Closed at market when the maximum holding time ran out. */
+  "CLOSED_TIME",
 ] as const;
 
 export type EntryStatus = (typeof ENTRY_STATUSES)[number];
@@ -374,6 +371,8 @@ export const TERMINAL_ENTRY_STATUSES: EntryStatus[] = [
   "INVALIDATED",
   "STOP_LOSS_HIT",
   "TP3_HIT",
+  "CLOSED_BE",
+  "CLOSED_TIME",
 ];
 
 /* --------------------------------------------------------------------- *

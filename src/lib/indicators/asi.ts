@@ -109,16 +109,25 @@ export function asiSeries(candles: CandleLike[], s: AsiSettings): AsiSeries {
 
   const src = s.smoothing === "rolling_sum" ? si : asi;
   const asiSmooth =
-    s.smoothing === "ema" ? ema(src, s.period) : s.smoothing === "rolling_sum" ? sma(src, s.period) : sma(src, s.period);
+    s.smoothing === "ema" ? ema(src, s.period) : sma(src, s.period);
 
   return { si, asi, asiSmooth };
 }
 
 export type AsiSnapshot = ReturnType<typeof analyzeAsi>;
 
+/**
+ * +1 bullish, -1 bearish, 0 undecided. For "sma"/"ema" this is the ASI line against
+ * its own average; "rolling_sum" is already a windowed sum, so its sign is used.
+ */
+export function asiSide(asi: number[], asiSmooth: number[], i: number, s: AsiSettings): number {
+  if (!isNum(asiSmooth[i])) return 0;
+  return Math.sign(s.smoothing === "rolling_sum" ? asiSmooth[i] : asi[i] - asiSmooth[i]);
+}
+
 /** Direction / slope / structural confirmation derived from ASI(10). */
 export function analyzeAsi(candles: CandleLike[], s: AsiSettings) {
-  const { asi, asiSmooth } = asiSeries(candles, s);
+  const { si, asi, asiSmooth } = asiSeries(candles, s);
   const i = candles.length - 1;
   const val = asiSmooth[i];
   const prev = asiSmooth[Math.max(0, i - 1)];
@@ -139,18 +148,17 @@ export function analyzeAsi(candles: CandleLike[], s: AsiSettings) {
   const nearHigh = isNum(val) && asiHigh - val < Math.abs(asiHigh - asiLow) * 0.1;
   const nearLow = isNum(val) && val - asiLow < Math.abs(asiHigh - asiLow) * 0.1;
 
+  // The running total starts at whatever bar the history starts at, so its sign
+  // carries no meaning. The line against its own average does.
+  const above = asiSide(asi, asiSmooth, i, s);
   const bullVotes: string[] = [];
   const bearVotes: string[] = [];
-  if (isNum(val)) {
-    if (val > 0) bullVotes.push(`ASI(10) positive (${val.toFixed(2)})`);
-    if (val < 0) bearVotes.push(`ASI(10) negative (${val.toFixed(2)})`);
-    if (isNum(slope)) {
-      if (slope > 0) bullVotes.push(`ASI(10) rising over ${slopeBars} bars`);
-      if (slope < 0) bearVotes.push(`ASI(10) falling over ${slopeBars} bars`);
-    }
-    if (nearHigh) bullVotes.push("ASI at 10-bar high (structural confirmation)");
-    if (nearLow) bearVotes.push("ASI at 10-bar low (structural confirmation)");
-  }
+  if (above > 0) bullVotes.push(`ASI above its ${s.period}-bar average`);
+  if (above < 0) bearVotes.push(`ASI below its ${s.period}-bar average`);
+  if (isNum(slope) && slope > 0) bullVotes.push(`ASI(${s.period}) rising over ${slopeBars} bars`);
+  if (isNum(slope) && slope < 0) bearVotes.push(`ASI(${s.period}) falling over ${slopeBars} bars`);
+  if (nearHigh) bullVotes.push("ASI at 10-bar high");
+  if (nearLow) bearVotes.push("ASI at 10-bar low");
 
   const bull = bullVotes.length;
   const bear = bearVotes.length;
@@ -160,9 +168,10 @@ export function analyzeAsi(candles: CandleLike[], s: AsiSettings) {
   return {
     direction,
     score: Math.round(Math.max(0, Math.min(100, 50 + ratio * 50))),
-    si: siLast(candles, s),
+    si: si[i],
     asi: asi[i],
     asiSmooth: val,
+    side: above,
     slope,
     nearHigh,
     nearLow,
@@ -170,9 +179,4 @@ export function analyzeAsi(candles: CandleLike[], s: AsiSettings) {
     bullVotes,
     bearVotes,
   };
-}
-
-function siLast(candles: CandleLike[], s: AsiSettings): number {
-  const { si } = asiSeries(candles, s);
-  return si[candles.length - 1];
 }

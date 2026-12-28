@@ -44,7 +44,7 @@ export function HeaderStatus() {
         }
       >
         ● {status?.provider.active ?? "…"}
-        {status?.provider.failover ? " (FAILOVER)" : ""}
+        {status?.provider.failover ? " (backup)" : ""}
       </span>
       <span className="text-muted">{clock}</span>
     </>

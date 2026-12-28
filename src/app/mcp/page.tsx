@@ -45,8 +45,8 @@ export default function McpPage() {
 
   return (
     <div className="p-3 space-y-3">
-      <div className="panel p-3 text-[11px]">
-        <div className="text-muted uppercase tracking-wider mb-1">MCP server · read-only</div>
+      <div className="panel p-3 text-[13px]">
+        <div className="text-muted mb-1">MCP server · read-only</div>
         <div className="text-muted">
           Protocol {String(meta?.protocolVersion ?? "")} · server {String((meta?.serverInfo as { name?: string } | undefined)?.name ?? "")} · auth{" "}
           {String(meta?.auth ?? "")}
@@ -63,15 +63,15 @@ export default function McpPage() {
             <div key={t.name} className="panel-2 p-2">
               <div className="flex items-center gap-2">
                 <span className="text-[12px] font-medium">{t.title}</span>
-                <code className="text-[10px] text-muted">{t.name}</code>
+                <code className="text-[12px] text-muted">{t.name}</code>
                 <span className="badge badge-bull">READ ONLY</span>
                 <button className="btn ml-auto" onClick={() => void call(t.name, buildDefaults(t))} disabled={busy === t.name}>
                   {busy === t.name ? "Running…" : "Execute"}
                 </button>
               </div>
-              <div className="text-[10px] text-muted mt-1 leading-relaxed">{t.description}</div>
+              <div className="text-[12px] text-muted mt-1 leading-relaxed">{t.description}</div>
               {Object.keys(t.inputSchema.properties ?? {}).length > 0 && (
-                <div className="text-[10px] text-muted mt-1">
+                <div className="text-[12px] text-muted mt-1">
                   args: {Object.entries(t.inputSchema.properties).map(([k, v]) => `${k}${(t.inputSchema.required ?? []).includes(k) ? "*" : ""}`).join(", ")}
                 </div>
               )}
@@ -79,8 +79,8 @@ export default function McpPage() {
           ))}
         </div>
         <div className="panel p-3">
-          <div className="text-[11px] uppercase tracking-wider text-muted mb-2">Tool result</div>
-          <pre className="text-[10px] whitespace-pre-wrap max-h-[60vh] overflow-auto">{result ?? "Execute a tool to inspect its real output."}</pre>
+          <div className="text-[13px] text-muted mb-2">Tool result</div>
+          <pre className="text-[12px] whitespace-pre-wrap max-h-[60vh] overflow-auto">{result ?? "Execute a tool to inspect its real output."}</pre>
         </div>
       </div>
     </div>

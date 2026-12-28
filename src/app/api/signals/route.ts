@@ -1,19 +1,19 @@
 import { NextResponse } from "next/server";
-import { and, desc, eq, gte, ilike, inArray, sql, type SQL } from "drizzle-orm";
+import { and, desc, eq, gte, ilike, inArray, notInArray, sql, type SQL } from "drizzle-orm";
 import { db } from "@/db";
 import { signals } from "@/db/schema";
+import { OPEN_SIGNAL_STATUSES } from "@/lib/config";
 
 export const dynamic = "force-dynamic";
 
-const OPEN = ["SETUP_DETECTED", "WAITING_FOR_TRIGGER", "ENTRY_TRIGGERED", "ACTIVE_SIGNAL", "TP1_HIT", "TP2_HIT"];
 
 export async function GET(req: Request) {
   const url = new URL(req.url);
   const conditions: SQL[] = [];
 
   const status = url.searchParams.get("status");
-  if (status === "open") conditions.push(inArray(signals.status, OPEN));
-  else if (status === "closed") conditions.push(inArray(signals.status, ["TP3_HIT", "STOP_LOSS_HIT", "EXPIRED", "INVALIDATED"]));
+  if (status === "open") conditions.push(inArray(signals.status, OPEN_SIGNAL_STATUSES));
+  else if (status === "closed") conditions.push(notInArray(signals.status, OPEN_SIGNAL_STATUSES));
   else if (status) conditions.push(eq(signals.status, status));
 
   const direction = url.searchParams.get("direction");
@@ -75,12 +75,12 @@ export async function POST(req: Request) {
   if (body.action === "INVALIDATE") {
     await db
       .update(signals)
-      .set({ status: "INVALIDATED", exitReason: "MANUAL", exitAt: new Date(), lastUpdatedAt: new Date() })
+      .set({ status: "INVALIDATED", entryStatus: "INVALIDATED", exitReason: "MANUAL", exitAt: new Date(), lastUpdatedAt: new Date() })
       .where(eq(signals.id, body.id));
   } else {
     await db
       .update(signals)
-      .set({ status: "EXPIRED", exitReason: "MANUAL", exitAt: new Date(), lastUpdatedAt: new Date() })
+      .set({ status: "EXPIRED", entryStatus: "EXPIRED", exitReason: "MANUAL", exitAt: new Date(), lastUpdatedAt: new Date() })
       .where(eq(signals.id, body.id));
   }
   return NextResponse.json({ ok: true });

@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { activePresetConfig, listPresets, setActivePreset, resetPreset, applyPresetToSettings } from "@/lib/engine/presets";
+import { activePresetConfig, activePresetId,  listPresets, setActivePreset, resetPreset, applyPresetToSettings } from "@/lib/engine/presets";
 import { PRESETS, isPresetId, type PresetId } from "@/lib/config";
 import { getSettings, saveSettings } from "@/lib/settings";
 
@@ -9,7 +9,7 @@ export async function GET() {
   const presets = await listPresets();
   const active = await activePresetConfig();
   return NextResponse.json({
-    active: active.id,
+    active: activePresetId(),
     activeConfig: active,
     presets,
     builtIn: Object.keys(PRESETS),

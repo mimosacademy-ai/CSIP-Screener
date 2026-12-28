@@ -378,7 +378,7 @@ export function Dashboard() {
         />
       </div>
 
-      <div className="panel p-3 flex flex-wrap items-center gap-x-5 gap-y-2 text-[11px]">
+      <div className="panel p-3 flex flex-wrap items-center gap-x-5 gap-y-2 text-[13px]">
         <span className="text-muted">
           STREAM{" "}
           <span className={meta.connected ? "bull" : "bear"}>{meta.connected ? "LIVE" : "RECONNECTING"}</span>{" "}
@@ -388,7 +388,7 @@ export function Dashboard() {
         </span>
         <span className="text-muted">
           LAST SCAN{" "}
-          <span className="text-[#e6e9ef]">
+          <span className="">
             {data?.schedule.lastScanCompletedAt ? new Date(data.schedule.lastScanCompletedAt).toISOString().slice(11, 19) + " UTC" : "—"}
           </span>
           {data?.schedule.lastScanStatus && (
@@ -400,7 +400,7 @@ export function Dashboard() {
         </span>
         <span className="text-muted">
           PROGRESS{" "}
-          <span className="text-[#e6e9ef]">
+          <span className="">
             {data?.schedule.pairsScanned ?? "—"}/{data?.schedule.pairsSelected ?? "—"}
           </span>
           <span className={(data?.schedule.pairsFailed ?? 0) > 0 ? "bear" : "text-muted"}>
@@ -410,7 +410,7 @@ export function Dashboard() {
         </span>
         <span className="text-muted">
           DURATION{" "}
-          <span className="text-[#e6e9ef]">{data?.schedule.lastScanDurationMs ? `${(data.schedule.lastScanDurationMs / 1000).toFixed(1)}s` : "—"}</span>
+          <span className="">{data?.schedule.lastScanDurationMs ? `${(data.schedule.lastScanDurationMs / 1000).toFixed(1)}s` : "—"}</span>
         </span>
         <div className="ml-auto flex gap-2">
           <button className="btn" onClick={() => setShowDiag(!showDiag)}>
@@ -422,21 +422,21 @@ export function Dashboard() {
         </div>
       </div>
 
-      {scanMsg && <div className="panel p-2 text-[11px] pending">{scanMsg}</div>}
-      {error && <div className="panel p-2 text-[11px] bear">Data error: {error}</div>}
+      {scanMsg && <div className="panel p-2 text-[13px] pending">{scanMsg}</div>}
+      {error && <div className="panel p-2 text-[13px] bear">Data error: {error}</div>}
 
       {showDiag && diag && (
-        <div className="panel p-3 text-[11px]">
-          <div className="text-muted uppercase mb-2">Market data diagnostics</div>
-          <pre className="text-[10px] whitespace-pre-wrap">{JSON.stringify(diag, null, 2)}</pre>
+        <div className="panel p-3 text-[13px]">
+          <div className="text-muted mb-2">Market data diagnostics</div>
+          <pre className="text-[12px] whitespace-pre-wrap">{JSON.stringify(diag, null, 2)}</pre>
         </div>
       )}
 
       {/* selected signal detail (lazy-loaded chart) */}
       {selected && (
         <div className="panel">
-          <div className="px-3 py-2 border-b border-[#1e2430] flex items-center gap-3">
-            <span className="text-[11px] uppercase tracking-wider text-muted">SIGNAL DETAIL</span>
+          <div className="px-3 py-2 border-b border-[var(--border)] flex items-center gap-3">
+            <span className="text-[13px] text-muted">SIGNAL DETAIL</span>
             <span className="font-medium">{selected}</span>
             <button className="btn ml-auto" onClick={clearSelection}>
               Close (disposes chart)
@@ -447,7 +447,7 @@ export function Dashboard() {
       )}
 
       {/* filters */}
-      <div className="panel p-3 grid grid-cols-2 md:grid-cols-4 xl:grid-cols-8 gap-2 text-[11px]">
+      <div className="panel p-3 grid grid-cols-2 md:grid-cols-4 xl:grid-cols-8 gap-2 text-[13px]">
         <label className="flex flex-col gap-1">
           <span className="text-muted">Direction</span>
           <select value={filters.direction} onChange={(e) => setFilters({ ...filters, direction: e.target.value })}>
@@ -544,13 +544,13 @@ export function Dashboard() {
           </tbody>
         </table>
         <div ref={sentinel} />
-        <div className="px-3 py-2 text-[10px] text-muted">
+        <div className="px-3 py-2 text-[12px] text-muted">
           Showing {visible.length} of {filtered.length} filtered pairs ({(data?.rows ?? []).length} in universe) — scroll to load more. Click any pair to open its
           signal chart and the recorded indicator conditions.
         </div>
       </div>
 
-      <p className="text-[10px] text-muted leading-relaxed px-1">
+      <p className="text-[12px] text-muted leading-relaxed px-1">
         Live prices stream from the Binance futures WebSocket; candle-based indicators are computed server-side on confirmed candles only and are cached per
         timeframe, so a price tick never triggers a full recalculation. Historical win rate shows <span className="pending">PENDING</span> until a completed
         backtest exists for that exact (pair, direction, timeframe, period) configuration. Ratings are engineering scores, not probabilities of success.
@@ -569,9 +569,9 @@ function Stat({ label, value, sub, tone }: { label: string; value: React.ReactNo
   const cls = tone === "bull" ? "bull" : tone === "bear" ? "bear" : tone === "pending" ? "pending" : "";
   return (
     <div className="panel p-3">
-      <div className="text-[10px] uppercase tracking-wider text-muted">{label}</div>
+      <div className="text-[12px] text-muted">{label}</div>
       <div className={`text-[15px] mt-1 ${cls}`}>{value}</div>
-      {sub && <div className="text-[9px] text-muted mt-0.5 leading-tight">{sub}</div>}
+      {sub && <div className="text-[11px] text-muted mt-0.5 leading-tight">{sub}</div>}
     </div>
   );
 }
@@ -606,7 +606,7 @@ function SignalDetailLazy({ signalSymbol }: { signalSymbol: string }) {
   return (
     <div>
       {rows.length > 1 && (
-        <div className="px-3 py-2 flex flex-wrap gap-2 border-b border-[#1e2430]">
+        <div className="px-3 py-2 flex flex-wrap gap-2 border-b border-[var(--border)]">
           {rows.map((r) => (
             <button key={r.signalId} className={signalId === r.signalId ? "btn btn-primary" : "btn"} onClick={() => setSignalId(r.signalId)}>
               {r.direction} {r.entryTf.toUpperCase()} · {r.status.replace(/_/g, " ")} · {r.score} {r.rating} · {new Date(r.detectedAt).toISOString().slice(5, 16).replace("T", " ")}

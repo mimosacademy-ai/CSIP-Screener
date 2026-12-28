@@ -51,15 +51,15 @@ export type OverlayEvent = { kind: string; side: string; time: number; price: nu
 export type OverlayZone = { type: string; top: number; bottom: number; time: number; openTimeMs?: number; mitigated: boolean };
 
 const COLORS = {
-  bull: "#16c784",
-  bear: "#ea3943",
-  entry: "#31c0ff",
-  sl: "#ea3943",
-  tp: "#16c784",
-  invalidation: "#f0b90b",
-  ema: "#e2a400",
-  grid: "#161b24",
-  text: "#8b93a3",
+  bull: "#2fb5a0",
+  bear: "#e8705c",
+  entry: "#7db4e6",
+  sl: "#e8705c",
+  tp: "#2fb5a0",
+  invalidation: "#d6b25e",
+  ema: "#d6b25e",
+  grid: "#202b37",
+  text: "#9fb0c0",
 };
 
 export function SignalChart({
@@ -69,6 +69,7 @@ export function SignalChart({
   events,
   zones,
   height = 460,
+  tickSize = 0.01,
   signalTime,
   showZones,
   showEvents,
@@ -81,6 +82,7 @@ export function SignalChart({
   events: OverlayEvent[];
   zones: OverlayZone[];
   height?: number;
+  tickSize?: number;
   signalTime?: number | null;
   showZones: boolean;
   showEvents: boolean;
@@ -115,17 +117,17 @@ export function SignalChart({
       width: el.clientWidth,
       height,
       layout: {
-        background: { type: ColorType.Solid, color: "#0d0f13" },
+        background: { type: ColorType.Solid, color: "#18212b" },
         textColor: COLORS.text,
-        fontFamily: "ui-monospace, Menlo, monospace",
-        fontSize: 10,
+        fontFamily: "Archivo, system-ui, sans-serif",
+        fontSize: 11,
       },
       grid: { vertLines: { color: COLORS.grid }, horzLines: { color: COLORS.grid } },
-      rightPriceScale: { borderColor: "#1e2430", scaleMargins: { top: 0.08, bottom: 0.24 } },
-      timeScale: { borderColor: "#1e2430", timeVisible: true, secondsVisible: false, rightOffset: 6 },
+      rightPriceScale: { borderColor: "#2c3846", scaleMargins: { top: 0.08, bottom: 0.24 } },
+      timeScale: { borderColor: "#2c3846", timeVisible: true, secondsVisible: false, rightOffset: 6 },
       crosshair: {
-        vertLine: { color: "#2f3a4a", width: 1, style: 3, labelBackgroundColor: "#1c222c" },
-        horzLine: { color: "#2f3a4a", width: 1, style: 3, labelBackgroundColor: "#1c222c" },
+        vertLine: { color: "#506274", width: 1, style: 3, labelBackgroundColor: "#2c3846" },
+        horzLine: { color: "#506274", width: 1, style: 3, labelBackgroundColor: "#2c3846" },
       },
       autoSize: false,
     });
@@ -138,14 +140,16 @@ export function SignalChart({
       borderDownColor: COLORS.bear,
       wickUpColor: COLORS.bull,
       wickDownColor: COLORS.bear,
-      priceFormat: { type: "price", precision: 6, minMove: 0.000001 },
+      priceFormat: { type: "price", precision: Math.max(0, Math.ceil(-Math.log10(tickSize) - 1e-9)), minMove: tickSize },
     });
     candleRef.current = candleSeries;
 
     const volSeries = chart.addSeries(HistogramSeries, {
       priceScaleId: "vol",
       priceFormat: { type: "volume" },
-      color: "rgba(49,192,255,0.28)",
+      color: "rgba(125,180,230,0.28)",
+      lastValueVisible: false,
+      priceLineVisible: false,
     });
     chart.priceScale("vol").applyOptions({ scaleMargins: { top: 0.82, bottom: 0 } });
     volRef.current = volSeries;
@@ -160,7 +164,7 @@ export function SignalChart({
     emaRef.current = emaSeries;
 
     candleSeries.setData(bars.map((b) => ({ time: b.time as Time, open: b.open, high: b.high, low: b.low, close: b.close })));
-    volSeries.setData(bars.map((b) => ({ time: b.time as Time, value: b.volume, color: b.close >= b.open ? "rgba(22,199,132,0.30)" : "rgba(234,57,67,0.30)" })));
+    volSeries.setData(bars.map((b) => ({ time: b.time as Time, value: b.volume, color: b.close >= b.open ? "rgba(47,181,160,0.30)" : "rgba(232,112,92,0.30)" })));
     emaSeries.setData(ema.filter((e) => Number.isFinite(e.value)).map((e) => ({ time: e.time as Time, value: e.value })));
 
     // markers: signal candle + structure events (v5 uses a markers plugin)
@@ -169,9 +173,9 @@ export function SignalChart({
       markerList.push({
         time: signalTime as Time,
         position: levels.direction === "LONG" ? "belowBar" : "aboveBar",
-        color: levels.direction === "LONG" ? COLORS.entry : COLORS.bear,
-        shape: "arrowUp",
-        text: "SIGNAL",
+        color: COLORS.entry,
+        shape: levels.direction === "LONG" ? "arrowUp" : "arrowDown",
+        text: "Signal",
       });
     }
     if (showEvents) {
@@ -183,7 +187,7 @@ export function SignalChart({
           position: e.side === "BULL" ? "belowBar" : "aboveBar",
           color: e.side === "BULL" ? COLORS.bull : COLORS.bear,
           shape: "circle",
-          text: e.kind,
+          text: e.kind === "SWEEP" ? "" : e.kind,
         });
       }
     }
@@ -210,13 +214,11 @@ export function SignalChart({
       });
       priceLines.current.push(line);
     };
-    addLine(levels.entry, COLORS.entry, "ENTRY", 2);
-    addLine(levels.trigger, "rgba(49,192,255,0.55)", "TRIGGER");
-    addLine(levels.stopLoss, COLORS.sl, "SL", 2);
+    addLine(levels.entry, COLORS.entry, "Entry", 2);
+    addLine(levels.stopLoss, COLORS.sl, "Stop", 2);
     addLine(levels.tp1, COLORS.tp, "TP1");
     addLine(levels.tp2, COLORS.tp, "TP2");
     addLine(levels.tp3, COLORS.tp, "TP3");
-    addLine(levels.invalidation, COLORS.invalidation, "INVAL");
 
     chart.timeScale().fitContent();
     setReady(true);
@@ -249,7 +251,7 @@ export function SignalChart({
       emaRef.current = null;
       setReady(false);
     };
-  }, [bars, ema, levels, events, height, signalTime, showEma, showEvents]);
+  }, [bars, ema, levels, events, height, tickSize, signalTime, showEma, showEvents]);
 
   useEffect(() => {
     if (emaRef.current) emaRef.current.applyOptions({ visible: showEma });

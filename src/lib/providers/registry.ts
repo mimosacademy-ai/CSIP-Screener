@@ -1,20 +1,16 @@
 /**
- * Provider registry, health monitoring and controlled fallback.
+ * Provider registry, health checks and controlled fallback.
  *
- * FALLBACK RULES (enforced here, never silently):
- *  - BINANCE is primary. BYBIT and OKX are secondary/standby.
- *  - Secondary providers are NOT queried while Binance is functioning.
- *  - Every candle row is stamped with its provider id, so Binance and Bybit
- *    datasets are never blended or presented as one series.
- *  - On failover the candles cache is invalidated per symbol so that stale
- *    Binance indicator values can never be presented as current Bybit values.
- *  - If no equivalent contract exists on the fallback exchange the pair is
- *    marked UNAVAILABLE rather than fabricated.
+ *  - `settings.exchange` chooses the primary (PIONEX by default). The others are
+ *    only probed when the primary is down and `allowProviderFailover` is on.
+ *  - Candles are stored with their provider and only read back for that same
+ *    provider, so series from two exchanges are never blended.
  */
 import { getSettings } from "@/lib/settings";
 import { binanceProvider, getBinanceHealth, probeBinance, setBinanceWsHealth, binanceTurnoverSource } from "./binance";
 import { bybitProvider, probeBybit } from "./bybit";
 import { okxProvider } from "./okx";
+import { pionexProvider, probePionex } from "./pionex";
 import { type MarketProvider } from "./types";
 
 export type ProviderStatus = "CONNECTED" | "DEGRADED" | "DISCONNECTED" | "STANDBY" | "ACTIVE_FALLBACK";
@@ -38,133 +34,91 @@ export type RegistryState = {
   checkedAt: number;
 };
 
+const ORDER: MarketProvider[] = [pionexProvider, binanceProvider, bybitProvider, okxProvider];
+
 const globalForRegistry = globalThis as typeof globalThis & {
   __registryState?: RegistryState;
+  __registryPending?: Promise<RegistryState>;
 };
 
 function clearCandleCaches() {
-  try {
-    // Invalidate the in-memory candle buffer so no cross-provider series survives.
-    const g = globalThis as typeof globalThis & { __candleCache?: Map<string, unknown>; __candleFingerprint?: Map<string, unknown> };
-    g.__candleCache?.clear();
-    g.__candleFingerprint?.clear();
-  } catch {
-    /* ignore */
-  }
+  const g = globalThis as typeof globalThis & { __candleCache?: Map<string, unknown> };
+  g.__candleCache?.clear();
 }
 
-export async function getRegistry(): Promise<RegistryState> {
-  const cached = globalForRegistry.__registryState;
-  const settings = await getSettings();
-  if (cached && Date.now() - cached.checkedAt < 30_000 && cached.primary.id === settings.exchange) return cached;
+type Probe = { status: "CONNECTED" | "DEGRADED" | "DISCONNECTED"; detail: string };
 
-  const primary = binanceProvider;
-  const bin = await probeBinance();
-  const reports: ProviderReport[] = [];
+async function probe(id: string): Promise<Probe> {
+  if (id === "PIONEX") {
+    const r = await probePionex();
+    return r.ok ? { status: "CONNECTED", detail: "Public REST reachable" } : { status: "DISCONNECTED", detail: r.reason ?? "unreachable" };
+  }
+  if (id === "BINANCE") {
+    const b = await probeBinance();
+    if (b.mode === "REST") return { status: "CONNECTED", detail: "Futures REST reachable" };
+    if (b.mode === "VISION") return { status: "DEGRADED", detail: `Futures REST unreachable (${b.reason ?? "blocked"}); using the data archive` };
+    return { status: "DISCONNECTED", detail: b.reason ?? "unreachable" };
+  }
+  const ok = id === "BYBIT" ? await probeBybit() : await probeOkx();
+  return ok ? { status: "CONNECTED", detail: "Public REST reachable" } : { status: "DISCONNECTED", detail: "unreachable" };
+}
 
+async function build(primaryId: string, allowFailover: boolean): Promise<RegistryState> {
+  const primary = ORDER.find((p) => p.id === primaryId) ?? pionexProvider;
+  const report = (p: MarketProvider, status: ProviderStatus, detail: string): ProviderReport => ({
+    id: p.id,
+    label: p.label,
+    exchange: p.exchange,
+    role: p.id === primary.id ? "PRIMARY" : "SECONDARY",
+    status,
+    detail,
+    lastCheckedAt: Date.now(),
+  });
+
+  const first = await probe(primary.id);
+  const reports = [report(primary, first.status, first.detail)];
   let active = primary;
-  let activeStatus: ProviderStatus = "DISCONNECTED";
+  let activeStatus: ProviderStatus = first.status;
   let failover = false;
 
-  if (bin.mode === "REST") {
-    activeStatus = "CONNECTED";
-    reports.push({
-      id: "BINANCE",
-      label: binanceProvider.label,
-      exchange: "BINANCE",
-      role: "PRIMARY",
-      status: "CONNECTED",
-      detail: "fapi REST + Vision archives + futures WebSocket reachable",
-      lastCheckedAt: bin.checkedAt,
-    });
-  } else if (bin.mode === "VISION") {
-    activeStatus = "DEGRADED";
-    reports.push({
-      id: "BINANCE",
-      label: binanceProvider.label,
-      exchange: "BINANCE",
-      role: "PRIMARY",
-      status: "DEGRADED",
-      detail: `fapi REST unreachable (${bin.reason ?? "blocked"}); serving real Binance USD-M futures candles from the exchange data archive`,
-      lastCheckedAt: bin.checkedAt,
-    });
-  } else {
-    reports.push({
-      id: "BINANCE",
-      label: binanceProvider.label,
-      exchange: "BINANCE",
-      role: "PRIMARY",
-      status: "DISCONNECTED",
-      detail: bin.reason ?? "unreachable",
-      lastCheckedAt: bin.checkedAt,
-    });
-  }
-
-  if (activeStatus !== "CONNECTED" && activeStatus !== "DEGRADED" && settings.allowProviderFailover) {
-    // Binance fully disconnected -> try the secondaries, verifying equivalence.
-    const candidates = [bybitProvider, okxProvider];
-    for (const cand of candidates) {
-      const ok = cand.id === "BYBIT" ? await probeBybit() : await probeOkx();
-      if (ok) {
-        active = cand;
-        activeStatus = "ACTIVE_FALLBACK";
-        failover = true;
-        reports.push({
-          id: cand.id,
-          label: cand.label,
-          exchange: cand.exchange,
-          role: "SECONDARY",
-          status: "ACTIVE_FALLBACK",
-          detail: "Binance unavailable — serving candles from this exchange (dataset identity preserved)",
-          lastCheckedAt: Date.now(),
-        });
-        clearCandleCaches();
-        break;
-      }
-      reports.push({
-        id: cand.id,
-        label: cand.label,
-        exchange: cand.exchange,
-        role: "SECONDARY",
-        status: "STANDBY",
-        detail: "unreachable",
-        lastCheckedAt: Date.now(),
-      });
+  for (const p of ORDER) {
+    if (p.id === primary.id) continue;
+    if (activeStatus !== "DISCONNECTED" || !allowFailover) {
+      reports.push(report(p, "STANDBY", "Not queried while the primary is working"));
+      continue;
     }
-  } else {
-    const bin2 = await probeBybit();
-    reports.push({
-      id: "BYBIT",
-      label: bybitProvider.label,
-      exchange: "BYBIT",
-      role: "SECONDARY",
-      status: bin2 ? "STANDBY" : "DISCONNECTED",
-      detail: bin2 ? "standby — not queried while Binance is functioning" : "unreachable",
-      lastCheckedAt: Date.now(),
-    });
-    const okx2 = await probeOkx();
-    reports.push({
-      id: "OKX",
-      label: okxProvider.label,
-      exchange: "OKX",
-      role: "SECONDARY",
-      status: okx2 ? "STANDBY" : "DISCONNECTED",
-      detail: okx2 ? "standby — not queried while Binance is functioning" : "unreachable",
-      lastCheckedAt: Date.now(),
-    });
+    const r = await probe(p.id);
+    if (r.status === "DISCONNECTED") {
+      reports.push(report(p, "DISCONNECTED", r.detail));
+      continue;
+    }
+    active = p;
+    activeStatus = "ACTIVE_FALLBACK";
+    failover = true;
+    reports.push(report(p, "ACTIVE_FALLBACK", `${primary.label} is unavailable; using this exchange`));
   }
 
+  const previous = globalForRegistry.__registryState?.active.id;
+  if (previous && previous !== active.id) clearCandleCaches();
   const state: RegistryState = { active, activeStatus, primary, reports, failover, checkedAt: Date.now() };
   globalForRegistry.__registryState = state;
   return state;
 }
 
+export async function getRegistry(): Promise<RegistryState> {
+  const settings = await getSettings();
+  const cached = globalForRegistry.__registryState;
+  if (cached && Date.now() - cached.checkedAt < 30_000 && cached.primary.id === settings.exchange) return cached;
+  // Concurrent scan workers share one probe instead of each starting their own.
+  globalForRegistry.__registryPending ??= build(settings.exchange, settings.allowProviderFailover).finally(() => {
+    globalForRegistry.__registryPending = undefined;
+  });
+  return globalForRegistry.__registryPending;
+}
+
 async function probeOkx(): Promise<boolean> {
   try {
-    const res = await fetch("https://www.okx.com/api/v5/public/time", {
-      signal: AbortSignal.timeout(8000),
-      cache: "no-store",
-    });
+    const res = await fetch("https://www.okx.com/api/v5/public/time", { signal: AbortSignal.timeout(8000), cache: "no-store" });
     return res.ok;
   } catch {
     return false;
@@ -179,4 +133,7 @@ export async function getProviderState(): Promise<RegistryState> {
   return getRegistry();
 }
 
-export { binanceProvider, bybitProvider, okxProvider, getBinanceHealth, probeBinance, probeBybit, clearCandleCaches, setBinanceWsHealth, binanceTurnoverSource };
+export {
+  binanceProvider, bybitProvider, okxProvider, pionexProvider, getBinanceHealth, probeBinance, probeBybit,
+  clearCandleCaches, setBinanceWsHealth, binanceTurnoverSource,
+};

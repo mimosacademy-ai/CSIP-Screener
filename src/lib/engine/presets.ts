@@ -39,11 +39,21 @@ export function applyPresetToSettings(preset: PresetConfig, settings: typeof DEF
     slAtrBuffer: preset.slAtrBuffer,
     tpR: preset.tpR,
     weights: { ...preset.weights },
-    maxAtrPctOfPrice: preset.atrIdeal.max,
-    minAtrPctOfPrice: preset.atrIdeal.min,
+    entryToleranceAtr: preset.entryToleranceAtr,
+    entryExpiryCandles: preset.expiryCandles,
+    // Outside the ideal band the score drops; beyond twice the band the setup is refused.
+    maxAtrPctOfPrice: preset.atrIdeal.max * 2,
+    minAtrPctOfPrice: preset.atrIdeal.min / 2,
     idealAtrMinPct: preset.atrIdeal.min,
     idealAtrMaxPct: preset.atrIdeal.max,
   };
+}
+
+/** Stored settings with the active preset applied: what the scanner and backtest use. */
+export async function getEffectiveSettings(): Promise<typeof DEFAULT_SETTINGS> {
+  const { getSettings } = await import("@/lib/settings");
+  const [base, preset] = await Promise.all([getSettings(), loadActivePreset()]);
+  return applyPresetToSettings(preset, base);
 }
 
 /** Loads presets from the database, seeding built-ins on first run. */
@@ -59,7 +69,11 @@ export async function ensurePresetsSeeded(): Promise<void> {
         active: p.id === "intraday",
         configuration: p as unknown as Record<string, unknown>,
       })
-      .onConflictDoNothing({ target: tradingPresets.id });
+      .onConflictDoUpdate({
+        target: tradingPresets.id,
+        set: { version: p.version, configuration: p as unknown as Record<string, unknown>, updatedAt: new Date() },
+        setWhere: sql`${tradingPresets.version} < ${p.version}`,
+      });
   }
 }
 
@@ -67,8 +81,11 @@ export async function setActivePreset(id: PresetId | "custom", config?: Partial<
   await ensurePresetsSeeded();
   let next: PresetConfig;
   if (id === "custom") {
-    const base = config?.id ? (PRESETS[config.id as PresetId] ?? PRESETS.intraday) : activeConfig;
-    next = { ...base, ...config, id: "intraday", name: config?.name ?? "Custom", version: (config?.version ?? 1) + 1 };
+    const [saved] = await db.select().from(tradingPresets).where(eq(tradingPresets.id, "custom")).limit(1);
+    // Selecting reloads the saved custom preset; editing starts from whatever is active.
+    const base = !config && saved ? (saved.configuration as unknown as PresetConfig) : activeConfig;
+    next = { ...base, ...config, name: "Custom", version: config ? (saved?.version ?? 0) + 1 : base.version };
+    await db.update(tradingPresets).set({ active: false }).where(sql`true`);
     // Custom presets are persisted under a stable id so they can be re-selected.
     await db
       .insert(tradingPresets)
@@ -147,7 +164,7 @@ export async function resetPreset(id: PresetId) {
   if (!isPresetId(id)) throw new Error(`Unknown preset ${id}`);
   await db
     .update(tradingPresets)
-    .set({ configuration: PRESETS[id] as unknown as Record<string, unknown>, version: 1, updatedAt: new Date() })
+    .set({ configuration: PRESETS[id] as unknown as Record<string, unknown>, version: PRESETS[id].version, updatedAt: new Date() })
     .where(eq(tradingPresets.id, id));
   if (activePreset === id) activeConfig = PRESETS[id];
   return PRESETS[id];

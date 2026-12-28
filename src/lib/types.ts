@@ -1,4 +1,5 @@
 /** Shared client-side shapes for the dashboard components. */
+import type { BacktestMetrics, ReplayTrade } from "@/lib/engine/replay";
 
 export type SignalRow = {
   id: number;
@@ -46,6 +47,10 @@ export type SignalRow = {
   realizedR: number | null;
   maxFavorableR: number | null;
   maxAdverseR: number | null;
+  netRr: number | null;
+  entryStatus: string | null;
+  expiresAt: string | null;
+  triggeredAt: string | null;
 };
 
 export type PairRow = {
@@ -220,8 +225,7 @@ export type CandidateShape = {
   rrTp1: number;
   rrTp2: number;
   rrTp3: number;
-  structuralBarrier: number | null;
-  rrStructural: number | null;
+  netRr: number | null;
   atr: number;
   atrPct: number;
   notes: string[];
@@ -256,34 +260,12 @@ export type BacktestRow = {
   dataToMs: string | null;
   computedAt: string;
   metrics: BacktestMetrics;
-  walkForward: Array<{ segment: number; trades: number; winRateTp1: number; avgR: number; fromMs: number; toMs: number }> | null;
+  trades: ReplayTrade[] | null;
+  presetId: string | null;
+  strategyVersion: string | null;
 };
 
-export type BacktestMetrics = {
-  totalSignals: number;
-  closedTrades: number;
-  wins: number;
-  losses: number;
-  expired: number;
-  winRateTp1: number;
-  winRateTp2: number;
-  winRateTp3: number;
-  avgR: number;
-  expectancy: number;
-  profitFactor: number;
-  maxDrawdownR: number;
-  avgHoldBars: number;
-  maxConsecutiveWins: number;
-  maxConsecutiveLosses: number;
-  totalR: number;
-  costPerTradePct: number;
-  byDirection: Record<string, { closed: number; wins: number; winRateTp1: number; avgR: number; totalR: number }>;
-  inSample: { trades: number; winRateTp1: number; avgR: number; profitFactor: number };
-  outOfSample: { trades: number; winRateTp1: number; avgR: number; profitFactor: number };
-  walkForward: Array<{ segment: number; trades: number; winRateTp1: number; avgR: number; fromMs: number; toMs: number }>;
-  ambiguousCandles: number;
-  assumptions: string[];
-};
+export type { BacktestMetrics };
 
 export type MatrixRow = {
   rank: number;
@@ -382,3 +364,27 @@ export type MatrixResponse = {
   settings: { universeSize: number; preferredTimeframe: string; minScore: number; provider: string };
   generatedAt: string;
 };
+
+
+/** One pair and timeframe on the setup board. */
+export type BoardRow = {
+  symbol: string;
+  timeframe: string;
+  action: string;
+  score: number;
+  entryStatus: string | null;
+  checkedAt: string;
+  change24h: number | null;
+  turnover24h: number;
+  detail: {
+    direction: "LONG" | "SHORT";
+    setup: boolean;
+    price: number;
+    gates: Array<{ name: string; pass: boolean; reason: string }>;
+    stopLoss: number | null;
+    tp3: number | null;
+    netRr: number | null;
+  };
+};
+
+export type BoardResponse = { rows: BoardRow[]; total: number; ready: number; bothPrimaries: number; minScore: number };

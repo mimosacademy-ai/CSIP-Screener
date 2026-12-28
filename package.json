@@ -1,12 +1,18 @@
 {
-  "name": "nextjs-postgresql-template",
+  "name": "confluence-signals",
   "private": true,
   "scripts": {
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
     "lint": "eslint .",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "db:push": "drizzle-kit push",
+    "test": "npm run test:strategy && npm run test:indicators",
+    "test:strategy": "tsx tests/strategy.test.mts",
+    "test:indicators": "tsx tests/indicators.test.mts",
+    "test:scanner": "tsx tests/v3.test.mts",
+    "test:integration": "tsx tests/integration.test.mts"
   },
   "dependencies": {
     "dotenv": "17.3.1",

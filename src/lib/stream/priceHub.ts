@@ -1,9 +1,10 @@
 /**
  * Server-side centralized market-data streaming hub.
  *
- * ONE multiplexed WebSocket connection to the exchange for the entire universe
- * (never one connection per client, and never one per table row).
+ * ONE feed from the active exchange for the entire universe (never one connection
+ * per client, and never one per table row).
  *
+ *   PIONEX:   one REST request for all perpetual tickers every 5 seconds
  *   BINANCE:  wss://fstream.binance.com/ws/!miniTicker@arr  (all symbols, 1s push)
  *             fallback per-symbol <symbol>@markPrice for a bounded set
  *   BYBIT:    wss://stream.bybit.com/v5/public/linear  tickers.<SYM> (standby only)
@@ -13,8 +14,7 @@
  * prevention, exponential-backoff reconnection, ping/pong keepalive, bounded
  * memory. It deliberately does NOT trigger indicator recalculation.
  */
-import { getRegistry, getBinanceHealth, setBinanceWsHealth, probeBinance } from "@/lib/providers/registry";
-import { getSettings } from "@/lib/settings";
+import { getRegistry, setBinanceWsHealth, probeBinance } from "@/lib/providers/registry";
 import { restPrices } from "@/lib/providers/binance";
 
 export type LivePricePoint = {
@@ -299,29 +299,13 @@ async function connect() {
   if (!h.started) return;
   if (h.ws && h.ws.readyState <= WebSocket.OPEN) return;
   try {
-    const settings = await getSettings();
     const registry = await getRegistry();
     const active = registry.active.id;
-    const bin = await probeBinance();
-    const binanceWsOk = bin.mode !== "DISCONNECTED";
-    if (active === "BINANCE" && binanceWsOk) {
-      connectBinance(h);
-    } else if (active === "BYBIT") {
-      connectBybit(h);
-    } else if (active === "OKX") {
-      connectOkx(h);
-    } else {
-      // Try Binance WS first (it may be reachable even when fapi REST is not),
-      // then Bybit, then OKX.
-      connectBinance(h);
-      setTimeout(() => {
-        if (!h.connected && h.started) connectBybit(h);
-      }, 4000);
-      setTimeout(() => {
-        if (!h.connected && h.started) connectOkx(h);
-      }, 9000);
-    }
-    void settings;
+    // Prices only ever come from the exchange whose candles produced the signals.
+    if (active === "BINANCE") connectBinance(h);
+    else if (active === "BYBIT") connectBybit(h);
+    else if (active === "OKX") connectOkx(h);
+    else h.provider = active; // polled over REST
   } catch {
     h.connected = false;
     setTimeout(() => scheduleReconnect(), 5000);
@@ -333,6 +317,38 @@ async function pollOnce() {
   if (h.pollBusy) return;
   h.pollBusy = true;
   try {
+    const { active } = await getRegistry();
+    if (active.id === "PIONEX") {
+      if (h.ws) {
+        // The exchange was switched: this socket's prices are for another market.
+        const old = h.ws;
+        h.ws = undefined;
+        old.onclose = null;
+        old.close();
+        h.prices.clear();
+      }
+      const tickers = await active.listTickers();
+      const now = Date.now();
+      for (const t of tickers) {
+        if (h.desired.size && !h.desired.has(t.symbol)) continue;
+        const prev = h.prices.get(t.symbol)?.price ?? t.lastPrice;
+        h.prices.set(t.symbol, {
+          symbol: t.symbol,
+          price: t.lastPrice,
+          prevPrice: prev,
+          direction: t.lastPrice > prev ? "UP" : t.lastPrice < prev ? "DOWN" : "FLAT",
+          updatedAt: now,
+          provider: active.id,
+        });
+      }
+      h.provider = active.id;
+      h.connected = true;
+      h.lastMessageAt = now;
+      h.messages++;
+      h.transport = "REST_POLL";
+      return;
+    }
+    if (active.id !== "BINANCE") return;
     const bin = await probeBinance();
     if (bin.restFapi !== "UP") {
       h.transport = h.ws && h.connected ? "WEBSOCKET" : "NONE";
@@ -395,7 +411,7 @@ export function tickPriceHub() {
       /* ignore */
     }
   }
-  if (h.started && h.lastMessageAt && now - h.lastMessageAt > STALE_MS * 3) {
+  if (h.started && h.ws && h.lastMessageAt && now - h.lastMessageAt > STALE_MS * 3) {
     h.connected = false;
     try {
       h.ws?.close();

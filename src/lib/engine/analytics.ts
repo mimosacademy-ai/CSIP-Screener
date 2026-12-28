@@ -10,7 +10,8 @@
 import { and, desc, eq, sql, type SQL } from "drizzle-orm";
 import { db } from "@/db";
 import { signals as signalsTable, signalOutcomes, backtestResults } from "@/db/schema";
-import { type Timeframe } from "@/lib/config";
+import { STRATEGY_VERSION, type Timeframe } from "@/lib/config";
+import { wilson } from "./replay";
 
 export type RatingBucket = {
   rating: string;
@@ -44,16 +45,6 @@ export type RatingPerformance = {
   generatedAt: string;
 };
 
-/** Wilson score interval (95%) — used to flag statistically weak samples. */
-function wilson(wins: number, n: number, z = 1.96): [number, number] | null {
-  if (n <= 0) return null;
-  const p = wins / n;
-  const denom = 1 + (z * z) / n;
-  const centre = p + (z * z) / (2 * n);
-  const margin = z * Math.sqrt((p * (1 - p)) / n + (z * z) / (4 * n * n));
-  return [Math.max(0, (centre - margin) / denom) * 100, Math.min(1, (centre + margin) / denom) * 100];
-}
-
 export const EVALUATION_METHOD =
   "WIN = TP1 reached before Stop Loss · LOSS = Stop Loss reached before TP1 · EXPIRED / INVALIDATED / MISSED_ENTRY are tracked separately and excluded from the win-rate denominator.";
 
@@ -78,10 +69,10 @@ export async function ratingPerformance(scope: Scope = {}): Promise<RatingPerfor
     .select({
       rating: signalsTable.rating,
       n: sql<number>`count(*)::int`,
-      active: sql<number>`count(*) filter (where ${signalsTable.exitAt} is null and ${signalsTable.status} in ('SETUP_DETECTED','WAITING_FOR_ENTRY','VALID_ENTRY','TRIGGERED','ACTIVE_SIGNAL','TP1_HIT','TP2_HIT'))::int`,
+      active: sql<number>`count(*) filter (where ${signalsTable.exitAt} is null and ${signalsTable.status} in ('SETUP_DETECTED','ACTIVE_SIGNAL','TP1_HIT','TP2_HIT'))::int`,
       closed: sql<number>`count(*) filter (where ${signalsTable.exitAt} is not null)::int`,
-      wins: sql<number>`count(*) filter (where ${signalsTable.realizedR} > 0)::int`,
-      losses: sql<number>`count(*) filter (where ${signalsTable.realizedR} < 0)::int`,
+      wins: sql<number>`count(*) filter (where ${signalsTable.tp1HitAt} is not null)::int`,
+      losses: sql<number>`count(*) filter (where ${signalsTable.status} = 'STOP_LOSS_HIT')::int`,
       expired: sql<number>`count(*) filter (where ${signalsTable.entryStatus} = 'EXPIRED')::int`,
       invalidated: sql<number>`count(*) filter (where ${signalsTable.entryStatus} = 'INVALIDATED')::int`,
       missed: sql<number>`count(*) filter (where ${signalsTable.entryStatus} = 'MISSED_ENTRY')::int`,
@@ -131,7 +122,7 @@ export async function ratingPerformance(scope: Scope = {}): Promise<RatingPerfor
       winRate,
       avgR: closed ? (r?.avgR ?? 0) : null,
       totalR: r?.totalR ?? 0,
-      profitFactor: grossLoss > 0 ? grossWin / grossLoss : grossWin > 0 ? Infinity : null,
+      profitFactor: grossLoss > 0 ? grossWin / grossLoss : null,
       maxDrawdownR: dd,
       sampleSize: winsPlusLosses,
       smallSample: winsPlusLosses < 30,
@@ -146,8 +137,8 @@ export async function ratingPerformance(scope: Scope = {}): Promise<RatingPerfor
         key: sql<string>`${col}`,
         n: sql<number>`count(*)::int`,
         closed: sql<number>`count(*) filter (where ${signalsTable.exitAt} is not null)::int`,
-        wins: sql<number>`count(*) filter (where ${signalsTable.realizedR} > 0)::int`,
-        losses: sql<number>`count(*) filter (where ${signalsTable.realizedR} < 0)::int`,
+        wins: sql<number>`count(*) filter (where ${signalsTable.tp1HitAt} is not null)::int`,
+        losses: sql<number>`count(*) filter (where ${signalsTable.status} = 'STOP_LOSS_HIT')::int`,
       })
       .from(signalsTable)
       .where(where)
@@ -189,7 +180,7 @@ export async function ratingPerformance(scope: Scope = {}): Promise<RatingPerfor
     scope: {
       exchange: scope.exchange ?? null,
       presetId: scope.presetId ?? null,
-      strategyVersion: "v3",
+      strategyVersion: STRATEGY_VERSION,
       timeframe: scope.timeframe ?? null,
       source: scope.source ?? "ALL",
     },
@@ -244,7 +235,7 @@ export async function signalHistory(opts: {
   if (opts.symbol) conds.push(sql`${signalsTable.symbol} = ${opts.symbol.toUpperCase()}`);
   if (opts.outcome === "closed") conds.push(sql`${signalsTable.exitAt} is not null`);
   if (opts.outcome === "open") conds.push(sql`${signalsTable.exitAt} is null`);
-  if (opts.outcome) conds.push(eq(signalsTable.entryStatus, opts.outcome));
+  else if (opts.outcome && opts.outcome !== "closed") conds.push(eq(signalsTable.entryStatus, opts.outcome));
   if (opts.from) conds.push(sql`${signalsTable.detectedAt} >= ${opts.from.toISOString()}`);
   if (opts.to) conds.push(sql`${signalsTable.detectedAt} <= ${opts.to.toISOString()}`);
   const where = conds.length ? sql.join(conds, sql` and `) : sql`true`;
@@ -259,8 +250,8 @@ export async function signalHistory(opts: {
       direction: signalsTable.direction,
       presetId: signalsTable.presetId,
       n: sql<number>`count(*)::int`,
-      wins: sql<number>`count(*) filter (where ${signalsTable.realizedR} > 0)::int`,
-      losses: sql<number>`count(*) filter (where ${signalsTable.realizedR} < 0)::int`,
+      wins: sql<number>`count(*) filter (where ${signalsTable.tp1HitAt} is not null)::int`,
+      losses: sql<number>`count(*) filter (where ${signalsTable.status} = 'STOP_LOSS_HIT')::int`,
       avgR: sql<number>`coalesce(avg(${signalsTable.realizedR}) filter (where ${signalsTable.exitAt} is not null), 0)::float8`,
       avgScore: sql<number>`coalesce(avg(${signalsTable.score}), 0)::float8`,
       avgHoldMs: sql<number>`coalesce(avg(extract(epoch from (${signalsTable.exitAt} - ${signalsTable.detectedAt})) * 1000) filter (where ${signalsTable.exitAt} is not null), 0)::float8`,

@@ -65,7 +65,7 @@ export async function GET() {
              trigger_price, stop_loss, tp1, tp2, tp3, rr_tp1, historical_win_rate, historical_sample_size,
              last_updated_at
       from signals
-      where status in ('SETUP_DETECTED','WAITING_FOR_TRIGGER','ENTRY_TRIGGERED','ACTIVE_SIGNAL','TP1_HIT','TP2_HIT')
+      where status in ('SETUP_DETECTED','ACTIVE_SIGNAL','TP1_HIT','TP2_HIT')
       order by symbol, score desc
     )
     select i.rank, i.symbol, i.base_coin, i.last_price as price, i.price_change_pct_24h as "change24h",

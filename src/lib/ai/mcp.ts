@@ -144,7 +144,7 @@ export const MCP_TOOLS: McpToolSchema[] = [
         rating: { type: "string", enum: ["A", "B", "C"] },
         direction: { type: "string", enum: ["LONG", "SHORT"] },
         presetId: { type: "string", enum: ["scalper", "intraday", "swing"] },
-        exchange: { type: "string", enum: ["BINANCE", "BYBIT", "OKX"] },
+        exchange: { type: "string", enum: ["PIONEX", "BINANCE", "BYBIT", "OKX"] },
         limit: { type: "number", default: 100 },
       },
       required: [],
@@ -163,7 +163,7 @@ export const MCP_TOOLS: McpToolSchema[] = [
       properties: {
         presetId: { type: "string", enum: ["scalper", "intraday", "swing"] },
         timeframe: { type: "string", enum: ["15m", "1h", "4h"] },
-        exchange: { type: "string", enum: ["BINANCE", "BYBIT", "OKX"] },
+        exchange: { type: "string", enum: ["PIONEX", "BINANCE", "BYBIT", "OKX"] },
       },
       required: [],
     },
@@ -390,7 +390,7 @@ const impls: Record<string, (args: Record<string, unknown>) => Promise<unknown>>
       rating: optEnum(args.rating, ["A", "B", "C"]),
       direction: optEnum(args.direction, ["LONG", "SHORT"]),
       presetId: optEnum(args.presetId, ["scalper", "intraday", "swing"]),
-      exchange: optEnum(args.exchange, ["BINANCE", "BYBIT", "OKX"]),
+      exchange: optEnum(args.exchange, ["PIONEX", "BINANCE", "BYBIT", "OKX"]),
       limit: num(args.limit, 100, 1, 500),
     });
   },
@@ -399,7 +399,7 @@ const impls: Record<string, (args: Record<string, unknown>) => Promise<unknown>>
     return ratingPerformance({
       presetId: optEnum(args.presetId, ["scalper", "intraday", "swing"]),
       timeframe: optEnum(args.timeframe, ["15m", "1h", "4h"]),
-      exchange: optEnum(args.exchange, ["BINANCE", "BYBIT", "OKX"]),
+      exchange: optEnum(args.exchange, ["PIONEX", "BINANCE", "BYBIT", "OKX"]),
     });
   },
 

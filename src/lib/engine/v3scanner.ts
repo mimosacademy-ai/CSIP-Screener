@@ -16,30 +16,34 @@
  *    by all three tasks for that pair
  *  - entry validity is evaluated with the live price, never by re-running indicators
  */
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, lt, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { scanJobs, scanTasks, signalIndicatorSnapshots, signals as signalsTable } from "@/db/schema";
+import { scanJobs, scanTasks, signalIndicatorSnapshots, signals as signalsTable, tfAnalyses } from "@/db/schema";
 import {
   type AppSettings,
   type Direction,
   type PresetConfig,
   type Timeframe,
+  OPEN_SIGNAL_STATUSES,
   STRATEGY_VERSION,
   TF_MS,
-  ratingForScore,
 } from "@/lib/config";
-import { getSettings } from "@/lib/settings";
-import { activePresetConfig, minRatingScore } from "./presets";
+import { activePresetConfig, activePresetId, getEffectiveSettings } from "./presets";
 import { analyzeMultiTimeframe, type MtfResult } from "./mtf";
-import { compareSignals, decideSignalForTimeframe } from "./signal";
-import { evaluateEntryValidity, type ValidityEvaluation } from "./validity";
-import { refreshUniverse, type UniverseRow } from "./universe";
-import { createAlert } from "./alerts";
+import { decideSignalForTimeframe, type CandidateEvaluation } from "./signal";
+import { planOf, stateOf, statusReason } from "./validity";
+import { historicalReference } from "./backtest";
+import { roundTripCostPct, stepTrade, type PriceBar, type TradeState } from "./trade";
+import { markHistoryOk, refreshUniverse, type UniverseRow } from "./universe";
+import { createAlert, type AlertType } from "./alerts";
 import { livePrice } from "@/lib/stream/priceHub";
 import { pooledMap } from "@/lib/providers/http";
 import { getProvider } from "@/lib/providers";
 
-const globalForV3 = globalThis as typeof globalThis & { __v3ScanRunning?: boolean };
+const globalForV3 = globalThis as typeof globalThis & {
+  __v3ScanRunning?: boolean;
+  __monitorPending?: Promise<MonitorCounts>;
+};
 
 export type V3ScanSummary = {
   jobId: number;
@@ -68,11 +72,17 @@ type SignalContext = {
   provider: string;
 };
 
+export type ScanOptions = { trigger?: string; maxPairs?: number; forceRefresh?: boolean };
+
 /**
  * Runs one full multi-timeframe scan.
  * `maxPairs` bounds the work; defaults to the configured universe size.
  */
-export async function runV3Scan(opts: { trigger?: string; maxPairs?: number; forceRefresh?: boolean } = {}): Promise<V3ScanSummary> {
+export function isScanRunning(): boolean {
+  return globalForV3.__v3ScanRunning === true;
+}
+
+export async function runV3Scan(opts: ScanOptions = {}): Promise<V3ScanSummary> {
   if (globalForV3.__v3ScanRunning) {
     const last = await db.select().from(scanJobs).orderBy(sql`${scanJobs.startedAt} desc`).limit(1);
     const j = last[0];
@@ -96,9 +106,16 @@ export async function runV3Scan(opts: { trigger?: string; maxPairs?: number; for
     };
   }
   globalForV3.__v3ScanRunning = true;
-  const startedAt = Date.now();
-  const settings = await getSettings();
-  const preset = await activePresetConfig();
+  try {
+    return await scanOnce(opts);
+  } finally {
+    globalForV3.__v3ScanRunning = false;
+  }
+}
+
+async function scanOnce(opts: ScanOptions): Promise<V3ScanSummary> {
+  const settings = await getEffectiveSettings();
+  const preset = activePresetConfig();
   const signalTfs = preset.signalTimeframes ?? settings.signalTimeframes;
 
   const errors: Array<{ symbol: string; timeframe: string; error: string }> = [];
@@ -151,6 +168,7 @@ export async function runV3Scan(opts: { trigger?: string; maxPairs?: number; for
   let failedTasks = 0;
   let completedPairs = 0;
   let signalsDetected = 0;
+  const scannedOk: string[] = [];
   const byRating: Record<string, number> = { A: 0, B: 0, C: 0, NONE: 0 };
 
   // Task rows are accumulated per pair and written in ONE batched statement; the
@@ -175,6 +193,7 @@ export async function runV3Scan(opts: { trigger?: string; maxPairs?: number; for
       score: patch.score,
       rating: patch.rating,
       entryStatus: patch.entryStatus,
+      detail: patch.detail,
       cached: patch.cached ?? false,
       durationMs: patch.durationMs,
       errorMessage: patch.ok ? null : (patch.error ?? "unknown error").slice(0, 400),
@@ -197,6 +216,7 @@ export async function runV3Scan(opts: { trigger?: string; maxPairs?: number; for
           score: r.score,
           rating: r.rating,
           entryStatus: r.entryStatus,
+          detail: r.detail,
           cached: r.cached,
           durationMs: r.durationMs,
           errorMessage: r.errorMessage,
@@ -238,6 +258,8 @@ export async function runV3Scan(opts: { trigger?: string; maxPairs?: number; for
 
     const ctx: SignalContext = { row, mtf, settings, preset, provider: mtf.provider || provider };
     let pairHadError = false;
+    await storeHigherFrames(row.symbol, mtf);
+    if (mtf.rows.length) scannedOk.push(row.symbol);
 
     for (const tf of signalTfs) {
       const taskStart = Date.now();
@@ -246,55 +268,24 @@ export async function runV3Scan(opts: { trigger?: string; maxPairs?: number; for
           symbol: row.symbol,
           tickSize: row.tickSize,
           pricePrecision: row.pricePrecision,
-        }, null);
+        });
         const rec = decision.recommended;
         const cached = (mtf as unknown as { _cached?: boolean })._cached === true;
-        if (decision.action === "WAIT" || !rec) {
-          bump(row.symbol, tf, {
-            ok: true,
-            signalAction: "WAIT",
-            score: decision.score,
-            rating: decision.rating,
-            entryStatus: null,
-            durationMs: Date.now() - taskStart,
-            cached,
-          });
-          byRating[decision.rating] = (byRating[decision.rating] ?? 0) + 1;
-          continue;
+        if (!rec) throw new Error((mtf as unknown as { failures?: string[] }).failures?.find((f) => f.startsWith(tf)) ?? "No candles");
+        let entryStatus: string | null = null;
+        if (decision.action !== "WAIT") {
+          const stored = await publishSignal(ctx, rec, tf);
+          if (stored === "NEW") signalsDetected++;
+          entryStatus = stored;
         }
-        const validity = evaluateEntryValidity(
-          {
-            direction: decision.action as Direction,
-            triggerPrice: rec.triggerPrice,
-            entryZoneLow: rec.entryZoneLow,
-            entryZoneHigh: rec.entryZoneHigh,
-            stopLoss: rec.stopLoss ?? rec.entryPrice,
-            tp1: rec.tp1,
-            tp2: rec.tp2,
-            tp3: rec.tp3,
-            invalidationLevel: rec.invalidationLevel,
-            entryPrice: rec.entryPrice,
-            entryStatus: "WAITING_FOR_ENTRY",
-            status: "SETUP_DETECTED",
-            triggerType: rec.triggerType,
-            entryTf: tf,
-            confirmedAtMs: mtf.analyses[tf]?.closeTimeMs ?? Date.now(),
-            detectedAtMs: Date.now(),
-            atr: rec.atr,
-          },
-          livePrice(row.symbol)?.price ?? null,
-          preset,
-          settings,
-        );
-        const stored = await persistV3Signal(ctx, decision, tf, validity, STRATEGY_VERSION, preset.id);
-        if (stored.isNew && decision.rating !== "NONE") signalsDetected++;
-        if (decision.rating !== "NONE") byRating[decision.rating] = (byRating[decision.rating] ?? 0) + 1;
+        byRating[decision.rating] = (byRating[decision.rating] ?? 0) + 1;
         bump(row.symbol, tf, {
           ok: true,
           signalAction: decision.action,
           score: decision.score,
           rating: decision.rating,
-          entryStatus: validity.entryStatus,
+          entryStatus,
+          detail: checklist(rec),
           durationMs: Date.now() - taskStart,
           cached,
         });
@@ -311,6 +302,9 @@ export async function runV3Scan(opts: { trigger?: string; maxPairs?: number; for
   });
 
   await flushTasks(true);
+  await markHistoryOk(scannedOk);
+  // A scan writes one checklist per pair and frame; a day of them is plenty.
+  await db.delete(scanTasks).where(lt(scanTasks.scanJobId, job.id - 288));
 
   const durationMs = Date.now() - t0;
   const status: V3ScanSummary["status"] = failedTasks === 0 ? "COMPLETED" : failedTasks >= totalTasks ? "FAILED" : "PARTIAL_FAILURE";
@@ -331,7 +325,6 @@ export async function runV3Scan(opts: { trigger?: string; maxPairs?: number; for
     })
     .where(eq(scanJobs.id, job.id));
 
-  globalForV3.__v3ScanRunning = false;
   return {
     jobId: job.id,
     runId: null,
@@ -352,167 +345,164 @@ export async function runV3Scan(opts: { trigger?: string; maxPairs?: number; for
   };
 }
 
-/* ------------------------------------------------------------------ *
- * Signal persistence (incremental, deduplicated)
- * ------------------------------------------------------------------ */
-
-function signalIdFor(row: UniverseRow, tf: string, direction: string, candleOpenMs: number, presetId: string) {
-  return `${row.exchange}-${row.symbol}-${tf}-${direction}-${presetId}-${candleOpenMs}`;
+/** What the setup board shows for one pair and timeframe. */
+function checklist(c: CandidateEvaluation) {
+  return {
+    direction: c.direction,
+    setup: c.setup,
+    price: c.entryPrice,
+    gates: c.gates,
+    stopLoss: c.stopLoss,
+    tp3: Number.isFinite(c.tp3) ? c.tp3 : null,
+    netRr: c.netRr,
+  };
 }
 
-type PersistResult = { isNew: boolean; signalId: string; validity: ValidityEvaluation };
+/** Keeps the 1D and 4H readings the market matrix shows. */
+async function storeHigherFrames(symbol: string, mtf: MtfResult) {
+  const rows = mtf.rows
+    .filter((r) => r.tf === "1d" || r.tf === "4h")
+    .map((r) => ({
+      symbol,
+      tf: r.tf,
+      candleOpenTimeMs: r.openTimeMs,
+      direction: r.direction,
+      score: r.score,
+      indicators: { ema200: r.ema200, smc: r.smc, vuManChu: r.vuManChu, asi: r.asi, macd: r.macd, atr: r.atr },
+      provider: mtf.provider,
+    }));
+  if (!rows.length) return;
+  await db
+    .insert(tfAnalyses)
+    .values(rows)
+    .onConflictDoUpdate({
+      target: [tfAnalyses.symbol, tfAnalyses.tf, tfAnalyses.candleOpenTimeMs],
+      set: { direction: sql`excluded.direction`, score: sql`excluded.score`, indicators: sql`excluded.indicators`, provider: sql`excluded.provider`, computedAt: new Date() },
+    });
+}
 
-async function persistV3Signal(
-  ctx: SignalContext,
-  decision: ReturnType<typeof decideSignalForTimeframe>,
-  tf: Timeframe,
-  validity: ValidityEvaluation,
-  strategyVersion: string,
-  presetId: string,
-): Promise<PersistResult> {
+/* ------------------------------------------------------------------ *
+ * Publishing
+ * ------------------------------------------------------------------ */
+
+/**
+ * Stores a passing setup once. The ID comes from the candle that carried the SMC
+ * signal, so rescans of the same setup never create a second signal, and published
+ * levels never change.
+ */
+async function publishSignal(ctx: SignalContext, rec: CandidateEvaluation, tf: Timeframe): Promise<"NEW" | "PUBLISHED" | "POSITION_OPEN"> {
   const { row, mtf, settings, preset } = ctx;
-  const rec = decision.recommended!;
   const analysis = mtf.analyses[tf];
-  const direction = decision.action as Direction;
-  const id = signalIdFor(row, tf, direction, analysis.openTimeMs, presetId);
+  const direction = rec.direction;
+  const id = `${row.exchange}-${row.symbol}-${tf}-${direction}-${activePresetId()}-${rec.anchorMs}`;
+
+  const existing = await db
+    .select({ signalId: signalsTable.signalId })
+    .from(signalsTable)
+    .where(
+      sql`${signalsTable.signalId} = ${id} or (${signalsTable.symbol} = ${row.symbol} and ${signalsTable.entryTf} = ${tf} and ${inArray(signalsTable.status, OPEN_SIGNAL_STATUSES)})`,
+    );
+  if (existing.some((e) => e.signalId === id)) return "PUBLISHED";
+  // One position per pair and timeframe, as in the backtest.
+  if (existing.length) return "POSITION_OPEN";
+
   const now = new Date();
-
-  // ---- dedup: one row per unchanged setup; refresh lifecycle otherwise ----
-  const existing = await db.select().from(signalsTable).where(eq(signalsTable.signalId, id)).limit(1);
-
-  const minScore = minRatingScore(preset);
-  const rating = decision.rating;
-  const actionable = rating !== "NONE" && decision.score >= Math.min(minScore, settings.minScore);
-
-  const values = {
-    signalId: id,
-    symbol: row.symbol,
-    exchange: row.exchange,
-    provider: ctx.provider,
-    marketType: "USDT_PERPETUAL_LINEAR",
-    direction,
-    entryTf: tf,
-    status: "SETUP_DETECTED",
-    candleOpenTimeMs: analysis.openTimeMs,
-    detectedAt: now,
-    confirmedAt: now,
-    lastUpdatedAt: now,
-    triggerType: rec.triggerType,
-    triggerPrice: rec.triggerPrice,
-    entryZoneLow: rec.entryZoneLow,
-    entryZoneHigh: rec.entryZoneHigh,
-    entryPrice: rec.entryPrice,
-    currentPrice: validity.currentPrice,
-    stopLoss: rec.stopLoss ?? rec.entryPrice,
-    invalidationLevel: rec.invalidationLevel ?? rec.stopLoss ?? rec.entryPrice,
-    tp1: rec.tp1,
-    tp2: rec.tp2,
-    tp3: rec.tp3,
-    rrTp1: rec.rrTp1,
-    rrTp2: rec.rrTp2,
-    rrTp3: rec.rrTp3,
-    riskPerUnit: Math.abs(rec.entryPrice - (rec.stopLoss ?? rec.entryPrice)),
-    slSource: rec.slSource,
-    indicators: {
+  const confirmedMs = analysis.closeTimeMs + 1;
+  const history = await historicalReference(row.symbol, direction, tf);
+  const stop = rec.stopLoss as number;
+  const inserted = await db
+    .insert(signalsTable)
+    .values({
+      signalId: id,
+      symbol: row.symbol,
+      exchange: row.exchange,
+      provider: ctx.provider,
+      marketType: "USDT_PERPETUAL_LINEAR",
+      direction,
       entryTf: tf,
-      ema200: analysis.ema200,
-      atr: analysis.atr,
-      smc: analysis.smc,
-      vuManChu: analysis.vuManChu,
-      asi: analysis.asi,
-      macd: analysis.macd,
-      validity: {
-        entryDistancePct: validity.entryDistancePct,
-        entryDistanceAtr: validity.entryDistanceAtr,
-        toleranceAtr: preset.entryToleranceAtr,
-        tolerancePct: validity.tolerancePct,
+      status: "SETUP_DETECTED",
+      entryStatus: "WAITING_FOR_ENTRY",
+      presetId: activePresetId(),
+      strategyVersion: STRATEGY_VERSION,
+      candleOpenTimeMs: analysis.openTimeMs,
+      anchorTimeMs: rec.anchorMs,
+      detectedAt: now,
+      confirmedAt: new Date(confirmedMs),
+      expiresAt: new Date(confirmedMs + settings.entryExpiryCandles * TF_MS[tf]),
+      lastUpdatedAt: now,
+      triggerType: rec.triggerType,
+      triggerPrice: rec.triggerPrice,
+      entryZoneLow: rec.entryZoneLow,
+      entryZoneHigh: rec.entryZoneHigh,
+      currentPrice: livePrice(row.symbol)?.price ?? null,
+      stopLoss: stop,
+      invalidationLevel: rec.invalidationLevel ?? stop,
+      tp1: rec.tp1,
+      tp2: rec.tp2,
+      tp3: rec.tp3,
+      rrTp1: rec.rrTp1,
+      rrTp2: rec.rrTp2,
+      rrTp3: rec.rrTp3,
+      netRr: rec.netRr,
+      riskPerUnit: Math.abs(rec.triggerPrice - stop),
+      slSource: rec.slSource,
+      indicators: {
+        entryTf: tf,
+        ema200: analysis.ema200,
+        atr: analysis.atr,
+        smc: analysis.smc,
+        vuManChu: analysis.vuManChu,
+        asi: analysis.asi,
+        macd: analysis.macd,
       },
-    },
-    scoreBreakdown: rec.breakdown,
-    gates: rec.gates,
-    reasons: rec.reasons,
-    mtf: mtf.rows.map((r) => ({ tf: r.tf, direction: r.direction, score: r.score, ema200: r.ema200.direction })),
-    score: decision.score,
-    rating,
-    historicalWinRate: null,
-    historicalSampleSize: null,
-    historicalPeriodDays: settings.backtestPeriodDays,
-    historicalReference: { source: "none", note: "BACKTEST PENDING" },
-  };
+      scoreBreakdown: rec.breakdown,
+      gates: rec.gates,
+      reasons: rec.reasons,
+      mtf: mtf.rows.map((r) => ({ tf: r.tf, direction: r.direction, score: r.score, ema200: r.ema200.direction })),
+      score: rec.score,
+      rating: rec.rating,
+      historicalWinRate: history?.winRate ?? null,
+      historicalSampleSize: history?.sampleSize ?? null,
+      historicalPeriodDays: history?.periodDays ?? settings.backtestPeriodDays,
+      historicalReference: history
+        ? { source: "backtest_results", note: "Replay of this pair, direction and timeframe" }
+        : { source: "none", note: "Not backtested yet" },
+    })
+    .onConflictDoNothing({ target: signalsTable.signalId })
+    .returning({ id: signalsTable.id });
+  if (!inserted.length) return "PUBLISHED";
 
-  if (existing.length) {
-    await db
-      .update(signalsTable)
-      .set({
-        triggerPrice: values.triggerPrice,
-        entryZoneLow: values.entryZoneLow,
-        entryZoneHigh: values.entryZoneHigh,
-        stopLoss: values.stopLoss,
-        invalidationLevel: values.invalidationLevel,
-        tp1: values.tp1,
-        tp2: values.tp2,
-        tp3: values.tp3,
-        rrTp1: values.rrTp1,
-        rrTp2: values.rrTp2,
-        rrTp3: values.rrTp3,
-        riskPerUnit: values.riskPerUnit,
-        slSource: values.slSource,
-        indicators: values.indicators,
-        scoreBreakdown: values.scoreBreakdown,
-        gates: values.gates,
-        reasons: values.reasons,
-        mtf: values.mtf,
-        score: values.score,
-        rating: values.rating,
-        currentPrice: validity.currentPrice,
-        lastUpdatedAt: now,
-      })
-      .where(eq(signalsTable.id, existing[0].id));
-    return { isNew: false, signalId: id, validity };
-  }
-
-  // Only store a record when it is a genuine rated setup (score >= 50) or a
-  // documented WAIT for transparency of low-confidence timeframes.
-  if (!actionable && decision.score < 50) {
-    return { isNew: false, signalId: id, validity };
-  }
-
-  await db.insert(signalsTable).values(values).onConflictDoNothing({ target: signalsTable.signalId });
-  await storeIndicatorSnapshots(id, analysis, rec.direction, decision.score, rec.gates, strategyVersion, ctx.provider);
-
-  if (actionable) {
+  await storeIndicatorSnapshots(id, analysis, rec, STRATEGY_VERSION);
+  if (settings.alerts.enabled && rec.score >= settings.minScore) {
     await createAlert({
-      type: decision.score >= 80 ? (direction === "LONG" ? "NEW_A_PLUS_LONG" as never : "NEW_A_PLUS_SHORT" as never) : "NEW_SIGNAL",
-      title: `${rating} ${direction} · ${row.symbol} ${tf.toUpperCase()} (${preset.name})`,
-      message: `Score ${decision.score}/100 · ${rec.triggerType} trigger ${rec.triggerPrice} · SL ${rec.stopLoss} · TP1 ${rec.tp1} · ${validity.reason}`,
+      type: rec.rating === "A" ? (direction === "LONG" ? "NEW_A_PLUS_LONG" : "NEW_A_PLUS_SHORT") : "NEW_SIGNAL",
+      title: `${direction} ${row.symbol} ${tf.toUpperCase()}, score ${rec.score}`,
+      message: `Entry ${rec.entryZoneLow} to ${rec.entryZoneHigh}. Stop ${stop}. TP ${rec.tp1} / ${rec.tp2} / ${rec.tp3}. ${preset.name} preset.`,
       symbol: row.symbol,
       signalId: id,
-      severity: decision.score >= 80 ? "success" : "info",
-      payload: { score: decision.score, rating, tf, preset: preset.id, entryStatus: validity.entryStatus },
+      severity: rec.rating === "A" ? "success" : "info",
+      payload: { score: rec.score, rating: rec.rating, tf, preset: activePresetId() },
     });
   }
-  return { isNew: true, signalId: id, validity };
+  return "NEW";
 }
 
 /** Stores the per-indicator snapshot so the trigger analysis is auditable forever. */
 async function storeIndicatorSnapshots(
   signalId: string,
-  analysis: NonNullable<MtfResult["analyses"][string]>,
-  direction: Direction,
-  score: number,
-  gates: Array<{ name: string; pass: boolean; reason: string }>,
+  analysis: MtfResult["analyses"][string],
+  rec: CandidateEvaluation,
   strategyVersion: string,
-  provider: string,
 ) {
-  const want = direction === "LONG" ? "BULLISH" : "BEARISH";
-  const conf = (d: string) => (d === want ? "CONFIRMED" : d === (want === "BULLISH" ? "BEARISH" : "BULLISH") ? "FAILED" : "PENDING");
+  // The status recorded is the strategy's own verdict for that indicator.
+  const verdict = (prefix: string) => (rec.gates.find((g) => g.name.startsWith(prefix))?.pass ? "CONFIRMED" : "FAILED");
   const rows = [
     {
       signalId,
       indicatorName: "ultimate_smc",
       direction: analysis.smc.direction,
       indicatorValue: analysis.smc.marketTrend,
-      confirmationStatus: conf(analysis.smc.direction),
+      confirmationStatus: verdict("Ultimate SMC"),
       rawValue: analysis.smc as unknown as Record<string, unknown>,
     },
     {
@@ -520,7 +510,7 @@ async function storeIndicatorSnapshots(
       indicatorName: "vumanchu_wavetrend",
       direction: analysis.vuManChu.direction,
       indicatorValue: analysis.vuManChu.wt2,
-      confirmationStatus: conf(analysis.vuManChu.direction),
+      confirmationStatus: verdict("VuManChu"),
       rawValue: analysis.vuManChu as unknown as Record<string, unknown>,
     },
     {
@@ -528,7 +518,7 @@ async function storeIndicatorSnapshots(
       indicatorName: "ema200",
       direction: analysis.ema200.direction,
       indicatorValue: analysis.ema200.value,
-      confirmationStatus: analysis.ema200.direction === want ? "CONFIRMED" : "FAILED",
+      confirmationStatus: verdict("EMA"),
       rawValue: analysis.ema200 as unknown as Record<string, unknown>,
     },
     {
@@ -536,7 +526,7 @@ async function storeIndicatorSnapshots(
       indicatorName: "asi10",
       direction: analysis.asi.direction,
       indicatorValue: analysis.asi.asiSmooth,
-      confirmationStatus: conf(analysis.asi.direction),
+      confirmationStatus: verdict("ASI"),
       rawValue: analysis.asi as unknown as Record<string, unknown>,
     },
     {
@@ -544,7 +534,7 @@ async function storeIndicatorSnapshots(
       indicatorName: "macd",
       direction: analysis.macd.direction,
       indicatorValue: analysis.macd.macd,
-      confirmationStatus: conf(analysis.macd.direction),
+      confirmationStatus: verdict("MACD"),
       rawValue: analysis.macd as unknown as Record<string, unknown>,
     },
     {
@@ -552,7 +542,7 @@ async function storeIndicatorSnapshots(
       indicatorName: "atr14",
       direction: "VOLATILITY",
       indicatorValue: analysis.atr.value,
-      confirmationStatus: Number.isFinite(analysis.atr.pctOfPrice) ? "CONFIRMED" : "FAILED",
+      confirmationStatus: verdict("ATR"),
       rawValue: analysis.atr as unknown as Record<string, unknown>,
     },
   ];
@@ -562,117 +552,124 @@ async function storeIndicatorSnapshots(
     .insert(signalIndicatorSnapshots)
     .values(rows.map((r) => ({ ...r, strategyVersion })))
     .onConflictDoNothing({ target: [signalIndicatorSnapshots.signalId, signalIndicatorSnapshots.indicatorName] });
-  void score;
-  void gates;
-  void provider;
 }
 
 /* ------------------------------------------------------------------ *
- * Live validity monitoring (price-driven, no indicator recompute)
+ * Live monitoring
  * ------------------------------------------------------------------ */
 
-const openStatuses = [
-  "SETUP_DETECTED",
-  "WAITING_FOR_ENTRY",
-  "VALID_ENTRY",
-  "TRIGGERED",
-  "ACTIVE",
-  "TP1_HIT",
-  "TP2_HIT",
-] as string[];
+type SignalRecord = typeof signalsTable.$inferSelect;
 
-/** Re-evaluates entry validity for every open signal using cached live prices. */
-export async function monitorEntryValidity(settings?: AppSettings, preset?: PresetConfig) {
-  const s = settings ?? (await getSettings());
-  const p = preset ?? (await activePresetConfig());
-  const open = await db.select().from(signalsTable).where(inArray(signalsTable.status, openStatuses)).limit(600);
-  const counts = { checked: 0, changed: 0, missed: 0, expired: 0, invalidated: 0, triggered: 0, tp: 0, sl: 0 };
+/** Longer than this without an update means price moves were missed. */
+const CATCH_UP_AFTER_MS = 90_000;
+const LIVE_PRICE_MAX_AGE_MS = 60_000;
+
+/** 5-minute candles that closed while the signal was not being watched. */
+async function missedBars(sig: SignalRecord, now: number): Promise<PriceBar[]> {
+  const since = sig.lastUpdatedAt.getTime();
+  if (now - since < CATCH_UP_AFTER_MS) return [];
+  const step = TF_MS["5m"];
+  const start = Math.ceil(since / step) * step;
+  const limit = Math.floor((now - start) / step);
+  if (limit < 1) return [];
+  const provider = await getProvider();
+  // Levels belong to the exchange that produced them.
+  if (sig.provider && sig.provider !== provider.id) return [];
+  const candles = await provider.getKlines({ symbol: sig.symbol, tf: "5m", startMs: start, limit: Math.min(limit + 1, 9_000) });
+  return candles
+    .filter((c) => c.openTimeMs >= start && c.closeTimeMs < now)
+    .map((c) => ({ openMs: c.openTimeMs, closeMs: c.closeTimeMs, open: c.open, high: c.high, low: c.low, close: c.close }));
+}
+
+function alertFor(st: TradeState): { type: AlertType; severity: "success" | "info" | "warning" | "critical" } | null {
+  switch (st.status) {
+    case "ACTIVE":
+      return { type: "ENTRY_TRIGGER", severity: "info" };
+    case "TP1_HIT":
+    case "TP2_HIT":
+    case "TP3_HIT":
+      return { type: st.status, severity: "success" };
+    case "STOP_LOSS_HIT":
+      return { type: "STOP_LOSS_HIT", severity: "critical" };
+    case "INVALIDATED":
+      return { type: "SIGNAL_INVALIDATED", severity: "warning" };
+    case "MISSED_ENTRY":
+    case "EXPIRED":
+      return { type: "SIGNAL_EXPIRED", severity: "info" };
+    default:
+      return null;
+  }
+}
+
+export type MonitorCounts = { checked: number; changed: number; noPrice: number; errors: number };
+
+/** Advances every open signal with the candles it missed, then with the live price. */
+export function monitorEntryValidity(settings?: AppSettings): Promise<MonitorCounts> {
+  // The scheduler and API requests share one pass, so no transition is handled twice.
+  globalForV3.__monitorPending ??= monitorOnce(settings).finally(() => {
+    globalForV3.__monitorPending = undefined;
+  });
+  return globalForV3.__monitorPending;
+}
+
+async function monitorOnce(settings?: AppSettings): Promise<MonitorCounts> {
+  const s = settings ?? (await getEffectiveSettings());
+  const cost = roundTripCostPct(s);
+  const open = await db.select().from(signalsTable).where(inArray(signalsTable.status, OPEN_SIGNAL_STATUSES));
+  const counts = { checked: 0, changed: 0, noPrice: 0, errors: 0 };
   for (const sig of open) {
-    counts.checked++;
+    const now = Date.now();
     const lp = livePrice(sig.symbol);
-    const atr = (sig.indicators as { atr?: { value?: number } })?.atr?.value ?? null;
-    const step = TF_MS[sig.entryTf as Timeframe];
-    const confirmedMs = sig.confirmedAt ? new Date(sig.confirmedAt).getTime() : new Date(sig.detectedAt).getTime();
-    const v = evaluateEntryValidity(
-      {
-        direction: sig.direction as Direction,
-        triggerPrice: sig.triggerPrice,
-        entryZoneLow: sig.entryZoneLow,
-        entryZoneHigh: sig.entryZoneHigh,
-        stopLoss: sig.stopLoss,
-        tp1: sig.tp1,
-        tp2: sig.tp2,
-        tp3: sig.tp3,
-        invalidationLevel: sig.invalidationLevel,
-        entryPrice: sig.entryPrice,
-        entryStatus: sig.entryStatus ?? sig.status,
-        status: sig.status,
-        triggerType: sig.triggerType as "BREAKOUT" | "PULLBACK",
-        entryTf: sig.entryTf as Timeframe,
-        confirmedAtMs: confirmedMs,
-        detectedAtMs: new Date(sig.detectedAt).getTime(),
-        atr: atr ?? Math.abs(sig.triggerPrice - sig.stopLoss) / (p.slAtrBuffer || 0.5),
-      },
-      lp?.price ?? null,
-      p,
-      s,
-      { priceStale: lp ? Date.now() - lp.updatedAt > 30_000 : true, now: Date.now() },
-    );
-    const nextStatus = v.entryStatus === "TRIGGERED" ? "ACTIVE" : v.entryStatus;
-    if (nextStatus !== (sig.entryStatus ?? sig.status) || sig.status !== nextStatus) {
-      counts.changed++;
-      if (nextStatus === "MISSED_ENTRY") counts.missed++;
-      if (nextStatus === "EXPIRED") counts.expired++;
-      if (nextStatus === "INVALIDATED") counts.invalidated++;
-      if (nextStatus === "ACTIVE") counts.triggered++;
-      if (["TP1_HIT", "TP2_HIT", "TP3_HIT"].includes(nextStatus)) counts.tp++;
-      if (nextStatus === "STOP_LOSS_HIT") counts.sl++;
+    if (!lp || now - lp.updatedAt > LIVE_PRICE_MAX_AGE_MS) {
+      counts.noPrice++; // left untouched, so the gap is filled from candles later
+      continue;
+    }
+    counts.checked++;
+    try {
+      const plan = planOf(sig, s);
+      const before = stateOf(sig);
+      let st = before;
+      const hits: Partial<Record<"tp1HitAt" | "tp2HitAt" | "tp3HitAt" | "slHitAt", Date>> = {};
+      for (const bar of [...(await missedBars(sig, now)), { openMs: now, closeMs: now, open: lp.price, high: lp.price, low: lp.price, close: lp.price }]) {
+        const next = stepTrade(plan, st, bar, cost);
+        for (let k = st.tpHit; k < next.tpHit; k++) hits[(["tp1HitAt", "tp2HitAt", "tp3HitAt"] as const)[k as 0 | 1 | 2]] = new Date(bar.closeMs);
+        if (next.status === "STOP_LOSS_HIT" && st.status !== next.status) hits.slHitAt = new Date(bar.closeMs);
+        st = next;
+      }
+      const changed = st.status !== before.status || st.phase !== before.phase;
       await db
         .update(signalsTable)
         .set({
-          entryStatus: nextStatus,
-          status: nextStatus === "ACTIVE" ? "ACTIVE_SIGNAL" : nextStatus,
-          currentPrice: v.currentPrice,
-          lastUpdatedAt: new Date(),
-          exitReason: ["MISSED_ENTRY", "EXPIRED", "INVALIDATED", "STOP_LOSS_HIT"].includes(nextStatus) ? v.reason : sig.exitReason,
-          exitAt: ["MISSED_ENTRY", "EXPIRED", "INVALIDATED", "STOP_LOSS_HIT"].includes(nextStatus) ? new Date() : sig.exitAt,
-          realizedR:
-            nextStatus === "STOP_LOSS_HIT"
-              ? -1
-              : nextStatus === "TP1_HIT"
-                ? sig.rrTp1
-                : nextStatus === "TP2_HIT"
-                  ? sig.rrTp2
-                  : nextStatus === "TP3_HIT"
-                    ? sig.rrTp3
-                    : sig.realizedR,
+          entryStatus: st.status,
+          status: st.phase === "PENDING" ? "SETUP_DETECTED" : st.status === "ACTIVE" ? "ACTIVE_SIGNAL" : st.status,
+          entryPrice: st.fill,
+          triggeredAt: st.filledMs === null ? null : new Date(st.filledMs),
+          currentPrice: lp.price,
+          maxFavorableR: st.mfe,
+          maxAdverseR: st.mae,
+          exitAt: st.closedMs === null ? null : new Date(st.closedMs),
+          exitPrice: st.exit,
+          realizedR: st.r,
+          exitReason: st.phase === "CLOSED" ? statusReason(st.status) : null,
+          lastUpdatedAt: new Date(now),
+          ...hits,
         })
         .where(eq(signalsTable.id, sig.id));
-      if (nextStatus === "MISSED_ENTRY" || nextStatus === "INVALIDATED") {
+      if (!changed) continue;
+      counts.changed++;
+      const a = alertFor(st);
+      if (a && s.alerts.enabled) {
         await createAlert({
-          type: nextStatus === "MISSED_ENTRY" ? "SIGNAL_EXPIRED" : "SIGNAL_INVALIDATED",
-          title: `${nextStatus.replace(/_/g, " ")} · ${sig.symbol} ${sig.direction} ${sig.entryTf.toUpperCase()}`,
-          message: v.reason,
+          ...a,
+          title: `${sig.symbol} ${sig.direction} ${sig.entryTf.toUpperCase()}: ${st.status.replace(/_/g, " ").toLowerCase()}`,
+          message: statusReason(st.status) + (st.r === null ? "" : ` Result ${st.r >= 0 ? "+" : ""}${st.r.toFixed(2)}R.`),
           symbol: sig.symbol,
           signalId: sig.signalId,
-          severity: nextStatus === "MISSED_ENTRY" ? "warning" : "critical",
-          payload: { entryDistancePct: v.entryDistancePct, entryDistanceAtr: v.entryDistanceAtr, ageBars: v.ageBars },
         });
       }
-      if (["TP1_HIT", "TP2_HIT", "TP3_HIT", "STOP_LOSS_HIT"].includes(nextStatus)) {
-        await createAlert({
-          type: nextStatus === "STOP_LOSS_HIT" ? "STOP_LOSS_HIT" : "TP1_HIT",
-          title: `${nextStatus.replace(/_/g, " ")} · ${sig.symbol} ${sig.direction} ${sig.entryTf.toUpperCase()}`,
-          message: v.reason,
-          symbol: sig.symbol,
-          signalId: sig.signalId,
-          severity: nextStatus === "STOP_LOSS_HIT" ? "critical" : "success",
-        });
-      }
-    } else {
-      await db.update(signalsTable).set({ currentPrice: v.currentPrice, lastUpdatedAt: new Date() }).where(eq(signalsTable.id, sig.id));
+    } catch {
+      counts.errors++; // retried on the next pass; lastUpdatedAt is unchanged
     }
-    void step;
   }
   return counts;
 }
@@ -707,7 +704,6 @@ export async function scanProgress() {
   const successfulTasks = a.completed;
   const failedTasks = a.failed;
   const consistent = successfulTasks + failedTasks === completedTasks && completedTasks + a.pending + a.processing === totalTasks;
-  const pending = Math.max(0, job.totalTasks - job.completedTasks);
   return {
     jobId: job.id,
     runId: job.runId,
@@ -747,4 +743,3 @@ export async function processingSymbols(): Promise<string[]> {
   return rows.map((r) => r.symbol);
 }
 
-export { ratingForScore, compareSignals, getProvider };

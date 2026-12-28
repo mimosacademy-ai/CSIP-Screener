@@ -9,7 +9,7 @@
 import { DEFAULT_SETTINGS, type AppSettings, type Timeframe } from "./config";
 
 const TIMEFRAMES: Timeframe[] = ["5m", "15m", "1h", "4h", "1d"];
-const EXCHANGES = ["BINANCE", "BYBIT", "OKX"];
+const EXCHANGES = ["PIONEX", "BINANCE", "BYBIT", "OKX"];
 
 function num(v: unknown, min: number, max: number, def: number): number {
   const n = typeof v === "number" ? v : Number(v);
@@ -56,7 +56,7 @@ export function sanitizeSettingsPatch(input: unknown): { patch: SettingsPatch; r
 
   if (allow("exchange")) {
     if (EXCHANGES.includes(String(src.exchange))) patch.exchange = src.exchange as AppSettings["exchange"];
-    else rejected.push("exchange must be BINANCE, BYBIT or OKX");
+    else rejected.push("exchange must be PIONEX, BINANCE, BYBIT or OKX");
   }
   if (allow("allowProviderFailover")) patch.allowProviderFailover = bool(src.allowProviderFailover, d.allowProviderFailover);
   if (allow("universeSize")) patch.universeSize = Math.round(num(src.universeSize, 10, 500, d.universeSize));
@@ -77,7 +77,22 @@ export function sanitizeSettingsPatch(input: unknown): { patch: SettingsPatch; r
   if (allow("maxAtrPctOfPrice")) patch.maxAtrPctOfPrice = num(src.maxAtrPctOfPrice, 0.1, 50, d.maxAtrPctOfPrice);
   if (allow("minAtrPctOfPrice")) patch.minAtrPctOfPrice = num(src.minAtrPctOfPrice, 0, 5, d.minAtrPctOfPrice);
   if (allow("maxStopAtrMultiple")) patch.maxStopAtrMultiple = num(src.maxStopAtrMultiple, 0.5, 20, d.maxStopAtrMultiple);
-  if (allow("maxConflicts")) patch.maxConflicts = Math.round(num(src.maxConflicts, 0, 20, d.maxConflicts));
+  if (allow("minStopAtrMultiple")) patch.minStopAtrMultiple = num(src.minStopAtrMultiple, 0, 5, d.minStopAtrMultiple);
+  if (allow("maxHoldBars")) patch.maxHoldBars = Math.round(num(src.maxHoldBars, 4, 1000, d.maxHoldBars));
+  if (allow("feeRatePct")) patch.feeRatePct = num(src.feeRatePct, 0, 1, d.feeRatePct);
+  if (allow("slippagePct")) patch.slippagePct = num(src.slippagePct, 0, 1, d.slippagePct);
+  if (allow("fundingReservePct")) patch.fundingReservePct = num(src.fundingReservePct, 0, 1, d.fundingReservePct);
+  if (allow("confluence") && typeof src.confluence === "object" && src.confluence !== null) {
+    const c = src.confluence as Record<string, unknown>;
+    const b = d.confluence;
+    patch.confluence = {
+      smcWindowBars: Math.round(num(c.smcWindowBars, 0, 20, b.smcWindowBars)),
+      vmcWindowBars: Math.round(num(c.vmcWindowBars, 0, 50, b.vmcWindowBars)),
+      opposingDivergenceBars: Math.round(num(c.opposingDivergenceBars, 0, 20, b.opposingDivergenceBars)),
+      minConfirmations: Math.round(num(c.minConfirmations, 0, 3, b.minConfirmations)),
+      emaWarmupBars: Math.round(num(c.emaWarmupBars, 200, 499, b.emaWarmupBars)),
+    };
+  }
   if (allow("backtestPeriodDays")) patch.backtestPeriodDays = Math.round(num(src.backtestPeriodDays, 7, 365, d.backtestPeriodDays));
   if (allow("backtestEntryTf")) patch.backtestEntryTf = tf(src.backtestEntryTf, d.backtestEntryTf);
   if (allow("backtestConcurrency")) patch.backtestConcurrency = Math.round(num(src.backtestConcurrency, 1, 8, d.backtestConcurrency));
@@ -152,7 +167,7 @@ export function sanitizeSettingsPatch(input: unknown): { patch: SettingsPatch; r
     "exchange", "allowProviderFailover", "universeSize", "minTurnover24hUsd", "scanIntervalSeconds", "maxPairsPerScan",
     "scanConcurrency", "universeRefreshSeconds", "tickIntervalSeconds", "preferredTimeframe", "signalTimeframes",
     "emaPeriod", "atrPeriod", "minScore", "minRiskReward", "slAtrBuffer", "tpR", "maxAtrPctOfPrice", "minAtrPctOfPrice",
-    "maxStopAtrMultiple", "maxConflicts", "backtestPeriodDays", "backtestEntryTf", "backtestConcurrency",
+    "maxStopAtrMultiple", "minStopAtrMultiple", "maxHoldBars", "feeRatePct", "slippagePct", "fundingReservePct", "confluence", "backtestPeriodDays", "backtestEntryTf", "backtestConcurrency",
     "weights", "asi", "macd", "smc", "alerts",
   ]);
   for (const k of Object.keys(src)) {

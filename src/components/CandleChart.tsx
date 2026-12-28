@@ -199,7 +199,7 @@ export function CandleChart({
       </svg>
 
       {hc && (
-        <div className="panel-2 absolute left-3 top-3 px-3 py-2 text-[11px] leading-relaxed pointer-events-none" style={{ minWidth: 190 }}>
+        <div className="panel-2 absolute left-3 top-3 px-3 py-2 text-[13px] leading-relaxed pointer-events-none" style={{ minWidth: 190 }}>
           <div className="text-muted">{new Date(hc.openTimeMs).toISOString().replace("T", " ").slice(0, 16)} UTC</div>
           <div>
             O {fmt(hc.open)} · H {fmt(hc.high)}

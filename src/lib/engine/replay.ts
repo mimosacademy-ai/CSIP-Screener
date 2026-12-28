@@ -1,0 +1,272 @@
+/**
+ * Historical replay of the strategy. Pure: candles in, trades and statistics out.
+ *
+ * It calls the same evaluation (confluence.ts) and the same trade lifecycle
+ * (trade.ts) as the live scanner. A setup is judged on closed candles, higher
+ * frames contribute only candles already closed at that moment, and the earliest
+ * possible fill is the next candle's open.
+ */
+import { type AppSettings, type Direction, type Timeframe } from "@/lib/config";
+import { type CandleLike, closes, ema } from "@/lib/indicators/core";
+import { buildSeries, emaSideAt, evaluateConfluence, HTF_CONFIRMATION, planFrom, readLeg, type ConfluenceResult } from "./confluence";
+import { newTrade, roundTripCostPct, stepTrade, type TradeState } from "./trade";
+
+export type ReplayTrade = {
+  symbol: string;
+  direction: Direction;
+  signalMs: number;
+  entryMs: number;
+  exitMs: number;
+  entry: number;
+  stop: number;
+  tp: [number, number, number];
+  exit: number;
+  status: string;
+  tpHit: number;
+  r: number;
+  mfe: number;
+  mae: number;
+  score: number;
+  holdBars: number;
+  ambiguous: boolean;
+};
+
+/** How many SMC signals survived each condition in turn. */
+export type FunnelStep = { name: string; count: number };
+
+export type SliceStats = { trades: number; winRateTp1: number | null; avgR: number; profitFactor: number | null };
+export type Segment = SliceStats & { segment: number; fromMs: number; toMs: number };
+
+export type BacktestMetrics = {
+  /** Setups that passed every condition. */
+  totalSignals: number;
+  /** Setups that never filled. */
+  unfilled: number;
+  /** Trades still open when the data ends; not counted anywhere else. */
+  openAtEnd: number;
+  closedTrades: number;
+  wins: number;
+  losses: number;
+  timeExits: number;
+  winRateTp1: number | null;
+  winRateTp2: number | null;
+  winRateTp3: number | null;
+  /** 95% Wilson interval of the win rate, in percent. */
+  winRateRange: [number, number] | null;
+  avgR: number;
+  totalR: number;
+  profitFactor: number | null;
+  maxDrawdownR: number;
+  avgHoldBars: number;
+  maxConsecutiveWins: number;
+  maxConsecutiveLosses: number;
+  costPerTradePct: number;
+  byDirection: Record<Direction, SliceStats & { totalR: number }>;
+  inSample: SliceStats;
+  outOfSample: SliceStats;
+  segments: Segment[];
+  ambiguousCandles: number;
+  funnel: FunnelStep[];
+  assumptions: string[];
+};
+
+/** 95% Wilson score interval, in percent. */
+export function wilson(wins: number, n: number, z = 1.96): [number, number] | null {
+  if (n <= 0) return null;
+  const p = wins / n;
+  const denom = 1 + (z * z) / n;
+  const centre = p + (z * z) / (2 * n);
+  const margin = z * Math.sqrt((p * (1 - p)) / n + (z * z) / (4 * n * n));
+  return [Math.max(0, (centre - margin) / denom) * 100, Math.min(1, (centre + margin) / denom) * 100];
+}
+
+/** Gate names grouped into the funnel's steps, in order. */
+const FUNNEL: Array<{ name: string; ok: (r: ConfluenceResult) => boolean }> = [
+  { name: "Ultimate SMC signal", ok: (r) => gatePass(r, "Data") && gatePass(r, "Ultimate SMC") },
+  { name: "VuManChu agrees", ok: (r) => gatePass(r, "VuManChu") },
+  { name: "EMA, MACD, ASI and ATR confirm", ok: (r) => ["EMA", "MACD", "ASI", "ATR"].every((g) => gatePass(r, g)) },
+  { name: "Higher timeframes agree", ok: (r) => gatePass(r, "Higher timeframes") },
+  { name: "Stop, reward and score accepted", ok: (r) => r.pass },
+];
+function gatePass(r: ConfluenceResult, prefix: string): boolean {
+  return r.gates.filter((g) => g.name.startsWith(prefix)).every((g) => g.pass);
+}
+
+/** Side of EMA200 on the last higher-frame candle already closed at time `ms`. */
+export function htfSideLookup(candles: CandleLike[], s: AppSettings): (ms: number) => number {
+  const series = { candles, ema: ema(closes(candles), s.emaPeriod) };
+  let cursor = -1;
+  return (ms) => {
+    if (cursor >= 0 && candles[cursor].closeTimeMs > ms) cursor = -1;
+    while (cursor + 1 < candles.length && candles[cursor + 1].closeTimeMs <= ms) cursor++;
+    return cursor < 0 ? 0 : emaSideAt(series, cursor, s.confluence.emaWarmupBars);
+  };
+}
+
+export type ReplayInput = {
+  symbol: string;
+  tf: Timeframe;
+  candles: CandleLike[];
+  htf: Partial<Record<Timeframe, CandleLike[]>>;
+  settings: AppSettings;
+  /** Setups before this time are ignored; earlier candles only warm the indicators up. */
+  fromMs?: number;
+};
+
+export type ReplayResult = { trades: ReplayTrade[]; signals: number; unfilled: number; openAtEnd: number; funnel: FunnelStep[] };
+
+export function replay({ symbol, tf, candles, htf, settings: s, fromMs = 0 }: ReplayInput): ReplayResult {
+  const series = buildSeries(candles, s);
+  const sides = HTF_CONFIRMATION[tf].map((t) => ({ tf: t, at: htfSideLookup(htf[t] ?? [], s) }));
+  const cost = roundTripCostPct(s);
+  const trades: ReplayTrade[] = [];
+  const reached = new Map<string, number>(); // anchor -> furthest funnel step
+  const used = new Set<string>();
+  let signals = 0;
+  let unfilled = 0;
+  let openAtEnd = 0;
+  let busyUntil = -1;
+
+  for (let i = 1; i < candles.length; i++) {
+    if (candles[i].openTimeMs < fromMs) continue;
+    for (const direction of ["LONG", "SHORT"] as const) {
+      const leg = readLeg(series, i, direction, s);
+      if (leg.smc.anchorMs === null) continue;
+      const key = `${direction}:${leg.smc.anchorMs}`;
+      const htfNow = sides.map((x) => ({ tf: x.tf, side: x.at(candles[i].closeTimeMs) }));
+      const result = evaluateConfluence(leg, tf, htfNow, s);
+      let depth = 0;
+      while (depth < FUNNEL.length && FUNNEL[depth].ok(result)) depth++;
+      reached.set(key, Math.max(reached.get(key) ?? 0, depth));
+      // One position per pair and frame, one attempt per SMC signal.
+      if (!result.pass || used.has(key) || i <= busyUntil) continue;
+      used.add(key);
+      signals++;
+      const plan = planFrom(result, tf, candles[i].closeTimeMs + 1, s);
+      let st: TradeState = newTrade();
+      let j = i;
+      while (st.phase !== "CLOSED" && j + 1 < candles.length) {
+        j++;
+        const b = candles[j];
+        st = stepTrade(plan, st, { openMs: b.openTimeMs, closeMs: b.closeTimeMs, open: b.open, high: b.high, low: b.low, close: b.close }, cost);
+      }
+      busyUntil = j;
+      if (st.phase !== "CLOSED") {
+        openAtEnd++;
+      } else if (st.fill === null || st.r === null) {
+        unfilled++;
+      } else {
+        trades.push({
+          symbol, direction, signalMs: plan.confirmedMs, entryMs: st.filledMs as number, exitMs: st.closedMs as number,
+          entry: st.fill, stop: plan.stop, tp: plan.tp, exit: st.exit as number, status: st.status, tpHit: st.tpHit,
+          r: st.r, mfe: st.mfe, mae: st.mae, score: result.score, holdBars: j - i, ambiguous: st.ambiguous,
+        });
+      }
+    }
+  }
+  const depths = [...reached.values()];
+  return {
+    trades, signals, unfilled, openAtEnd,
+    funnel: FUNNEL.map((f, k) => ({ name: f.name, count: depths.filter((d) => d > k).length })),
+  };
+}
+
+const isWin = (t: ReplayTrade) => t.tpHit >= 1;
+const isLoss = (t: ReplayTrade) => t.status === "STOP_LOSS_HIT";
+
+function slice(list: ReplayTrade[]): SliceStats {
+  const wins = list.filter(isWin).length;
+  const decided = wins + list.filter(isLoss).length;
+  const up = list.reduce((a, t) => a + Math.max(0, t.r), 0);
+  const down = list.reduce((a, t) => a + Math.max(0, -t.r), 0);
+  return {
+    trades: list.length,
+    winRateTp1: decided ? (wins / decided) * 100 : null,
+    avgR: list.length ? (up - down) / list.length : 0,
+    // Undefined without a losing trade; reported as null rather than infinity.
+    profitFactor: down > 0 ? up / down : null,
+  };
+}
+
+export function summarize(run: ReplayResult, s: AppSettings, fromMs: number, toMs: number): BacktestMetrics {
+  const trades = [...run.trades].sort((a, b) => a.exitMs - b.exitMs);
+  const all = slice(trades);
+  const wins = trades.filter(isWin).length;
+  const losses = trades.filter(isLoss).length;
+  const decided = wins + losses;
+  let equity = 0;
+  let peak = 0;
+  let drawdown = 0;
+  let winRun = 0;
+  let lossRun = 0;
+  let maxWins = 0;
+  let maxLosses = 0;
+  for (const t of trades) {
+    equity += t.r;
+    peak = Math.max(peak, equity);
+    drawdown = Math.max(drawdown, peak - equity);
+    winRun = isWin(t) ? winRun + 1 : 0;
+    lossRun = isLoss(t) ? lossRun + 1 : 0;
+    maxWins = Math.max(maxWins, winRun);
+    maxLosses = Math.max(maxLosses, lossRun);
+  }
+  const cut = Math.floor(trades.length * 0.7);
+  const byDirection = (d: Direction) => {
+    const list = trades.filter((t) => t.direction === d);
+    return { ...slice(list), totalR: list.reduce((a, t) => a + t.r, 0) };
+  };
+  const step = (toMs - fromMs) / 4;
+  const segments = [0, 1, 2, 3].map((k) => {
+    const from = fromMs + k * step;
+    const to = k === 3 ? toMs + 1 : from + step;
+    return { segment: k + 1, ...slice(trades.filter((t) => t.signalMs >= from && t.signalMs < to)), fromMs: Math.round(from), toMs: Math.round(to) };
+  });
+  const share = (n: number) => (decided ? (trades.filter((t) => t.tpHit >= n).length / decided) * 100 : null);
+  return {
+    totalSignals: run.signals,
+    unfilled: run.unfilled,
+    openAtEnd: run.openAtEnd,
+    closedTrades: trades.length,
+    wins,
+    losses,
+    timeExits: trades.length - decided,
+    winRateTp1: all.winRateTp1,
+    winRateTp2: share(2),
+    winRateTp3: share(3),
+    winRateRange: wilson(wins, decided),
+    avgR: all.avgR,
+    totalR: equity,
+    profitFactor: all.profitFactor,
+    maxDrawdownR: drawdown,
+    avgHoldBars: trades.length ? trades.reduce((a, t) => a + t.holdBars, 0) / trades.length : 0,
+    maxConsecutiveWins: maxWins,
+    maxConsecutiveLosses: maxLosses,
+    costPerTradePct: roundTripCostPct(s),
+    byDirection: { LONG: byDirection("LONG"), SHORT: byDirection("SHORT") },
+    inSample: slice(trades.slice(0, cut)),
+    outOfSample: slice(trades.slice(cut)),
+    segments,
+    ambiguousCandles: trades.filter((t) => t.ambiguous).length,
+    funnel: run.funnel,
+    assumptions: [
+      "Setups are judged on closed candles; the earliest fill is the next candle's open.",
+      `A setup waits ${s.entryExpiryCandles} candles for price to trade in its entry zone, then expires.`,
+      "Half is closed at TP1 and the stop moves to entry; a quarter closes at TP2 and a quarter at TP3.",
+      "When one candle touches both the stop and a target, the stop counts first.",
+      `Costs per trade: ${roundTripCostPct(s).toFixed(2)}% of position size (fee ${s.feeRatePct}% and slippage ${s.slippagePct}% per side, funding ${s.fundingReservePct}%). These are estimates.`,
+      `One position at a time per pair and timeframe, held at most ${s.maxHoldBars} candles.`,
+      "Win means TP1 was reached before the stop. Time exits count towards R but not the win rate.",
+    ],
+  };
+}
+
+/** Joins runs of several pairs into one, for a combined summary. */
+export function mergeRuns(runs: ReplayResult[]): ReplayResult {
+  return {
+    trades: runs.flatMap((r) => r.trades),
+    signals: runs.reduce((a, r) => a + r.signals, 0),
+    unfilled: runs.reduce((a, r) => a + r.unfilled, 0),
+    openAtEnd: runs.reduce((a, r) => a + r.openAtEnd, 0),
+    funnel: FUNNEL.map((f, k) => ({ name: f.name, count: runs.reduce((a, r) => a + (r.funnel[k]?.count ?? 0), 0) })),
+  };
+}

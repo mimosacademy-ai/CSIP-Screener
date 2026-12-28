@@ -199,20 +199,15 @@ console.log("\n== VuManChu Cipher B ==");
   check("sellSignal requires cross AND overbought", v.sellSignal.every((b, i) => !b || (v.wtCross[i] && v.wtOverbought[i])));
   check("WT crossover count equals WT cross count", v.wtCrossUp.filter(Boolean).length + v.wtCrossDown.filter(Boolean).length <= v.wtCross.filter(Boolean).length + 1);
 
-  // Divergence confirmation delay: a pivot at index p must only be flagged at p+2
+  // fractalize() reports on the confirming bar, as in Pine: the pivot itself is 2 bars back.
   const wt2 = v.wt2;
-  const priceH = candles.map((x) => x.high);
-  const priceL = candles.map((x) => x.low);
-  const divs = findDivergences(wt2, priceH, priceL, 45, -65, true);
+  const divs = findDivergences(wt2, candles.map((x) => x.high), candles.map((x) => x.low), 45, -65, true);
   const fz = fractalize(wt2);
-  let pivotIdx = -1;
-  for (let i = 10; i < n - 10; i++) if (fz[i] === -1) { pivotIdx = i; break; }
-  if (pivotIdx >= 0) {
-    check(
-      "no divergence is emitted before pivot + 2 bars (no lookahead)",
-      divs.fractalBot.slice(0, pivotIdx + 2).every((x) => !x),
-    );
-    check("fractalize marks the pivot bar", fz[pivotIdx] === -1);
+  const confirm = fz.findIndex((x, i) => i >= 10 && x === -1);
+  if (confirm >= 0) {
+    const pivot = confirm - 2;
+    check("a bottom is reported 2 bars after its pivot", [pivot - 2, pivot - 1, pivot + 1, pivot + 2].every((i) => wt2[i] > wt2[pivot]));
+    check("no divergence bottom is reported off a confirming bar (no lookahead)", divs.fractalBot.every((x, i) => !x || fz[i] === -1));
   } else {
     check("no bottom pivot in synthetic series (skipped delay check)", true);
   }

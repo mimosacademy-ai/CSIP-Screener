@@ -1,9 +1,13 @@
 .nav-link {
-  padding: 5px 10px;
-  border-radius: 6px;
+  padding: 6px 10px;
+  border-radius: 4px;
   color: var(--muted);
+  white-space: nowrap;
 }
 .nav-link:hover {
-  background: #141a22;
   color: var(--text);
+}
+.nav-link[aria-current="page"] {
+  color: var(--text);
+  background: var(--panel-2);
 }

@@ -176,8 +176,8 @@ export function smcSeries(candles: CandleLike[], s: SmcSettings): SmcSeries {
     if (isNum(pivotLowVal[i])) lowBroken = false;
 
     const prevTrend = trend;
-    const bBOS = isNum(curSwingHigh) && crossUp[i] && !highBroken;
-    const sBOS = isNum(curSwingLow) && crossDown[i] && !lowBroken;
+    const bBOS = isNum(lastSwingHigh[i]) && crossUp[i] && !highBroken;
+    const sBOS = isNum(lastSwingLow[i]) && crossDown[i] && !lowBroken;
     bullBOS[i] = bBOS;
     bearBOS[i] = sBOS;
     bullCHoCH[i] = bBOS && prevTrend === -1;
@@ -190,7 +190,7 @@ export function smcSeries(candles: CandleLike[], s: SmcSettings): SmcSeries {
         side: "BULL",
         barIndex: i,
         openTimeMs: candles[i].openTimeMs,
-        price: curSwingHigh,
+        price: lastSwingHigh[i],
       });
     }
     if (sBOS) {
@@ -201,7 +201,7 @@ export function smcSeries(candles: CandleLike[], s: SmcSettings): SmcSeries {
         side: "BEAR",
         barIndex: i,
         openTimeMs: candles[i].openTimeMs,
-        price: curSwingLow,
+        price: lastSwingLow[i],
       });
     }
     marketTrend[i] = trend;
@@ -236,6 +236,9 @@ export function smcSeries(candles: CandleLike[], s: SmcSettings): SmcSeries {
     bullSweepActive[i] = bullSweepBar >= 0 && i - bullSweepBar <= s.sweepWindow;
     bearSweepActive[i] = bearSweepBar >= 0 && i - bearSweepBar <= s.sweepWindow;
   }
+
+  // Structure and sweeps are collected in two passes; consumers read "the last event".
+  events.sort((a, b) => a.barIndex - b.barIndex);
 
   // ---- fair value gaps ----
   const bullFVG = new Array<boolean>(n).fill(false);
@@ -284,24 +287,19 @@ export function smcSeries(candles: CandleLike[], s: SmcSettings): SmcSeries {
   const tp1 = nanArray(n);
   const tp2 = nanArray(n);
   const tp3 = nanArray(n);
-  let lastBullOB: Zone | null = null;
-  let lastBearOB: Zone | null = null;
-  let lastBullFVG: Zone | null = null;
-  let lastBearFVG: Zone | null = null;
 
   for (let i = 0; i < n; i++) {
     if (bullBOS[i]) {
       for (let k = 1; k <= s.obLookback && i - k >= 0; k++) {
         if (c[i - k] < o[i - k]) {
-          lastBullOB = {
+          zones.push({
             type: "BULL_OB",
             top: h[i - k],
             bottom: l[i - k],
             barIndex: i - k,
             openTimeMs: candles[i - k].openTimeMs,
             mitigated: false,
-          };
-          zones.push(lastBullOB);
+          });
           break;
         }
       }
@@ -309,21 +307,18 @@ export function smcSeries(candles: CandleLike[], s: SmcSettings): SmcSeries {
     if (bearBOS[i]) {
       for (let k = 1; k <= s.obLookback && i - k >= 0; k++) {
         if (c[i - k] > o[i - k]) {
-          lastBearOB = {
+          zones.push({
             type: "BEAR_OB",
             top: h[i - k],
             bottom: l[i - k],
             barIndex: i - k,
             openTimeMs: candles[i - k].openTimeMs,
             mitigated: false,
-          };
-          zones.push(lastBearOB);
+          });
           break;
         }
       }
     }
-    if (bullFVG[i]) lastBullFVG = zones[zones.length - 2] ?? null;
-    if (bearFVG[i]) lastBearFVG = zones[zones.length - 1] ?? null;
 
     const emaBullOK = !s.useEMAFilter || c[i] > emaSeries[i];
     const emaBearOK = !s.useEMAFilter || c[i] < emaSeries[i];
@@ -431,7 +426,7 @@ export function analyzeSmc(candles: CandleLike[], s: SmcSettings) {
   const bearFvg = [...full.zones].reverse().find((z) => z.type === "BEAR_FVG" && !z.mitigated) ?? null;
   const lastBullSweep = lastEventIdx((e) => e.kind === "SWEEP" && e.side === "BULL");
   const lastBearSweep = lastEventIdx((e) => e.kind === "SWEEP" && e.side === "BEAR");
-  const lastStructure = full.events.length ? full.events[full.events.length - 1] : null;
+  const lastStructure = lastEventIdx((e) => e.kind !== "SWEEP");
 
   const bullVotes: string[] = [];
   const bearVotes: string[] = [];
@@ -463,8 +458,8 @@ export function analyzeSmc(candles: CandleLike[], s: SmcSettings) {
     lastSwingLow: swingLow,
     bullSweepActive: full.bullSweepActive[i],
     bearSweepActive: full.bearSweepActive[i],
-    bullSweepLow: lastBullSweep ? lastBullSweep.price : null,
-    bearSweepHigh: lastBearSweep ? lastBearSweep.price : null,
+    bullSweepLow: full.bullSweepActive[i] && lastBullSweep ? lastBullSweep.price : null,
+    bearSweepHigh: full.bearSweepActive[i] && lastBearSweep ? lastBearSweep.price : null,
     lastStructure: lastStructure
       ? { kind: lastStructure.kind, side: lastStructure.side, openTimeMs: lastStructure.openTimeMs, price: lastStructure.price }
       : null,

@@ -3,7 +3,7 @@ import { getRegistry, getBinanceHealth, binanceTurnoverSource } from "@/lib/prov
 import { priceHubStats, tickPriceHub } from "@/lib/stream/priceHub";
 import { ensureScheduler, schedulerInfo } from "@/lib/engine/scheduler";
 import { db } from "@/db";
-import { scanRuns } from "@/db/schema";
+import { scanJobs } from "@/db/schema";
 import { desc, sql } from "drizzle-orm";
 
 export const dynamic = "force-dynamic";
@@ -15,11 +15,11 @@ export async function GET() {
   const reg = await getRegistry();
   const bin = getBinanceHealth();
   const hub = priceHubStats();
-  const [lastRun] = await db.select().from(scanRuns).orderBy(desc(scanRuns.startedAt)).limit(1);
+  const [lastRun] = await db.select().from(scanJobs).orderBy(desc(scanJobs.startedAt)).limit(1);
   const failures = await db
     .select({ n: sql<number>`count(*)::int` })
-    .from(scanRuns)
-    .where(sql`${scanRuns.pairsFailed} > 0`);
+    .from(scanJobs)
+    .where(sql`${scanJobs.failedTasks} > 0`);
   const now = Date.now();
   return NextResponse.json({
     providers: reg.reports,

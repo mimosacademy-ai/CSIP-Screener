@@ -3,10 +3,14 @@
  * 5M precision. Higher-timeframe candles are only used when CONFIRMED
  * (closeTimeMs <= now), so an incomplete HTF bar can never produce a signal.
  */
-import { TF_LABEL, type Timeframe } from "@/lib/config";
+import { TF_LABEL, type Direction, type Timeframe } from "@/lib/config";
 import { analyzeTimeframe, type TfAnalysis } from "@/lib/indicators";
 import { getCandles } from "./candles";
+import { buildSeries, emaSideAt, readLeg, type LegState } from "./confluence";
 import type { AppSettings } from "@/lib/config";
+
+/** Snapshot of one frame plus what the strategy needs from it. */
+export type FrameAnalysis = TfAnalysis & { legs: Record<Direction, LegState>; emaSide: number };
 
 export type MtfMatrixRow = {
   tf: Timeframe;
@@ -28,7 +32,7 @@ export type MtfMatrixRow = {
 
 export type MtfResult = {
   rows: MtfMatrixRow[];
-  analyses: Record<string, TfAnalysis>;
+  analyses: Record<string, FrameAnalysis>;
   alignment: {
     longAgreement: number; // 0..1 share of evaluated TFs that are bullish
     shortAgreement: number;
@@ -50,7 +54,7 @@ export async function analyzeMultiTimeframe(
 ): Promise<MtfResult> {
   const tfs = settings.mtfTimeframes;
   const rows: MtfMatrixRow[] = [];
-  const analyses: Record<string, TfAnalysis> = {};
+  const analyses: Record<string, FrameAnalysis> = {};
   let provider = "";
   let allCached = true;
   let maxFailures = 0;
@@ -73,9 +77,11 @@ export async function analyzeMultiTimeframe(
       failures.push(`${tf}: only ${res.candles.length} closed bars available`);
       continue;
     }
-    let a: TfAnalysis;
+    let a: FrameAnalysis;
     try {
-      a = analyzeTimeframe({
+      const series = buildSeries(res.candles, settings);
+      const last = res.candles.length - 1;
+      const snapshot = analyzeTimeframe({
         tf,
         candles: res.candles,
         smc: { ...settings.smc, emaLength: settings.emaPeriod, tp1Atr: 1, tp2Atr: 2, tp3Atr: 3 },
@@ -85,24 +91,27 @@ export async function analyzeMultiTimeframe(
         atrPeriod: settings.atrPeriod,
         emaPeriod: settings.emaPeriod,
       });
+      a = {
+        ...snapshot,
+        legs: { LONG: readLeg(series, last, "LONG", settings), SHORT: readLeg(series, last, "SHORT", settings) },
+        emaSide: emaSideAt(series, last, settings.confluence.emaWarmupBars),
+      };
     } catch (err) {
       failures.push(`${tf}: indicator error ${(err as Error).message}`);
       continue;
     }
     analyses[tf] = a;
+    // The same five readings the strategy uses, so this summary cannot contradict it.
+    const { LONG, SHORT } = a.legs;
+    const agree = (l: LegState) => [l.smc.trendAgrees, l.vmc.momentum, l.macd.agrees, l.asi.agrees].filter(Boolean).length;
+    const long = agree(LONG) + (LONG.ema.side > 0 ? 1 : 0);
+    const short = agree(SHORT) + (SHORT.ema.side < 0 ? 1 : 0);
+    const side = (l: boolean, sh: boolean) => (l ? "BULLISH" : sh ? "BEARISH" : "NEUTRAL");
     rows.push({
       tf,
       label: TF_LABEL[tf],
-      direction: a.smc.direction === "BULLISH" && a.vuManChu.direction === "BULLISH"
-        ? "BULLISH"
-        : a.smc.direction === "BEARISH" && a.vuManChu.direction === "BEARISH"
-          ? "BEARISH"
-          : a.smc.direction === "BULLISH" || a.vuManChu.direction === "BULLISH"
-            ? "BULLISH"
-            : a.smc.direction === "BEARISH" || a.vuManChu.direction === "BEARISH"
-              ? "BEARISH"
-              : "NEUTRAL",
-      score: Math.round((a.smc.score + a.vuManChu.score + a.macd.score + a.asi.score) / 4),
+      direction: long > short ? "BULLISH" : short > long ? "BEARISH" : "NEUTRAL",
+      score: Math.round((Math.max(long, short) / 5) * 100),
       bars: a.bars,
       openTimeMs: a.openTimeMs,
       closeTimeMs: a.closeTimeMs,
@@ -124,19 +133,19 @@ export async function analyzeMultiTimeframe(
         wt2: a.vuManChu.wt2,
         rsi: a.vuManChu.rsi,
         rsiMFI: a.vuManChu.rsiMFI,
-        direction: a.vuManChu.direction,
+        direction: side(LONG.vmc.momentum, SHORT.vmc.momentum),
         divergence: a.vuManChu.bullishDivergence
           ? "BULL"
           : a.vuManChu.bearishDivergence
             ? "BEAR"
             : null,
       },
-      asi: { value: a.asi.asiSmooth, direction: a.asi.direction, slope: a.asi.slope },
+      asi: { value: a.asi.asiSmooth, direction: side(LONG.asi.agrees, SHORT.asi.agrees), slope: a.asi.slope },
       macd: {
         macd: a.macd.macd,
         signal: a.macd.signal,
         histogram: a.macd.histogram,
-        direction: a.macd.direction,
+        direction: side(LONG.macd.agrees, SHORT.macd.agrees),
       },
       atr: { value: a.atr.value, pctOfPrice: a.atr.pctOfPrice },
       stale: res.stale,

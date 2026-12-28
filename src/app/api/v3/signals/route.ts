@@ -2,16 +2,13 @@ import { NextResponse } from "next/server";
 import { and, desc, eq, inArray, sql, type SQL } from "drizzle-orm";
 import { db } from "@/db";
 import { signals as signalsTable, instruments } from "@/db/schema";
-import { getSettings } from "@/lib/settings";
-import { activePresetConfig } from "@/lib/engine/presets";
+import { activePresetConfig, getEffectiveSettings } from "@/lib/engine/presets";
 import { livePrice } from "@/lib/stream/priceHub";
 import { evaluateEntryValidity } from "@/lib/engine/validity";
 import { compareSignals } from "@/lib/engine/signal";
-import type { Direction, Timeframe } from "@/lib/config";
+import { OPEN_SIGNAL_STATUSES } from "@/lib/config";
 
 export const dynamic = "force-dynamic";
-
-const OPEN = ["SETUP_DETECTED", "WAITING_FOR_ENTRY", "VALID_ENTRY", "TRIGGERED", "ACTIVE_SIGNAL", "TP1_HIT", "TP2_HIT"];
 
 /**
  * V3 ranked signal scanner.
@@ -21,10 +18,10 @@ const OPEN = ["SETUP_DETECTED", "WAITING_FOR_ENTRY", "VALID_ENTRY", "TRIGGERED",
  */
 export async function GET(req: Request) {
   const url = new URL(req.url);
-  const settings = await getSettings();
-  const preset = await activePresetConfig();
+  const settings = await getEffectiveSettings();
+  const preset = activePresetConfig();
 
-  const conds: SQL[] = [inArray(signalsTable.status, OPEN)];
+  const conds: SQL[] = [inArray(signalsTable.status, OPEN_SIGNAL_STATUSES)];
   const rating = url.searchParams.get("rating");
   if (rating && ["A", "B", "C"].includes(rating)) conds.push(eq(signalsTable.rating, rating));
   const direction = url.searchParams.get("direction");
@@ -70,32 +67,8 @@ export async function GET(req: Request) {
 
   const enriched = rows.map((r) => {
     const lp = livePrice(r.symbol);
-    const atr = (r.indicators as { atr?: { value?: number } })?.atr?.value ?? Math.abs(r.triggerPrice - r.stopLoss) / (preset.slAtrBuffer || 0.5);
-    const v = evaluateEntryValidity(
-      {
-        direction: r.direction as Direction,
-        triggerPrice: r.triggerPrice,
-        entryZoneLow: r.entryZoneLow,
-        entryZoneHigh: r.entryZoneHigh,
-        stopLoss: r.stopLoss,
-        tp1: r.tp1,
-        tp2: r.tp2,
-        tp3: r.tp3,
-        invalidationLevel: r.invalidationLevel,
-        entryPrice: r.entryPrice,
-        entryStatus: r.entryStatus ?? r.status,
-        status: r.status,
-        triggerType: r.triggerType as "BREAKOUT" | "PULLBACK",
-        entryTf: r.entryTf as Timeframe,
-        confirmedAtMs: r.confirmedAt ? new Date(r.confirmedAt).getTime() : new Date(r.detectedAt).getTime(),
-        detectedAtMs: new Date(r.detectedAt).getTime(),
-        atr,
-      },
-      lp?.price ?? null,
-      preset,
-      settings,
-      { priceStale: lp ? Date.now() - lp.updatedAt > 30_000 : true },
-    );
+    const fresh = lp && Date.now() - lp.updatedAt <= 60_000;
+    const v = evaluateEntryValidity(r, fresh ? lp.price : null, settings);
     const tick = inst.find((i) => i.symbol === r.symbol)?.tickSize ?? 0.0001;
     const dec = Math.max(2, Math.min(10, (String(tick).split(".")[1] ?? "").length + 1));
     const f = (n: number | null | undefined) => (n === null || n === undefined || !Number.isFinite(n) ? null : Number(n.toFixed(dec)));
@@ -113,8 +86,11 @@ export async function GET(req: Request) {
       rating: r.rating,
       entryStatus: v.entryStatus,
       entryValidityReason: v.reason,
-      entryDistancePct: Number.isFinite(v.entryDistancePct) ? Number(v.entryDistancePct.toFixed(3)) : null,
-      entryDistanceAtr: Number.isFinite(v.entryDistanceAtr) ? Number(v.entryDistanceAtr.toFixed(2)) : null,
+      entryDistancePct: v.entryDistancePct,
+      openR: v.openR,
+      netRr: r.netRr,
+      expiresAt: r.expiresAt,
+      entryPrice: r.triggeredAt ? r.entryPrice : null,
       ageBars: v.ageBars,
       ageMs: v.ageMs,
       triggerPrice: f(r.triggerPrice),

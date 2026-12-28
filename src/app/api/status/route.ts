@@ -1,18 +1,19 @@
 import { NextResponse } from "next/server";
-import { desc, inArray, sql } from "drizzle-orm";
+import { and, desc, gte, inArray, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { alerts, instruments, scanRuns, signals } from "@/db/schema";
-import { getSettings } from "@/lib/settings";
+import { alerts, instruments, scanJobs, signals } from "@/db/schema";
+import { getEffectiveSettings } from "@/lib/engine/presets";
+import { OPEN_SIGNAL_STATUSES } from "@/lib/config";
 import { getRegistry, getBinanceHealth, binanceTurnoverSource } from "@/lib/providers/registry";
 import { ensureScheduler, schedulerInfo } from "@/lib/engine/scheduler";
 import { priceHubStats } from "@/lib/stream/priceHub";
-import { isScanRunning } from "@/lib/engine/scanner";
+import { isScanRunning } from "@/lib/engine/v3scanner";
 
 export const dynamic = "force-dynamic";
 
 export async function GET() {
   ensureScheduler();
-  const settings = await getSettings();
+  const settings = await getEffectiveSettings();
   const reg = await getRegistry();
 
   const [counts] = await db
@@ -31,14 +32,7 @@ export async function GET() {
     })
     .from(signals)
     .where(
-      inArray(signals.status, [
-        "SETUP_DETECTED",
-        "WAITING_FOR_TRIGGER",
-        "ENTRY_TRIGGERED",
-        "ACTIVE_SIGNAL",
-        "TP1_HIT",
-        "TP2_HIT",
-      ]),
+      inArray(signals.status, OPEN_SIGNAL_STATUSES),
     )
     .groupBy(signals.direction, signals.status);
 
@@ -46,10 +40,10 @@ export async function GET() {
     .select({ n: sql<number>`count(*)::int` })
     .from(signals)
     .where(
-      sql`${signals.score} >= 80 and ${signals.status} in ('SETUP_DETECTED','WAITING_FOR_TRIGGER','ENTRY_TRIGGERED','ACTIVE_SIGNAL','TP1_HIT','TP2_HIT')`,
+      and(gte(signals.score, 80), inArray(signals.status, OPEN_SIGNAL_STATUSES)),
     );
 
-  const [lastRun] = await db.select().from(scanRuns).orderBy(desc(scanRuns.startedAt)).limit(1);
+  const [lastRun] = await db.select().from(scanJobs).orderBy(desc(scanJobs.startedAt)).limit(1);
   const unread = await db.select({ n: sql<number>`count(*)::int` }).from(alerts).where(sql`${alerts.readAt} is null`);
   const totalAlerts = await db.select({ n: sql<number>`count(*)::int` }).from(alerts);
 
@@ -77,7 +71,6 @@ export async function GET() {
       reports: reg.reports,
       binance: getBinanceHealth(),
       turnoverSource: binanceTurnoverSource(),
-      websocket: "wss://fstream.binance.com/ws/!miniTicker@arr",
     },
     scheduler: schedulerInfo(),
     priceHub: priceHubStats(),
@@ -96,7 +89,7 @@ export async function GET() {
 
 export async function POST() {
   ensureScheduler();
-  const settings = await getSettings();
+  const settings = await getEffectiveSettings();
   return NextResponse.json({
     ok: true,
     message: `Scheduler ensured. Scan interval ${settings.scanIntervalSeconds}s. Use POST /api/scan to force a scan.`,

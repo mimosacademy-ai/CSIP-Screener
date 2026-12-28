@@ -1,0 +1,262 @@
+/** Strategy tests. Pure: no database, no network. Run: npm run test:strategy */
+import "./env.mts";
+import { DEFAULT_SETTINGS, PRESETS, TF_MS, type AppSettings } from "../src/lib/config";
+import { buildSeries, evaluateConfluence, readLeg, type LegState } from "../src/lib/engine/confluence";
+import { applyPresetToSettings } from "../src/lib/engine/presets";
+import { htfSideLookup, replay, summarize, wilson, type ReplayTrade } from "../src/lib/engine/replay";
+import { nextAlignedScan } from "../src/lib/engine/scheduler";
+import { roundToTick, tickDecimals } from "../src/lib/engine/signal";
+import { blendedR, netRiskReward, newTrade, stepTrade, type PriceBar, type TradePlan } from "../src/lib/engine/trade";
+import { evaluateEntryValidity, type StoredSignal } from "../src/lib/engine/validity";
+import { fromPionexSymbol, toPionexSymbol } from "../src/lib/providers/pionex";
+import { latestClosedOpenTime } from "../src/lib/engine/candles";
+import { findDivergences, fractalize } from "../src/lib/indicators/wavetrend";
+import type { CandleLike } from "../src/lib/indicators/core";
+
+let passed = 0;
+let failed = 0;
+function check(name: string, ok: boolean, detail: unknown = "") {
+  if (ok) passed++;
+  else failed++;
+  console.log(`${ok ? "  ok  " : " FAIL "} ${name}${ok || detail === "" ? "" : ` -> ${JSON.stringify(detail)}`}`);
+}
+const near = (a: number | null, b: number, eps = 1e-9) => a !== null && Math.abs(a - b) < eps;
+
+const s: AppSettings = applyPresetToSettings(PRESETS.intraday, DEFAULT_SETTINGS);
+const HOUR = TF_MS["1h"];
+
+/* ---------- synthetic market ---------- */
+function rng(seed: number) {
+  let x = seed;
+  return () => ((x = (x * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff);
+}
+function market(n: number, seed: number, step = HOUR): CandleLike[] {
+  const r = rng(seed);
+  const out: CandleLike[] = [];
+  let p = 1000;
+  for (let i = 0; i < n; i++) {
+    const drift = Math.sin(i / 90) * 1.2 + Math.sin(i / 17) * 1.5;
+    const open = p;
+    // Now and then a wide one-directional candle, as real markets print.
+    const impulse = r() < 0.12 ? (r() < 0.5 ? -1 : 1) * (12 + r() * 14) : 0;
+    const close = open + drift + (r() - 0.5) * 9 + impulse;
+    const high = Math.max(open, close) + r() * 4;
+    const low = Math.min(open, close) - r() * 4;
+    out.push({ openTimeMs: i * step, closeTimeMs: (i + 1) * step - 1, open, high, low, close, volume: 100 + r() * 50 });
+    p = close;
+  }
+  return out;
+}
+
+/* ---------- trade lifecycle ---------- */
+console.log("Trade lifecycle");
+const plan: TradePlan = { direction: "LONG", entry: 100, zoneLow: 99, zoneHigh: 101, stop: 90, tp: [110, 120, 130], confirmedMs: 0, entryExpiresMs: 4 * HOUR, maxHoldMs: 10 * HOUR };
+const short: TradePlan = { ...plan, direction: "SHORT", stop: 110, tp: [90, 80, 70] };
+const bar = (i: number, open: number, high: number, low: number, close: number): PriceBar => ({ openMs: i * HOUR, closeMs: (i + 1) * HOUR - 1, open, high, low, close });
+const run = (p: TradePlan, bars: PriceBar[], cost = 0) => bars.reduce((st, b) => stepTrade(p, st, b, cost), newTrade());
+
+let t = run(plan, [bar(0, 100, 105, 89, 95)]);
+check("a stopped trade loses 1R", t.status === "STOP_LOSS_HIT" && near(t.r, -1), t);
+t = run(plan, [bar(0, 100, 105, 89, 95)], 0.5);
+check("costs are charged on losses", near(t.r, -1.05), t.r);
+t = run(plan, [bar(0, 100, 131, 99, 130)]);
+check("all three targets pay 0.5x1 + 0.25x2 + 0.25x3 = 1.75R", t.status === "TP3_HIT" && near(t.r, 1.75), t);
+t = run(plan, [bar(0, 100, 111, 99, 109), bar(1, 109, 110, 99, 101)]);
+check("TP1 then breakeven pays 0.5R", t.status === "CLOSED_BE" && near(t.r, 0.5), t);
+t = run(plan, [bar(0, 100, 121, 99, 119), bar(1, 119, 119, 100, 101)]);
+check("TP2 then breakeven pays 1R", t.status === "CLOSED_BE" && near(t.r, 1), t);
+t = run(plan, [bar(0, 100, 112, 89, 111)]);
+check("stop and target in one candle counts as the stop", t.status === "STOP_LOSS_HIT" && t.ambiguous && near(t.r, -1), t);
+t = run(plan, [bar(0, 100, 104, 96, 97), bar(1, 85, 88, 84, 86)]);
+check("a gap through the stop fills at the open", near(t.r, -1.5), t);
+t = run(plan, [bar(0, 97, 98, 89, 95)]);
+check("stop reached before entry is INVALIDATED, not a loss", t.status === "INVALIDATED" && t.r === null, t);
+t = run(plan, [bar(0, 85, 86, 84, 85)]);
+check("opening past the stop never opens a trade", t.status === "INVALIDATED" && t.r === null, t);
+t = run(plan, [bar(0, 105, 112, 104, 111)]);
+check("TP1 reached without entry is MISSED, not a win", t.status === "MISSED_ENTRY" && t.r === null, t);
+t = run(plan, [0, 1, 2, 3, 4].map((i) => bar(i, 105, 106, 104, 105)));
+check("an unfilled setup expires", t.status === "EXPIRED" && t.r === null, t);
+t = run(plan, [bar(0, 105, 112, 100, 111)]);
+check("a target in the candle that pulled back to the zone does not count", t.phase === "OPEN" && t.fill === 101 && t.tpHit === 0, t);
+t = run(plan, Array.from({ length: 12 }, (_, i) => bar(i, 100, 105, 95, 104)));
+check("an open trade closes at the time limit", t.status === "CLOSED_TIME" && near(t.r, 0), t);
+const closed = run(plan, [bar(0, 100, 105, 89, 95)]);
+check("a closed trade never changes", stepTrade(plan, closed, bar(1, 200, 200, 200, 200), 0) === closed);
+t = run(short, [bar(0, 100, 101, 69, 70)]);
+check("shorts mirror longs: full target", t.status === "TP3_HIT" && near(t.r, 1.75), t);
+t = run(short, [bar(0, 100, 111, 95, 105)]);
+check("shorts mirror longs: stop", t.status === "STOP_LOSS_HIT" && near(t.r, -1), t);
+check("net reward to risk includes costs on both sides", near(netRiskReward(100, 99, 103, 0.2), 2.8 / 1.2));
+check("blendedR of an untouched exit at entry is minus the cost", near(blendedR(plan, 100, 0, 100, 0.19), -0.019));
+
+/* ---------- live view ---------- */
+console.log("Live signal state");
+const sig: StoredSignal = {
+  direction: "LONG", entryTf: "1h", triggerPrice: 100, entryZoneLow: 99, entryZoneHigh: 101, entryPrice: null, stopLoss: 90, tp1: 110, tp2: 120, tp3: 130,
+  entryStatus: "WAITING_FOR_ENTRY", confirmedAt: new Date(0), detectedAt: new Date(0), triggeredAt: null, expiresAt: new Date(4 * HOUR), exitAt: null, exitPrice: null, realizedR: null, maxFavorableR: null, maxAdverseR: null,
+};
+check("price in the zone is a valid entry", evaluateEntryValidity(sig, 100, s, HOUR).entryStatus === "VALID_ENTRY");
+check("price above the zone waits", evaluateEntryValidity(sig, 105, s, HOUR).entryStatus === "WAITING_FOR_ENTRY");
+check("no live price concludes nothing", evaluateEntryValidity(sig, null, s, 100 * HOUR).entryStatus === "WAITING_FOR_ENTRY");
+const active: StoredSignal = { ...sig, entryStatus: "ACTIVE", triggeredAt: new Date(HOUR), entryPrice: 100 };
+check("an active trade far from entry stays active", evaluateEntryValidity(active, 108, s, 9 * HOUR).entryStatus === "ACTIVE");
+check("after TP1 a return to entry closes at breakeven", evaluateEntryValidity({ ...active, entryStatus: "TP1_HIT" }, 99.9, s, 2 * HOUR).entryStatus === "CLOSED_BE");
+
+/* ---------- Pine parity ---------- */
+console.log("VuManChu divergence against a direct Pine transcription");
+{
+  const m = market(900, 7);
+  const v = buildSeries(m, s).vmc.wt2;
+  const hi = m.map((c) => c.high);
+  const lo = m.map((c) => c.low);
+  // f_findDivs, line by line: valuewhen(cond, x, 0) is a running value, [2] looks two bars back.
+  const pine = (top: number, bot: number) => {
+    const fz = fractalize(v);
+    const n = v.length;
+    const vTop: number[] = [], pTop: number[] = [], vBot: number[] = [], pBot: number[] = [];
+    const bear: boolean[] = [], bull: boolean[] = [];
+    for (let i = 0; i < n; i++) {
+      const fTop = fz[i] > 0 && v[i - 2] >= top;
+      const fBot = fz[i] < 0 && v[i - 2] <= bot;
+      vTop[i] = fTop ? v[i - 2] : (vTop[i - 1] ?? NaN);
+      pTop[i] = fTop ? hi[i - 2] : (pTop[i - 1] ?? NaN);
+      vBot[i] = fBot ? v[i - 2] : (vBot[i - 1] ?? NaN);
+      pBot[i] = fBot ? lo[i - 2] : (pBot[i - 1] ?? NaN);
+      bear[i] = fTop && hi[i - 2] > pTop[i - 2] && v[i - 2] < vTop[i - 2];
+      bull[i] = fBot && lo[i - 2] < pBot[i - 2] && v[i - 2] > vBot[i - 2];
+    }
+    return { bear, bull };
+  };
+  for (const [top, bot] of [[45, -65], [15, -40], [0, 0]]) {
+    const a = findDivergences(v, hi, lo, top, bot, true);
+    const b = pine(top, bot);
+    const count = b.bull.filter(Boolean).length + b.bear.filter(Boolean).length;
+    check(`limits ${top}/${bot}: ${count} divergences match`, a.bullDiv.every((x, i) => x === b.bull[i]) && a.bearDiv.every((x, i) => x === b.bear[i]));
+  }
+}
+
+/* ---------- causality ---------- */
+console.log("No repainting, no lookahead");
+{
+  const m = market(700, 11);
+  const full = buildSeries(m, s);
+  let diffs = 0;
+  let anchors = 0;
+  for (let i = 300; i < 700; i += 7) {
+    const cut = buildSeries(m.slice(0, i + 1), s);
+    for (const d of ["LONG", "SHORT"] as const) {
+      const a = readLeg(full, i, d, s);
+      if (a.smc.anchorMs !== null) anchors++;
+      if (JSON.stringify(a) !== JSON.stringify(readLeg(cut, i, d, s))) diffs++;
+    }
+  }
+  check(`later candles never change an earlier reading (${anchors} with an SMC signal)`, diffs === 0 && anchors > 0, { diffs, anchors });
+  const side = htfSideLookup(m, s);
+  const reference = buildSeries(m, s).ema;
+  check("a higher frame still open is ignored", side(m[400].closeTimeMs - 1) === Math.sign(m[399].close - reference[399]));
+  check("a higher frame counts once it has closed", side(m[400].closeTimeMs) === Math.sign(m[400].close - reference[400]));
+}
+
+/* ---------- symmetry ---------- */
+console.log("Long and short are treated alike");
+{
+  const m = market(900, 23);
+  const mirrored = m.map((c) => ({ ...c, open: 4000 - c.open, high: 4000 - c.low, low: 4000 - c.high, close: 4000 - c.close }));
+  // The scripts' divergence levels and money-flow offset are lopsided, so only the rest is compared.
+  const cfg: AppSettings = { ...s, asi: { ...s.asi, limitMoveMode: "none" } };
+  const a = buildSeries(m, cfg);
+  const b = buildSeries(mirrored, cfg);
+  let bad = 0;
+  let seen = 0;
+  for (let i = 280; i < 900; i++) {
+    const l = readLeg(a, i, "LONG", cfg);
+    const r = readLeg(b, i, "SHORT", cfg);
+    if (l.smc.age !== null) seen++;
+    if (l.smc.age !== r.smc.age || l.smc.trendAgrees !== r.smc.trendAgrees || l.ema.side !== -r.ema.side || l.macd.agrees !== r.macd.agrees || l.asi.agrees !== r.asi.agrees || l.vmc.momentum !== r.vmc.momentum) bad++;
+  }
+  check(`a mirrored market gives the mirrored reading (${seen} SMC longs)`, bad === 0 && seen > 0, { bad, seen });
+}
+
+/* ---------- gates ---------- */
+console.log("Confluence gates");
+const good = (direction: "LONG" | "SHORT"): LegState => {
+  const k = direction === "LONG" ? 1 : -1;
+  return {
+    direction, bars: 499, close: 100, openTimeMs: 0, closeTimeMs: HOUR - 1, atr: 1, atrPct: 1,
+    smc: { age: 0, trendAgrees: true, choch: false, fvg: false, anchorMs: 0, invalidation: 100 - k * 1 },
+    vmc: { trigger: "CROSS", age: 4, momentum: true, opposingDivergence: false, goldDot: false, moneyFlow: false, wt1: k, wt2: 0 },
+    ema: { value: 100 - k * 5, side: k }, macd: { value: k, signal: 0, agrees: true, expanding: false }, asi: { value: k, average: 0, agrees: true, rising: false },
+  };
+};
+for (const d of ["LONG", "SHORT"] as const) {
+  const k = d === "LONG" ? 1 : -1;
+  const htf = [{ tf: "4h" as const, side: k }];
+  const evalLeg = (patch: Partial<LegState>, h = htf, cfg = s) => evaluateConfluence({ ...good(d), ...patch }, "1h", h, cfg);
+  const fails = (r: ReturnType<typeof evalLeg>) => r.gates.filter((g) => !g.pass).map((g) => g.name);
+  const g = good(d);
+  const ok = evalLeg({});
+  check(`${d}: a full setup passes with score ${ok.score}`, ok.pass && ok.score >= s.minScore, fails(ok));
+  check(`${d}: stop is the swept extreme plus 0.5 ATR`, near(ok.stop, 100 - k * 1.5) && near(ok.tp[2], 100 + k * 4.5), ok.stop);
+  const only = (r: ReturnType<typeof evalLeg>, name: string) => !r.pass && fails(r).some((n) => n.startsWith(name));
+  check(`${d}: no SMC signal blocks`, only(evalLeg({ smc: { ...g.smc, age: null, anchorMs: null, invalidation: null } }), "Ultimate SMC"));
+  check(`${d}: no VuManChu trigger blocks`, only(evalLeg({ vmc: { ...g.vmc, trigger: null, age: null } }), "VuManChu"));
+  check(`${d}: an opposing divergence blocks`, only(evalLeg({ vmc: { ...g.vmc, opposingDivergence: true } }), "VuManChu"));
+  check(`${d}: wrong side of EMA200 blocks`, only(evalLeg({ ema: { value: 100 + k * 5, side: -k } }), "EMA200"));
+  check(`${d}: MACD against blocks`, only(evalLeg({ macd: { ...g.macd, agrees: false } }), "MACD"));
+  check(`${d}: ASI against blocks`, only(evalLeg({ asi: { ...g.asi, agrees: false } }), "ASI"));
+  check(`${d}: extreme ATR blocks`, only(evalLeg({ atrPct: 9 }), "ATR"));
+  check(`${d}: higher frame against blocks`, only(evalLeg({}, [{ tf: "4h", side: -k }]), "Higher"));
+  check(`${d}: missing higher frame blocks`, only(evalLeg({}, [{ tf: "4h", side: 0 }]), "Higher"));
+  check(`${d}: a stop beyond 3 ATR blocks`, only(evalLeg({ smc: { ...g.smc, invalidation: 100 - k * 4 } }), "Stop"));
+  check(`${d}: costs that eat the reward block`, only(evalLeg({ atr: 0.1, smc: { ...g.smc, invalidation: 100 - k * 0.1 } }), "Reward"));
+  check(`${d}: too few candles blocks`, only(evalLeg({ bars: 100, ema: { value: NaN, side: 0 } }), "Data"));
+  const two = { ...s, confluence: { ...s.confluence, minConfirmations: 2 } };
+  check(`${d}: with 2 of 3 required, one disagreement is allowed`, evalLeg({ asi: { ...g.asi, agrees: false } }, htf, two).gates.find((x) => x.name.startsWith("ASI"))!.pass);
+}
+check("a gold dot blocks longs only", !evaluateConfluence({ ...good("LONG"), vmc: { ...good("LONG").vmc, goldDot: true } }, "1h", [{ tf: "4h", side: 1 }], s).pass && evaluateConfluence({ ...good("SHORT"), vmc: { ...good("SHORT").vmc, goldDot: true } }, "1h", [{ tf: "4h", side: -1 }], s).pass);
+for (const p of Object.values(PRESETS)) check(`${p.id} weights sum to 100`, Object.values(p.weights).reduce((a, b) => a + b, 0) === 100);
+
+/* ---------- replay ---------- */
+console.log("Replay");
+{
+  const m = market(6000, 5);
+  const h4: CandleLike[] = [];
+  for (let i = 0; i + 4 <= m.length; i += 4) {
+    const g = m.slice(i, i + 4);
+    h4.push({ openTimeMs: g[0].openTimeMs, closeTimeMs: g[3].closeTimeMs, open: g[0].open, close: g[3].close, high: Math.max(...g.map((c) => c.high)), low: Math.min(...g.map((c) => c.low)), volume: 1 });
+  }
+  const loose: AppSettings = { ...s, minScore: 0, minRiskReward: 0, maxStopAtrMultiple: 20 };
+  const r = replay({ symbol: "TEST", tf: "1h", candles: m, htf: { "4h": h4 }, settings: loose });
+  const x = summarize(r, loose, 0, m[m.length - 1].closeTimeMs);
+  check(`trades were produced (${r.trades.length})`, r.trades.length > 5, r.funnel);
+  check("losses lower the total", x.losses === 0 || r.trades.filter((a) => a.status === "STOP_LOSS_HIT").every((a) => a.r <= -1), x);
+  check("every setup is accounted for", x.totalSignals === x.closedTrades + x.unfilled + x.openAtEnd, x);
+  check("every trade is a win, a loss or a time exit", x.closedTrades === x.wins + x.losses + x.timeExits);
+  check("entries come after the signal candle", r.trades.every((a) => a.entryMs >= a.signalMs));
+  const sorted = [...r.trades].sort((a, b) => a.entryMs - b.entryMs);
+  check("positions never overlap", sorted.every((a, i) => i === 0 || a.entryMs >= sorted[i - 1].exitMs));
+  check("the funnel only narrows", r.funnel.every((f, i) => i === 0 || f.count <= r.funnel[i - 1].count), r.funnel);
+  const half = replay({ symbol: "TEST", tf: "1h", candles: m.slice(0, 4000), htf: { "4h": h4.slice(0, 1000) }, settings: loose });
+  const key = (a: ReplayTrade) => `${a.signalMs}:${a.r}`;
+  check("adding later data does not change earlier trades", half.trades.every((a, i) => key(a) === key(r.trades[i])), half.trades.length);
+  check("without the higher frame there are no trades", replay({ symbol: "TEST", tf: "1h", candles: m, htf: {}, settings: loose }).trades.length === 0);
+}
+{
+  const mk = (r: number, tpHit: number, status: string, i: number): ReplayTrade => ({ symbol: "X", direction: "LONG", signalMs: i, entryMs: i, exitMs: i + 1, entry: 1, stop: 0.9, tp: [1, 1, 1], exit: 1, status, tpHit, r, mfe: 0, mae: 0, score: 80, holdBars: 1, ambiguous: false });
+  const x = summarize({ trades: [mk(1.5, 3, "TP3_HIT", 0), mk(-1, 0, "STOP_LOSS_HIT", 1), mk(-1, 0, "STOP_LOSS_HIT", 2), mk(0.2, 0, "CLOSED_TIME", 3)], signals: 4, unfilled: 0, openAtEnd: 0, funnel: [] }, s, 0, 10);
+  check("known trades: win rate 33.3%, PF 0.85, drawdown 2R, total -0.3R", near(x.winRateTp1, 100 / 3) && near(x.profitFactor, 0.85) && near(x.maxDrawdownR, 2) && near(x.totalR, -0.3), x);
+  check("Wilson interval for 10 of 20 is about 30% to 70%", near(wilson(10, 20)![0], 29.93, 0.01) && near(wilson(10, 20)![1], 70.07, 0.01), wilson(10, 20));
+}
+
+/* ---------- small pieces ---------- */
+console.log("Data helpers");
+check("tick 0.0000001 keeps its decimals", tickDecimals(1e-7) === 7 && roundToTick(0.00001234567, 1e-7, "down") === 0.0000123);
+check("a price already on a tick does not move", roundToTick(0.3, 0.1, "up") === 0.3 && roundToTick(0.3, 0.1, "down") === 0.3);
+check("Pionex symbols convert both ways", toPionexSymbol("BTCUSDT") === "BTC_USDT_PERP" && fromPionexSymbol("BTC_USDT_PERP") === "BTCUSDT" && fromPionexSymbol("BTC_USDC_PERP") === null);
+check("at 12:00:05 the newest closed 1h candle opened at 11:00", latestClosedOpenTime("1h", 12 * HOUR + 5_000) === 11 * HOUR);
+check("at 12:00:01 the exchange may not have published it yet", latestClosedOpenTime("1h", 12 * HOUR + 1_000) === 10 * HOUR);
+check("scans start 5 s after each 5-minute mark", nextAlignedScan(0, 300) === 5_000 && nextAlignedScan(6_000, 300) === 305_000 && nextAlignedScan(299_000, 300) === 305_000);
+
+console.log(`\n${passed} passed, ${failed} failed`);
+process.exit(failed ? 1 : 0);

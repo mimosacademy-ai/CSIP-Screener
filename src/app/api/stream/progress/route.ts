@@ -63,9 +63,7 @@ export async function GET(req: Request) {
           // refresh entry validity every 5th tick (~15s) without recomputing indicators
           if (counter % 5 === 0) {
             const { monitorEntryValidity } = await import("@/lib/engine/v3scanner");
-            const { getSettings } = await import("@/lib/settings");
-            const { activePresetConfig } = await import("@/lib/engine/presets");
-            const counts = await monitorEntryValidity(await getSettings(), await activePresetConfig());
+            const counts = await monitorEntryValidity();
             send(counts, "validity");
           }
         } catch (err) {
