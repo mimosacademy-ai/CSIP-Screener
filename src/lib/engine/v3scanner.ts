@@ -34,6 +34,8 @@ import { screenReading } from "./reading";
 import { decideSignalForTimeframe, type CandidateEvaluation } from "./signal";
 import { planOf, stateOf, statusReason } from "./validity";
 import { historicalReference } from "./backtest";
+import { BTC_SYMBOL, btcAlignment, type BtcAlignment } from "./btc";
+import { getCandles } from "./candles";
 import { roundTripCostPct, stepTrade, type PriceBar, type TradeState } from "./trade";
 import { markHistoryOk, refreshUniverse, type UniverseRow } from "./universe";
 import { createAlert, type AlertType } from "./alerts";
@@ -386,6 +388,17 @@ async function storeHigherFrames(symbol: string, mtf: MtfResult) {
  * Publishing
  * ------------------------------------------------------------------ */
 
+/** Reads Bitcoin for the label. A failure leaves the label empty; it never holds a signal back. */
+async function readBtcAlignment(symbol: string, direction: Direction, tf: Timeframe, closeMs: number, s: AppSettings): Promise<BtcAlignment | null> {
+  if (symbol === BTC_SYMBOL) return null;
+  try {
+    const { candles } = await getCandles(BTC_SYMBOL, tf, s.candlesPerTimeframe[tf]);
+    return btcAlignment(symbol, direction, candles, closeMs, s);
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Stores a passing setup once. The ID comes from the candle that carried the SMC
  * signal, so rescans of the same setup never create a second signal, and published
@@ -411,6 +424,7 @@ async function publishSignal(ctx: SignalContext, rec: CandidateEvaluation, tf: T
   const confirmedMs = analysis.closeTimeMs + 1;
   const history = await historicalReference(row.symbol, direction, tf);
   const stop = rec.stopLoss as number;
+  const btc = await readBtcAlignment(row.symbol, direction, tf, analysis.closeTimeMs, settings);
   const inserted = await db
     .insert(signalsTable)
     .values({
@@ -445,6 +459,7 @@ async function publishSignal(ctx: SignalContext, rec: CandidateEvaluation, tf: T
       rrTp2: rec.rrTp2,
       rrTp3: rec.rrTp3,
       netRr: rec.netRr,
+      btcAlignment: btc,
       riskPerUnit: Math.abs(rec.triggerPrice - stop),
       slSource: rec.slSource,
       indicators: {

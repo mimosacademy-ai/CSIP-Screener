@@ -9,7 +9,7 @@ import dynamic from "next/dynamic";
 import Link from "next/link";
 import { startPriceStream, stopPriceStream } from "@/lib/stream/priceStore";
 import type { BoardResponse, BoardRow } from "@/lib/types";
-import { GateList, LivePrice, price, Side, signed, StatusBadge, tone } from "./ui";
+import { BtcBadge, GateList, LivePrice, price, Side, signed, StatusBadge, tone } from "./ui";
 
 const SignalDetail = dynamic(() => import("./SignalDetail").then((m) => m.SignalDetail), {
   ssr: false,
@@ -24,6 +24,7 @@ type OpenSignal = {
   direction: "LONG" | "SHORT";
   score: number;
   entryStatus: string;
+  btcAlignment: string | null;
   entryValidityReason: string;
   entryDistancePct: number | null;
   openR: number | null;
@@ -208,6 +209,7 @@ export function DashboardV3() {
                 <tr>
                   <th>Pair</th>
                   <th>Side</th>
+                  <th>Bitcoin</th>
                   <th>Status</th>
                   <th className="num">Price</th>
                   <th className="num">Entry zone</th>
@@ -230,6 +232,7 @@ export function DashboardV3() {
                     <td>
                       <Side d={s.direction} />
                     </td>
+                    <td>{s.btcAlignment ? <BtcBadge v={s.btcAlignment} /> : <span className="text-muted">–</span>}</td>
                     <td>
                       <StatusBadge status={s.entryStatus} title={s.entryValidityReason} />
                     </td>

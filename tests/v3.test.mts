@@ -156,6 +156,7 @@ section("4. Rating performance analytics");
   check("per-timeframe breakdown exists", Array.isArray(perf.byTimeframe));
   check("per-preset breakdown exists", Array.isArray(perf.byPreset));
   check("per-direction breakdown exists", Array.isArray(perf.byDirection));
+  check("the Bitcoin breakdown covers every signal once", perf.byBtc.reduce((n, b) => n + b.totalSignals, 0) === perf.totals.totalSignals && perf.byBtc.every((b) => ["WITH", "AGAINST", "unknown"].includes(b.btc)), JSON.stringify(perf.byBtc));
 
   const hist = await signalHistory({ limit: 50, timeframe: "15m" });
   check("history filter by timeframe works", hist.rows.every((r) => r.timeframe === "15m"));

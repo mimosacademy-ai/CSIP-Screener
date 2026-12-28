@@ -48,6 +48,7 @@ export type SignalRow = {
   maxFavorableR: number | null;
   maxAdverseR: number | null;
   netRr: number | null;
+  btcAlignment: string | null;
   entryStatus: string | null;
   expiresAt: string | null;
   triggeredAt: string | null;

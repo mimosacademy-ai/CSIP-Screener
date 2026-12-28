@@ -41,6 +41,8 @@ export type RatingPerformance = {
   byTimeframe: Array<{ timeframe: string; totalSignals: number; closed: number; wins: number; losses: number; winRate: number | null; sampleSize: number; smallSample: boolean }>;
   byPreset: Array<{ presetId: string; totalSignals: number; closed: number; wins: number; losses: number; winRate: number | null; sampleSize: number; smallSample: boolean }>;
   byDirection: Array<{ direction: string; totalSignals: number; closed: number; wins: number; losses: number; winRate: number | null; sampleSize: number; smallSample: boolean }>;
+  /** Signals with and against Bitcoin; "unknown" holds Bitcoin itself and signals older than the label. */
+  byBtc: Array<{ btc: string; totalSignals: number; closed: number; wins: number; losses: number; winRate: number | null; avgR: number | null; confidenceInterval: [number, number] | null; sampleSize: number; smallSample: boolean }>;
   evaluationMethod: string;
   generatedAt: string;
 };
@@ -131,7 +133,7 @@ export async function ratingPerformance(scope: Scope = {}): Promise<RatingPerfor
     });
   }
 
-  const group = async (col: SQL | typeof signalsTable.entryTf | typeof signalsTable.direction | typeof signalsTable.presetId, label: string) => {
+  const group = async <K extends string>(col: SQL | typeof signalsTable.entryTf | typeof signalsTable.direction | typeof signalsTable.presetId | typeof signalsTable.btcAlignment, label: K) => {
     const q = await db
       .select({
         key: sql<string>`${col}`,
@@ -139,28 +141,33 @@ export async function ratingPerformance(scope: Scope = {}): Promise<RatingPerfor
         closed: sql<number>`count(*) filter (where ${signalsTable.exitAt} is not null)::int`,
         wins: sql<number>`count(*) filter (where ${signalsTable.tp1HitAt} is not null)::int`,
         losses: sql<number>`count(*) filter (where ${signalsTable.status} = 'STOP_LOSS_HIT')::int`,
+        avgR: sql<number | null>`avg(${signalsTable.realizedR}) filter (where ${signalsTable.exitAt} is not null)::float8`,
       })
       .from(signalsTable)
       .where(where)
       .groupBy(sql`${col}`);
     return q.map((x) => {
       const wl = x.wins + x.losses;
+      const key = { [label]: x.key ?? "unknown" } as Record<K, string>;
       return {
-        [label]: x.key ?? "unknown",
+        ...key,
         totalSignals: x.n,
         closed: x.closed,
         wins: x.wins,
         losses: x.losses,
         winRate: wl > 0 ? (x.wins / wl) * 100 : null,
+        avgR: x.avgR,
+        confidenceInterval: wl > 0 ? wilson(x.wins, wl) : null,
         sampleSize: wl,
         smallSample: wl < 30,
       };
     });
   };
 
-  const byTimeframe = (await group(signalsTable.entryTf, "timeframe")) as RatingPerformance["byTimeframe"];
-  const byPreset = (await group(signalsTable.presetId, "presetId")) as RatingPerformance["byPreset"];
-  const byDirection = (await group(signalsTable.direction, "direction")) as RatingPerformance["byDirection"];
+  const byTimeframe = await group(signalsTable.entryTf, "timeframe");
+  const byPreset = await group(signalsTable.presetId, "presetId");
+  const byDirection = await group(signalsTable.direction, "direction");
+  const byBtc = await group(signalsTable.btcAlignment, "btc");
 
   const totals = buckets.reduce(
     (acc, b) => {
@@ -189,6 +196,7 @@ export async function ratingPerformance(scope: Scope = {}): Promise<RatingPerfor
     byTimeframe,
     byPreset,
     byDirection,
+    byBtc,
     evaluationMethod: EVALUATION_METHOD,
     generatedAt: new Date().toISOString(),
   };
@@ -278,6 +286,7 @@ export async function signalHistory(opts: {
       rating: r.rating,
       score: r.score,
       entryStatus: r.entryStatus,
+      btcAlignment: r.btcAlignment,
       detectedAt: r.detectedAt,
       confirmedAt: r.confirmedAt,
       triggerPrice: r.triggerPrice,

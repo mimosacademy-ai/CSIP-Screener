@@ -2,6 +2,7 @@
 import "./env.mts";
 import { DEFAULT_SETTINGS, PRESETS, TF_MS, type AppSettings } from "../src/lib/config";
 import { buildSeries, evaluateConfluence, readLeg, type LegState } from "../src/lib/engine/confluence";
+import { btcAlignment } from "../src/lib/engine/btc";
 import { chanceDraws, compareWithChance, DRAWS, mergeDraws } from "../src/lib/engine/chance";
 import { applyPresetToSettings } from "../src/lib/engine/presets";
 import { htfSideLookup, replay, summarize, wilson, type ReplayTrade } from "../src/lib/engine/replay";
@@ -159,6 +160,23 @@ console.log("No repainting, no lookahead");
   const reference = buildSeries(m, s).ema;
   check("a higher frame still open is ignored", side(m[400].closeTimeMs - 1) === Math.sign(m[399].close - reference[399]));
   check("a higher frame counts once it has closed", side(m[400].closeTimeMs) === Math.sign(m[400].close - reference[400]));
+}
+
+/* ---------- bitcoin label ---------- */
+console.log("The Bitcoin label");
+{
+  const btc = market(700, 11);
+  const above = buildSeries(btc, s).ema.map((e, i) => btc[i].close > e);
+  const up = above.lastIndexOf(true);
+  const down = above.lastIndexOf(false);
+  const label = (symbol: string, d: "LONG" | "SHORT", i: number, list = btc) => btcAlignment(symbol, d, list, btc[i].closeTimeMs, s);
+  check("the sample has Bitcoin on both sides of EMA200", up > s.confluence.emaWarmupBars && down > s.confluence.emaWarmupBars, { up, down });
+  check("Bitcoin above EMA200: longs go with it, shorts against", label("ETHUSDT", "LONG", up) === "WITH" && label("ETHUSDT", "SHORT", up) === "AGAINST");
+  check("Bitcoin below EMA200: shorts go with it, longs against", label("ETHUSDT", "SHORT", down) === "WITH" && label("ETHUSDT", "LONG", down) === "AGAINST");
+  check("later Bitcoin candles do not change the label", [up, down].every((i) => label("ETHUSDT", "LONG", i) === label("ETHUSDT", "LONG", i, btc.slice(0, i + 1))));
+  check("Bitcoin's own signals have no label", label("BTCUSDT", "LONG", up) === null);
+  check("no label without Bitcoin's candle for that moment", label("ETHUSDT", "LONG", 699, btc.slice(0, 699)) === null && label("ETHUSDT", "LONG", 699, []) === null);
+  check("no label before EMA200 is ready", label("ETHUSDT", "LONG", 50) === null);
 }
 
 /* ---------- symmetry ---------- */

@@ -34,6 +34,19 @@ export function StatusBadge({ status, title }: { status: string; title?: string 
   );
 }
 
+/** With or against Bitcoin. A label, not a condition. */
+export function BtcBadge({ v }: { v: string | null | undefined }) {
+  if (v !== "WITH" && v !== "AGAINST") return null;
+  return (
+    <span
+      className="badge badge-neutral"
+      title={`Bitcoin was on the ${v === "WITH" ? "same" : "opposite"} side of its EMA200 when this signal was confirmed. For information only: it does not affect the signal.`}
+    >
+      {v === "WITH" ? "With BTC" : "Against BTC"}
+    </span>
+  );
+}
+
 export function GateList({ gates, direction }: { gates: Gate[]; direction: string }) {
   return (
     <ul className="px-3.5 pb-3">

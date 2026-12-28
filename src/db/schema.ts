@@ -133,6 +133,8 @@ export const signals = pgTable(
     /** Close of the SMC signal candle that identifies the setup. */
     anchorTimeMs: bigint("anchor_time_ms", { mode: "number" }),
     netRr: doublePrecision("net_rr"),
+    /** WITH or AGAINST Bitcoin's EMA200 side at the signal; null when it does not apply or was not recorded. */
+    btcAlignment: text("btc_alignment"),
     /** End of the entry window. */
     expiresAt: timestamp("expires_at", { withTimezone: true }),
     /** When price filled the entry; entry_price then holds the fill. */

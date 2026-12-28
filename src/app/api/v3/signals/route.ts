@@ -89,6 +89,7 @@ export async function GET(req: Request) {
       entryDistancePct: v.entryDistancePct,
       openR: v.openR,
       netRr: r.netRr,
+      btcAlignment: r.btcAlignment,
       expiresAt: r.expiresAt,
       entryPrice: r.triggeredAt ? r.entryPrice : null,
       ageBars: v.ageBars,

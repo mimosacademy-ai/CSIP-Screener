@@ -15,7 +15,7 @@ import Link from "next/link";
 import { SignalChart, type ChartBar, type Levels, type OverlayEvent, type OverlayZone } from "./SignalChart";
 import { OscillatorPanel, WaveTrendPanel } from "./OscillatorPanels";
 import { useLivePrice } from "@/lib/stream/priceStore";
-import { GateList, price, StatusBadge } from "./ui";
+import { BtcBadge, GateList, price, StatusBadge } from "./ui";
 import type { AnalysisResponse, SignalRow } from "@/lib/types";
 
 type SignalDetailResponse = {
@@ -204,6 +204,7 @@ export function SignalDetail({ signalId, onBack, backLabel = "Back to setups" }:
                 {sig.score} · {sig.rating}
               </span>
               <StatusBadge status={sig.entryStatus ?? sig.status} />
+              <BtcBadge v={sig.btcAlignment} />
             </div>
             <div className="text-[13px] text-muted mt-1">{sig.exchange} USDT perpetual</div>
           </div>

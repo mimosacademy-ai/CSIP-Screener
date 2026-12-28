@@ -3,7 +3,7 @@
 /** Every signal the live scanner has published, and how it ended. */
 import dynamic from "next/dynamic";
 import { useEffect, useState } from "react";
-import { price, Side, signed, StatusBadge, tone, utc } from "./ui";
+import { BtcBadge, price, Side, signed, StatusBadge, tone, utc } from "./ui";
 
 const SignalDetail = dynamic(() => import("./SignalDetail").then((m) => m.SignalDetail), { ssr: false });
 
@@ -14,6 +14,7 @@ type Row = {
   direction: string;
   score: number;
   entryStatus: string;
+  btcAlignment: string | null;
   detectedAt: string;
   triggerPrice: number;
   stopLoss: number;
@@ -21,7 +22,8 @@ type Row = {
   exitAt: string | null;
 };
 type Bucket = { rating: string; totalSignals: number; active: number; wins: number; losses: number; winRate: number | null; confidenceInterval: [number, number] | null; avgR: number | null; totalR: number };
-type Response = { performance: { buckets: Bucket[] }; history: { rows: Row[] }; method: string };
+type BtcGroup = Pick<Bucket, "totalSignals" | "wins" | "losses" | "winRate" | "confidenceInterval" | "avgR"> & { btc: string; smallSample: boolean };
+type Response = { performance: { buckets: Bucket[]; byBtc: BtcGroup[] }; history: { rows: Row[] }; method: string };
 
 export function HistoryView() {
   const [data, setData] = useState<Response | null>(null);
@@ -55,6 +57,7 @@ export function HistoryView() {
     );
   }
   const buckets = data?.performance.buckets.filter((b) => b.totalSignals > 0) ?? [];
+  const btc = (["WITH", "AGAINST"] as const).flatMap((k) => data?.performance.byBtc.find((b) => b.btc === k) ?? []);
   return (
     <div className="page space-y-8">
       <div className="flex flex-wrap items-end gap-3">
@@ -120,6 +123,51 @@ export function HistoryView() {
           <p className="text-muted mt-2 max-w-[80ch]">A win reached TP1 before the stop. Signals that never filled count as neither.</p>
         </section>
       )}
+      {btc.length > 0 && (
+        <section>
+          <h2 className="mb-2">With or against Bitcoin</h2>
+          <div className="panel overflow-x-auto">
+            <table className="grid-table">
+              <thead>
+                <tr>
+                  <th>Group</th>
+                  <th className="num">Signals</th>
+                  <th className="num">Wins</th>
+                  <th className="num">Losses</th>
+                  <th className="num">Reached TP1</th>
+                  <th className="num">Average</th>
+                </tr>
+              </thead>
+              <tbody>
+                {btc.map((b) => (
+                  <tr key={b.btc}>
+                    <td>
+                      <BtcBadge v={b.btc} />
+                    </td>
+                    <td className="num">{b.totalSignals}</td>
+                    <td className="num">{b.wins}</td>
+                    <td className="num">{b.losses}</td>
+                    <td className="num">
+                      {b.winRate === null ? "–" : `${b.winRate.toFixed(0)}%`}
+                      {b.confidenceInterval && (
+                        <span className="text-muted">
+                          {" "}
+                          (likely {b.confidenceInterval[0].toFixed(0)} to {b.confidenceInterval[1].toFixed(0)}%)
+                        </span>
+                      )}
+                    </td>
+                    <td className={`num ${tone(b.avgR)}`}>{signed(b.avgR, 2, "R")}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <p className="text-muted mt-2 max-w-[80ch]">
+            The label compares each signal with the side of EMA200 Bitcoin closed on, on the same timeframe. It does not block signals or change their score.
+            {btc.some((b) => b.smallSample) && " There are too few finished trades to tell the two groups apart yet: wait for at least 30 in each."}
+          </p>
+        </section>
+      )}
       {data && (
         <section>
           <h2 className="mb-2">Signals</h2>
@@ -133,6 +181,7 @@ export function HistoryView() {
                     <th>Published (UTC)</th>
                     <th>Pair</th>
                     <th>Side</th>
+                    <th>Bitcoin</th>
                     <th>Outcome</th>
                     <th className="num">Entry</th>
                     <th className="num">Stop</th>
@@ -151,6 +200,7 @@ export function HistoryView() {
                       <td>
                         <Side d={r.direction} />
                       </td>
+                      <td>{r.btcAlignment ? <BtcBadge v={r.btcAlignment} /> : <span className="text-muted">–</span>}</td>
                       <td>
                         <StatusBadge status={r.entryStatus} />
                       </td>
