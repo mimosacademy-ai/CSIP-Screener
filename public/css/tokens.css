@@ -1,0 +1,60 @@
+:root {
+  color-scheme: light;
+
+  --color-bg: #edf1ee;
+  --color-surface: #fbfcfa;
+  --color-surface-sunk: #e2e9e5;
+  --color-ink: #122225;
+  --color-ink-muted: #435659;
+  --color-rule: #b5c4c0;
+  --color-control-border: #5d7375;
+  --color-masthead: #122225;
+  --color-on-masthead: #edf1ee;
+  --color-on-masthead-muted: #b4c6c3;
+  --color-accent: #d9f26b;
+  --color-on-accent: #122225;
+  --color-long: #08634a;
+  --color-long-soft: #d5ebe1;
+  --color-short: #a32b23;
+  --color-short-soft: #f5dcd8;
+  --color-warn-bg: #f8e39a;
+  --color-warn-ink: #453100;
+  --color-focus: #1b49c4;
+
+  --font-display: "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", "URW Palladio L", Georgia, serif;
+  --font-body: "Avenir Next", Avenir, "Segoe UI", system-ui, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace;
+
+  --text-xs: 0.75rem;
+  --text-sm: 0.875rem;
+  --text-md: 1rem;
+  --text-lg: 1.25rem;
+  --text-xl: 1.75rem;
+  --text-headline: clamp(2rem, 1.2rem + 3.6vw, 3.75rem);
+  --leading-tight: 1.1;
+  --leading-body: 1.55;
+  --tracking-caps: 0.08em;
+
+  --space-1: 0.25rem;
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --space-5: 1.5rem;
+  --space-6: 2rem;
+  --space-7: 3rem;
+
+  --size-control: 2.75rem;
+  --size-page: 72rem;
+  --size-ladder: 1.5rem;
+  --size-measure: 40rem;
+  --size-fact: 9rem;
+
+  --radius-sm: 2px;
+  --border-thin: 1px;
+  --border-thick: 3px;
+  --border-heavy: 6px;
+  --shadow-card: 0 1px 0 var(--color-rule);
+
+  --duration-fast: 140ms;
+  --duration-slow: 1400ms;
+}

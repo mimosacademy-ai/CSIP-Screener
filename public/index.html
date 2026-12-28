@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="ms">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CSIP Saringan — Pionex USDT Perpetual</title>
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="css/tokens.css">
+  <link rel="stylesheet" href="css/styles.css">
+  <script type="module" src="js/app.js"></script>
+</head>
+<body>
+  <a class="skip" href="#hasil">Langkau ke hasil</a>
+
+  <header class="masthead">
+    <div class="wrap masthead__inner">
+      <div>
+        <p class="masthead__kicker">Pionex USDT Perpetual · candle M15 tertutup</p>
+        <p class="masthead__name">CSIP <em>Saringan</em></p>
+      </div>
+      <div class="masthead__action">
+        <button type="button" class="button button--primary" id="rescan">Imbas semula</button>
+        <p class="masthead__time" id="scan-time">Belum diimbas</p>
+      </div>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <section class="lede" aria-labelledby="headline">
+      <h1 class="lede__headline" id="headline">Mengimbas pasaran…</h1>
+      <p class="lede__note"><strong>Isyarat bukan nasihat kewangan.</strong> Parameter strategi belum diuji keuntungannya. Aplikasi ini tidak menghantar sebarang pesanan.</p>
+      <dl class="tally" id="tally" hidden>
+        <div class="tally__item"><dt>Isyarat LONG</dt><dd id="count-long">—</dd></div>
+        <div class="tally__item"><dt>Isyarat SHORT</dt><dd id="count-short">—</dd></div>
+        <div class="tally__item"><dt>Tiada isyarat</dt><dd id="count-none">—</dd></div>
+        <div class="tally__item"><dt>Tiada data</dt><dd id="count-nodata">—</dd></div>
+      </dl>
+    </section>
+
+    <p class="visually-hidden" id="announce" role="status" aria-live="polite"></p>
+
+    <div class="notice notice--error" id="error" role="alert" hidden>
+      <p class="notice__title">Imbasan gagal</p>
+      <p id="error-text"></p>
+    </div>
+
+    <div class="notice notice--stale" id="stale" hidden>
+      <p class="notice__title"><span aria-hidden="true">⚠ </span>Data lapuk</p>
+      <p id="stale-text"></p>
+    </div>
+
+    <form class="filters" id="filters" role="search" aria-label="Tapis hasil">
+      <fieldset class="segment">
+        <legend>Status</legend>
+        <div class="segment__row">
+          <label><input type="radio" name="status" value="ALL" checked><span>Semua</span></label>
+          <label><input type="radio" name="status" value="SIGNAL"><span>Isyarat</span></label>
+          <label><input type="radio" name="status" value="NO_SIGNAL"><span>Tiada isyarat</span></label>
+          <label><input type="radio" name="status" value="NO_DATA"><span>Tiada data</span></label>
+        </div>
+      </fieldset>
+      <fieldset class="segment">
+        <legend>Arah</legend>
+        <div class="segment__row">
+          <label><input type="radio" name="direction" value="ALL" checked><span>Semua</span></label>
+          <label><input type="radio" name="direction" value="LONG"><span>▲ LONG</span></label>
+          <label><input type="radio" name="direction" value="SHORT"><span>▼ SHORT</span></label>
+        </div>
+      </fieldset>
+      <div class="search">
+        <label for="search">Cari simbol</label>
+        <input type="search" id="search" name="q" autocomplete="off" spellcheck="false" placeholder="cth. BTC">
+      </div>
+    </form>
+
+    <section id="hasil" tabindex="-1" aria-labelledby="results-title">
+      <div class="results-head">
+        <h2 id="results-title">Hasil saringan</h2>
+        <p id="shown-count"></p>
+      </div>
+
+      <div class="loading" id="loading">
+        <p>Mengambil candle dan mengira penunjuk…</p>
+        <div class="loading__bar" aria-hidden="true"></div>
+        <div class="loading__bar" aria-hidden="true"></div>
+        <div class="loading__bar" aria-hidden="true"></div>
+      </div>
+
+      <div class="empty" id="empty" hidden>
+        <p class="empty__title" id="empty-title"></p>
+        <p id="empty-text"></p>
+        <button type="button" class="button" id="reset" hidden>Kosongkan penapis</button>
+      </div>
+
+      <ol class="results" id="results"></ol>
+    </section>
+    <noscript><p class="notice notice--error">JavaScript diperlukan untuk memaparkan saringan.</p></noscript>
+  </main>
+
+  <footer class="wrap">
+    <div class="colophon">
+    <h2>Cara membaca</h2>
+    <ul>
+      <li><strong>Bias</strong>: harga tutup H4, H1 dan M15 berbanding EMA 200 masing-masing.</li>
+      <li><strong>Pencetus</strong>: MACD, WaveTrend dan struktur pasaran.</li>
+      <li><strong>Pengesahan ASI 10</strong>: arah perubahan Accumulative Swing Index. Ia tidak mengubah keputusan isyarat.</li>
+      <li><strong>Pelan</strong>: stop loss daripada ATR 14 dan struktur; sasaran dikira sebelum fee, slippage dan funding.</li>
+      <li><strong>Data lapuk</strong>: candle M15 terakhir tutup lebih 20 minit yang lalu.</li>
+    </ul>
+    <p id="config-line"></p>
+    </div>
+  </footer>
+</body>
+</html>
