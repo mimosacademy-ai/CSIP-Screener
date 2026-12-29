@@ -3,9 +3,10 @@ import { asc, eq, getTableColumns, getTableName, sql } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 import { db } from "@/db";
 import {
-  agentAssessments, agentDebates, improvementProposals, lifecycleEvents, marketSnapshots, modelInvocations, paperTrades, riskDecisions, signalCandidates, signals, strategyEvents, strategyVersions, tradeReviews, tradingPresets,
+  agentAssessments, agentDebates, improvementProposals, lifecycleEvents, marketSnapshots, modelInvocations, paperTrades, riskDecisions, signalCandidates, signalIndicatorSnapshots, signals, strategyEvents, strategyVersions, tradeReviews, tradingPresets,
   validationRuns,
 } from "@/db/schema";
+import { resetVersionCache } from "@/lib/learning/versions";
 import { getSettings, saveSettings } from "@/lib/settings";
 import { sanitizeSettingsPatch } from "@/lib/settings-validator";
 
@@ -14,7 +15,7 @@ export type Backup = { app: "confluence"; format: 1; createdAt: string; settings
 
 /** The panel's records, parents before children. */
 const RECORDS = {
-  strategyVersions, strategyEvents, signalCandidates, marketSnapshots, agentAssessments, agentDebates, riskDecisions, lifecycleEvents, paperTrades, tradeReviews, improvementProposals, validationRuns, modelInvocations,
+  signalIndicatorSnapshots, strategyVersions, strategyEvents, signalCandidates, marketSnapshots, agentAssessments, agentDebates, riskDecisions, lifecycleEvents, paperTrades, tradeReviews, improvementProposals, validationRuns, modelInvocations,
 } satisfies Record<string, PgTable>;
 
 export async function exportBackup(): Promise<Backup> {
@@ -68,6 +69,7 @@ export async function restoreBackup(raw: unknown): Promise<{ added: number; know
     added += (await db.insert(signals).values(valid.slice(i, i + 200)).onConflictDoNothing({ target: signals.signalId }).returning({ id: signals.id })).length;
   }
   const records = await restoreRecords(file.records);
+  if (records) resetVersionCache();
   let settings = false;
   if (!existing && typeof file.customPreset === "object" && file.customPreset !== null) {
     await db
@@ -95,6 +97,12 @@ async function restoreRecords(file: Backup["records"]): Promise<boolean> {
   if (used) return false;
   return db.transaction(async (tx) => {
     let any = false;
+    // A new app writes its own first version as soon as a page is opened. Left in place it would
+    // win over the one in the file, and the rules approved there would not be the active ones.
+    if (Array.isArray(file.strategyVersions) && file.strategyVersions.length && (await tx.$count(strategyVersions)) <= 1) {
+      await tx.delete(strategyEvents);
+      await tx.delete(strategyVersions);
+    }
     for (const [name, table] of Object.entries(RECORDS) as Array<[string, PgTable]>) {
       const raw = Array.isArray(file[name]) ? file[name] : [];
       const rows = raw.map((r) => readRow(table, r));

@@ -26,7 +26,7 @@ const { endWaiting, monitorEntryValidity, publishSignal } = await import("../src
 const { accountState } = await import("../src/lib/engine/paper");
 const { advance } = await import("../src/lib/engine/lifecycle");
 const { propose, reviewEnded } = await import("../src/lib/learning/review");
-const { activeVersion, promote } = await import("../src/lib/learning/versions");
+const { activeVersion, promote, resetVersionCache } = await import("../src/lib/learning/versions");
 const { dossier, performance, rankedSignals } = await import("../src/lib/queries");
 const { startPriceHub, tickPriceHub, priceHubStats, livePrices, livePrice, livePriceOn, followElsewhere, setDesiredSymbols } = await import("../src/lib/stream/priceHub");
 const { binanceProvider } = await import("../src/lib/providers/binance");
@@ -258,10 +258,23 @@ console.log("Backup");
   check("a backup holds no secret", !/sk-ant|APP_PASSWORD|postgresql:/.test(text));
   const again = await restoreBackup(file);
   check("restoring over existing records changes nothing", again.added === 0 && !again.records);
-  await db.execute(sql`truncate signals, signal_candidates, market_snapshots, agent_assessments, agent_debates, risk_decisions, lifecycle_events, paper_trades, trade_reviews, improvement_proposals, strategy_events, strategy_versions, model_invocations, validation_runs restart identity cascade`);
+  const readings = await db.$count(t.signalIndicatorSnapshots);
+  await db.execute(sql`truncate signals, signal_indicator_snapshots, signal_candidates, market_snapshots, agent_assessments, agent_debates, risk_decisions, lifecycle_events, paper_trades, trade_reviews, improvement_proposals, strategy_events, strategy_versions, model_invocations, validation_runs restart identity cascade`);
+  // The file says a later version is in use, and the new app has already made its own first one.
+  const versions = file.records.strategyVersions as Array<{ id: string; stage: string }>;
+  const [first, later] = [versions.find((v) => v.stage === "ACTIVE")!, versions.find((v) => v.stage === "RETIRED")!];
+  [first.stage, later.stage] = ["RETIRED", "ACTIVE"];
+  resetVersionCache();
+  await activeVersion();
   const back = await restoreBackup(file);
+  const inUse = await db.select().from(t.strategyVersions).where(eq(t.strategyVersions.stage, "ACTIVE"));
+  check("the version in use comes from the file", inUse.length === 1 && inUse[0].id === later.id && (await activeVersion()).id === later.id, inUse);
+  await db.update(t.strategyVersions).set({ stage: "RETIRED" }).where(eq(t.strategyVersions.id, later.id));
+  await db.update(t.strategyVersions).set({ stage: "ACTIVE" }).where(eq(t.strategyVersions.id, first.id));
+  resetVersionCache();
   const d = await dossier(a.id);
   check("into an empty database everything returns", back.records && back.added === file.signals.length && d?.events.length === 6 && d.review !== null && (await performance()).paper.trades === 1, back);
+  check("with the indicator readings behind each signal", readings > 0 && (await db.$count(t.signalIndicatorSnapshots)) === readings, readings);
   const next = await setup("KKKUSDT");
   check("and new records can follow", await consider(next.id, next.snap, "scalper", s, next.anchor));
 }
