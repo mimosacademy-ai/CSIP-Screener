@@ -44,10 +44,10 @@ import type { MarketFlow } from "@/lib/providers/flow";
 import { buildSnapshot, consider, expireCandidates, marketView } from "./candidates";
 import { advance, statesOf } from "./lifecycle";
 import { syncPaper } from "./paper";
-import { type PositionSize, roundTripCostPct, stepTrade, stopNow, type PriceBar, type TradeState } from "./trade";
+import { levelProblem, type PositionSize, roundTripCostPct, stepTrade, stopNow, type PriceBar, type TradeState } from "./trade";
 import { markHistoryOk, refreshUniverse, type UniverseRow } from "./universe";
 import { createAlert, type AlertType } from "./alerts";
-import { followElsewhere, livePrice, livePriceOn } from "@/lib/stream/priceHub";
+import { followElsewhere, livePrice, livePriceOn, takeRanges } from "@/lib/stream/priceHub";
 import { pooledMap } from "@/lib/providers/http";
 import { getProvider } from "@/lib/providers";
 import { providerById } from "@/lib/providers/registry";
@@ -515,6 +515,8 @@ async function readBtcAlignment(symbol: string, direction: Direction, tf: Timefr
 const signalIdOf = (row: UniverseRow, tf: Timeframe, rec: CandidateEvaluation) => `${row.exchange}-${row.symbol}-${tf}-${rec.direction}-${activePresetId()}-${rec.anchorMs}`;
 
 export async function publishSignal(ctx: SignalContext, rec: CandidateEvaluation, tf: Timeframe, flow: MarketFlow | null): Promise<"NEW" | "PUBLISHED"> {
+  const wrong = levelProblem(rec.direction, rec.triggerPrice, rec.stopLoss, [rec.tp1, rec.tp2, rec.tp3]);
+  if (wrong) throw new Error(`Not published: ${wrong}`);
   const { row, mtf, settings, preset } = ctx;
   const analysis = mtf.analyses[tf];
   const direction = rec.direction;
@@ -760,6 +762,8 @@ export function monitorEntryValidity(settings?: AppSettings): Promise<MonitorCou
 async function monitorOnce(settings?: AppSettings): Promise<MonitorCounts> {
   const s = settings ?? (await getEffectiveSettings());
   const cost = roundTripCostPct(s);
+  const takenAt = Date.now();
+  const ranges = takeRanges();
   const open = await db.select(signalLight).from(signalsTable).where(inArray(signalsTable.status, OPEN_SIGNAL_STATUSES));
   const counts = { checked: 0, changed: 0, noPrice: 0, errors: 0 };
   await followElsewhere(open);
@@ -776,13 +780,18 @@ async function monitorOnce(settings?: AppSettings): Promise<MonitorCounts> {
       }
       counts.checked++;
       // Without a live price the signal has only been watched up to the last closed candle.
-      const seenTo = lp ? now : missed[missed.length - 1].closeMs + 1;
+      // Prices since the ranges were taken belong to the next pass.
+      const seenTo = lp ? Math.max(takenAt, sig.lastUpdatedAt.getTime()) : missed[missed.length - 1].closeMs + 1;
       const last = lp?.price ?? missed[missed.length - 1].close;
       const plan = planOf(sig, s);
       const before = stateOf(sig);
       let st = before;
       const hits: Partial<Record<"tp1HitAt" | "tp2HitAt" | "tp3HitAt" | "slHitAt", Date>> = {};
-      for (const bar of [...missed, ...(lp ? [{ openMs: now, closeMs: now, open: lp.price, high: lp.price, low: lp.price, close: lp.price }] : [])]) {
+      // The high and low between two passes count too, once the signal has been watched for all of that time.
+      const range = lp ? ranges.get(sig.symbol) : undefined;
+      const seen = lp && range?.provider === lp.provider && range.since >= sig.lastUpdatedAt.getTime() ? range : { open: lp?.price ?? 0, high: lp?.price ?? 0, low: lp?.price ?? 0 };
+      const live = lp ? [{ openMs: now, closeMs: now, open: seen.open, high: Math.max(seen.high, lp.price), low: Math.min(seen.low, lp.price), close: lp.price }] : [];
+      for (const bar of [...missed, ...live]) {
         const next = stepTrade(plan, st, bar, cost);
         for (let k = st.tpHit; k < next.tpHit; k++) hits[(["tp1HitAt", "tp2HitAt", "tp3HitAt"] as const)[k as 0 | 1 | 2]] = new Date(bar.closeMs);
         if (next.status === "STOP_LOSS_HIT" && st.status !== next.status) hits.slHitAt = new Date(bar.closeMs);

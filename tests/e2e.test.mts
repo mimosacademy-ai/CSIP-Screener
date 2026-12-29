@@ -35,6 +35,7 @@ type Snapshot = import("../src/lib/agents/types").Snapshot;
 type Candle = import("../src/lib/providers/types").Candle;
 type Timeframe = import("../src/lib/config").Timeframe;
 
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 let passed = 0;
 let failed = 0;
 function check(label: string, ok: boolean, detail: unknown = "") {
@@ -118,6 +119,41 @@ const a = await setup("AAAUSDT");
   await monitorEntryValidity(s);
   check("a closed trade never changes", JSON.stringify(await paperOf(a.id)) === JSON.stringify(done));
   check("the account carries the loss", Math.abs((await accountState(s)).equity - s.risk.paperEquity - (done.netPnl as number)) < 1e-6);
+}
+
+console.log("Between two looks");
+{
+  const { cardState } = await import("../src/lib/card");
+  const { levelProblem } = await import("../src/lib/engine/trade");
+  const hub = () => (g.__priceHub as { ranges: Map<string, object> });
+  const move = (symbol: string, open: number, high: number, low: number, provider = "TEST") => hub().ranges.set(symbol, { provider, since: Date.now(), open, high, low });
+  const card = async (id: string, p: number) => { const [r] = await rankedSignals({ signalId: id }); return { r, c: cardState(r, p, Date.now()) }; };
+  const m = await setup("MMMUSDT");
+  await consider(m.id, m.snap, "scalper", s, m.anchor);
+  price("MMMUSDT", 100.5);
+  await publish(m);
+  const waiting = await card(m.id, 100.5);
+  check("the reading carries what a card shows", waiting.r.score === 88 && waiting.r.rating === "A" && waiting.r.entry === 100 && waiting.r.firstStop === 99 && waiting.r.rr.join() === "1,2,3" && waiting.r.indicators.length === 11 && waiting.r.timeframe === "15m" && waiting.r.checkedAt !== null, waiting.r);
+  check("a waiting signal is a waiting card", waiting.c.status === "WAITING FOR TRIGGER" && waiting.c.open && !waiting.c.enter, waiting.c);
+  move("MMMUSDT", 100.5, 100.5, 98, "OTHER");
+  await monitorEntryValidity(s);
+  check("a move on another exchange is ignored", (await paperOf(m.id)).status === "PLANNED");
+  await wait(5);
+  move("MMMUSDT", 100.5, 100.6, 100);
+  await monitorEntryValidity(s);
+  check("a touch of the zone between two looks opens the trade", (await paperOf(m.id)).status === "OPEN", (await paperOf(m.id)).status);
+  await wait(5);
+  move("MMMUSDT", 100.5, 100.6, 98.9);
+  await monitorEntryValidity(s);
+  const [hit] = await rankedSignals({ status: "ALL", signalId: m.id });
+  check("a spike to the stop between two looks closes it", (await paperOf(m.id)).outcome === "STOP_LOSS_HIT" && cardState(hit, 100.5, Date.now()).status === "STOP LOSS HIT", hit.entryStatus);
+  check("it stays among the recent signals", (await rankedSignals({ status: "RECENT" })).some((r) => r.signalId === m.id) && !(await rankedSignals({ status: "OPEN" })).some((r) => r.signalId === m.id));
+  check("levels on the wrong side are named", levelProblem("LONG", 100, 101, [102]) !== null && levelProblem("SHORT", 100, 99, [98]) !== null && levelProblem("LONG", 100, 99, [101, 102, 103]) === null && levelProblem("SHORT", 100, 101, [99, 98, 97]) === null);
+  const bad = await setup("NNNUSDT");
+  await consider(bad.id, bad.snap, "scalper", s, bad.anchor);
+  bad.rec.stopLoss = 101;
+  check("and such a signal is never published", await publish(bad).then(() => false, (e: Error) => /wrong side/.test(e.message)));
+  for (const table of [t.paperTrades, t.lifecycleEvents, t.riskDecisions, t.agentAssessments, t.agentDebates, t.marketSnapshots, t.signalCandidates, t.signals]) await db.delete(table).where(inArray((table as typeof t.signals).signalId, [m.id, bad.id]));
 }
 
 console.log("Signals that never traded");
@@ -349,10 +385,9 @@ console.log("Reconnection");
   globalThis.WebSocket = Fake as never;
   globalThis.fetch = (async () => { throw new Error("no network in this test"); }) as never;
   connect(binanceProvider);
-  const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
   startPriceHub(["BTCUSDT"]);
   await wait(50);
-  check("one socket is opened", sockets.length === 1 && sockets[0].url.includes("fstream.binance.com") && priceHubStats().connected, sockets.length);
+  check("one socket is opened", sockets.length === 1 && sockets[0].url === "wss://fstream.binance.com/market/ws/!miniTicker@arr" && priceHubStats().connected, sockets.length);
   sockets[0].onmessage?.({ data: JSON.stringify([{ s: "BTCUSDT", c: "50000", E: 1 }]) });
   check("its prices carry the exchange", livePrice("BTCUSDT")?.price === 50000 && livePrice("BTCUSDT")?.provider === "BINANCE");
   sockets[0].onmessage?.({ data: "not json" });
@@ -360,9 +395,10 @@ console.log("Reconnection");
   check("a lost connection is noticed", !priceHubStats().connected);
   await wait(3000);
   check("and replaced by itself", sockets.length === 2 && priceHubStats().connected, sockets.length);
-  (g.__priceHub as { lastFrameAt: number }).lastFrameAt = Date.now() - 80_000;
+  (g.__priceHub as { openedAt: number }).openedAt = Date.now() - 80_000;
   tickPriceHub();
-  await wait(3000);
+  tickPriceHub();
+  await wait(5000);
   check("a silent socket is replaced too", sockets.length === 3 && sockets[1].readyState === 3, sockets.length);
   connect(stub);
   await wait(5200);
@@ -390,6 +426,27 @@ console.log("Reconnection");
   check("and never borrows one", livePriceOn("BTCUSDT", "OKX") === undefined);
   await followElsewhere([]);
   check("prices nobody needs are dropped", livePriceOn("BTCUSDT", "PIONEX") === undefined);
+  {
+    const { keepPausesInDatabase, loadPauses } = await import("../src/lib/providers/pauses");
+    const { fetchJson, resetLimits } = await import("../src/lib/providers/http");
+    const memory = globalThis as { __httpMemory?: unknown };
+    let asked = 0;
+    globalThis.fetch = (async () => { asked++; return new Response("{}", { status: 418, headers: { "retry-after": "3600" } }); }) as never;
+    const ask = () => fetchJson({ host: "https://banned.test", path: "/", retries: 0 }).then(() => "", (e: Error) => e.message);
+    keepPausesInDatabase();
+    await ask();
+    await wait(200);
+    const kept = (await loadPauses())["banned.test"];
+    // As after a restart: nothing in memory, only the database.
+    resetLimits();
+    delete memory.__httpMemory;
+    keepPausesInDatabase();
+    const again = await ask();
+    check("a ban outlives a restart, and nothing is sent", asked === 1 && kept?.status === 418 && /Paused until .*HTTP 418/.test(again), [asked, kept, again]);
+    await db.delete(t.appSettings).where(eq(t.appSettings.key, "exchange_pauses"));
+    delete memory.__httpMemory;
+    resetLimits();
+  }
   globalThis.WebSocket = RealSocket;
   globalThis.fetch = realFetch;
 }

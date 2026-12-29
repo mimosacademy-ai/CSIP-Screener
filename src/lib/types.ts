@@ -1,5 +1,6 @@
 /** Shared client-side shapes for the dashboard components. */
 import type { BacktestMetrics, ReplayTrade } from "@/lib/engine/replay";
+import type { FeedState } from "@/lib/stream/status";
 
 export type SignalRow = {
   id: number;
@@ -87,7 +88,8 @@ export type StatusResponse = {
     tpR: [number, number, number];
     weights: Record<string, number>;
   };
-  provider: { primary: string; active: string; label: string; failover: boolean; primaryError: string | null; websocket: string };
+  provider: { primary: string; active: string; label: string; failover: boolean };
+  priceHub: { state: FeedState; trouble: { exchange: string; detail: string; retryAt: number | null } | null };
   scheduler: { running: boolean; scanInProgress: boolean; lastFullScanAt: number | null; lastTickAt: number | null; lastError: string | null; uptimeMs: number };
   scan: { running: boolean; lastRun: ScanRunRow | null };
   universe: { pairs: number; historyOk: number };

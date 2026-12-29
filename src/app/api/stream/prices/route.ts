@@ -22,7 +22,7 @@ export async function GET(req: Request) {
     let meta = "";
     const push = () => {
       const stats = priceHubStats();
-      const text = JSON.stringify({ type: "meta", provider: stats.provider, connected: stats.connected });
+      const text = JSON.stringify({ type: "meta", provider: stats.provider, connected: stats.connected, state: stats.state, failover: stats.failover, primary: stats.primary, trouble: stats.trouble });
       if (text !== meta) send((meta = text));
       const frame = priceFrame(sent, wantedPrices(), stats.provider, Date.now(), stats.staleThresholdMs);
       if (frame) send(JSON.stringify(frame));

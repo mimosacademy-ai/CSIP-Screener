@@ -5,6 +5,8 @@
 export async function register() {
   if (process.env.NEXT_RUNTIME !== "nodejs") return;
   try {
+    const { keepPausesInDatabase } = await import("@/lib/providers/pauses");
+    keepPausesInDatabase();
     const { ensureScheduler } = await import("@/lib/engine/scheduler");
     ensureScheduler();
   } catch (err) {
