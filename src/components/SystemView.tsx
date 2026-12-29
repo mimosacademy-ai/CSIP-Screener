@@ -77,12 +77,12 @@ export function SystemView() {
         {data.events.length === 0 && <p className="text-muted">None recorded yet.</p>}
         <ul className="space-y-1">
           {data.events.map((e) => (
-            <li key={e.id} className="grid grid-cols-[130px_110px_1fr] gap-x-3">
+            <li key={e.id} className="grid grid-cols-[130px_1fr] md:grid-cols-[130px_110px_1fr] gap-x-3">
               <span className="text-muted">{utc(e.at)}</span>
               <span className={e.status === "OK" ? "" : "pending"}>
                 {words(e.component)}
               </span>
-              <span className="text-muted break-words min-w-0">{e.detail}</span>
+              <span className="text-muted break-words min-w-0 col-span-2 md:col-span-1">{e.detail}</span>
             </li>
           ))}
         </ul>
