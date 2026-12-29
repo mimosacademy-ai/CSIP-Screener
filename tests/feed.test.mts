@@ -2,7 +2,7 @@
 import "./env.mts";
 
 const { resetLimits } = await import("../src/lib/providers/http");
-const { DEFAULT_SETTINGS } = await import("../src/lib/config");
+const { EXCHANGES } = await import("../src/lib/config");
 const { feedState, pageState, sourceLabel } = await import("../src/lib/stream/status");
 const { cardState, decimalsOf, distancePct, exact } = await import("../src/lib/card");
 type CardInput = import("../src/lib/card").CardInput;
@@ -15,8 +15,6 @@ function check(label: string, ok: boolean, detail: unknown = "") {
 }
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const g = globalThis as unknown as Record<string, unknown>;
-// The settings are read from memory, so the registry needs no database here.
-g.__settings = { value: { ...DEFAULT_SETTINGS }, at: Date.now() + 1e9 };
 
 console.log("What prices may be called");
 {
@@ -73,6 +71,7 @@ class Fake {
 }
 globalThis.WebSocket = Fake as never;
 let binance: "UP" | "BANNED" | "BROKEN" | "BLOCKED" = "UP";
+const down = new Set<string>();
 const asked: string[] = [];
 globalThis.fetch = (async (u: string) => {
   const url = String(u);
@@ -84,11 +83,16 @@ globalThis.fetch = (async (u: string) => {
     if (url.includes("ticker/price")) return new Response('[{"symbol":"BTCUSDT","price":"50000","time":1}]');
     return new Response("[]");
   }
+  if ([...down].some((host) => url.includes(host))) return new Response("{}", { status: 403 });
+  if (url.includes("okx.com")) return new Response(url.includes("tickers") ? '{"code":"0","data":[{"instId":"BTC-USDT-SWAP","last":"50020"}]}' : '{"code":"0","data":[["1","1","1","1","1","1","1","1","0"]]}');
+  if (url.includes("bitget.com")) return new Response(url.includes("tickers") ? '{"code":"00000","data":[{"symbol":"BTCUSDT","lastPr":"50030"}]}' : '{"code":"00000","data":[["1","1","1","1","1","1","1"]]}');
+  if (url.includes("gateio.ws")) return new Response(url.includes("tickers") ? '[{"contract":"BTC_USDT","last":"50040"}]' : '[{"t":1}]');
   if (url.includes("api.bybit.com")) return new Response('{"retCode":0,"result":{"list":[{"symbol":"BTCUSDT","lastPrice":"50010"}]}}');
   return new Response("{}");
 }) as never;
 
 const { getRegistry, primaryTrouble, returnAfterMs, isRefusal } = await import("../src/lib/providers/registry");
+const { reportNoPrices } = await import("../src/lib/providers/registry");
 const { getBinanceHealth, limitGroupOf } = await import("../src/lib/providers/binance");
 const { livePrice, priceHubStats, startPriceHub, takeRanges, tickPriceHub } = await import("../src/lib/stream/priceHub");
 type Reg = Awaited<ReturnType<typeof getRegistry>>;
@@ -132,6 +136,37 @@ console.log("Which exchange is used");
   await later();
   (g.__registryState as Reg).primaryUpSince = Date.now() - 3 * 3_600_000;
   check("Binance is back for the next part", (await later()).active.id === "BINANCE");
+}
+
+console.log("Moving on without being asked");
+{
+  const order = (await getRegistry()).reports.map((r) => r.id);
+  check("every source is listed, Binance first and Bybit second", order.join() === EXCHANGES.join() && order[0] === "BINANCE" && order[1] === "BYBIT", order);
+  binance = "BLOCKED";
+  const used: string[] = [(await later()).active.id];
+  for (const host of ["api.bybit.com", "okx.com", "bitget.com", "gateio.ws"]) {
+    down.add(host);
+    used.push((await later()).active.id);
+  }
+  check("each one that fails brings in the next", used.join() === "BYBIT,OKX,BITGET,GATE,PIONEX", used);
+  down.clear();
+  check("one that works is kept when an earlier one is back", (await later()).active.id === "PIONEX");
+  reportNoPrices("PIONEX");
+  const quiet = await getRegistry();
+  check("one without live prices is left at once, though it answers", quiet.active.id === "BYBIT" && /no live price/.test(quiet.reports.find((r) => r.id === "PIONEX")?.detail ?? "no live price"), quiet.reports);
+  binance = "UP";
+  resetLimits();
+  await later();
+  (g.__registryState as Reg).primaryUpSince = Date.now() - 3 * 3_600_000;
+  check("Binance takes over from any of them", (await later()).active.id === "BINANCE");
+  reportNoPrices("BINANCE");
+  await getRegistry();
+  const silent = await later();
+  check("Binance without live prices is replaced too", silent.active.id === "BYBIT" && /no live price/.test(primaryTrouble()!.detail), silent.reports);
+  (g.__noPrices as Map<string, number>).clear();
+  await later();
+  (g.__registryState as Reg).primaryUpSince = Date.now() - 3 * 3_600_000;
+  check("and is back for the next part", (await later()).active.id === "BINANCE");
 }
 
 console.log("The socket");
@@ -190,6 +225,37 @@ console.log("The socket");
   const now = sockets.filter((s) => s.readyState === 1);
   now[0]?.onmessage?.({ data: tick("BTCUSDT", 50_200) });
   check("when Binance returns, so do its socket and its name", now.length === 1 && now[0].url.includes("fstream.binance.com/market") && priceHubStats().state === "LIVE" && !priceHubStats().failover && livePrice("BTCUSDT")?.price === 50_200, priceHubStats());
+}
+
+console.log("The sockets of the other sources");
+{
+  const now = () => String(Date.now());
+  const frames: Array<[string, string, string, (p: number) => string]> = [
+    ["OKX", "ws.okx.com", '"instId":"BTC-USDT-SWAP"', (p) => `{"arg":{"channel":"tickers"},"data":[{"instId":"BTC-USDT-SWAP","last":"${p}","ts":"${now()}"}]}`],
+    ["BITGET", "ws.bitget.com", '"instId":"BTCUSDT"', (p) => `{"action":"snapshot","data":[{"instId":"BTCUSDT","lastPr":"${p}","ts":"${now()}"}]}`],
+    ["GATE", "fx-ws.gateio.ws", '"BTC_USDT"', (p) => `{"time_ms":${now()},"channel":"futures.tickers","event":"update","result":[{"contract":"BTC_USDT","last":"${p}"}]}`],
+  ];
+  binance = "BLOCKED";
+  down.add("api.bybit.com");
+  let price = 60_000;
+  for (const [id, host, name, frame] of frames) {
+    await later();
+    await wait(5300);
+    const open = sockets.filter((s) => s.readyState === 1);
+    const ws = open[0];
+    ws?.onmessage?.({ data: "pong" });
+    ws?.onmessage?.({ data: frame(++price) });
+    check(`${id}: one socket, asked for the pair, and its price is used`, open.length === 1 && ws.url.includes(host) && ws.sent.some((m) => m.includes("subscribe") && m.includes(name)) && livePrice("BTCUSDT")?.price === price && livePrice("BTCUSDT")?.provider === id && priceHubStats().state === "BACKUP ACTIVE", [open.map((s) => [s.url, s.sent]), livePrice("BTCUSDT")]);
+    down.add({ OKX: "okx.com", BITGET: "bitget.com", GATE: "gateio.ws" }[id]!);
+  }
+  // Pionex is next and gives an empty list of prices here, as an exchange in trouble might.
+  await later();
+  await wait(5300);
+  const hub = g.__priceHub as { dry: number; sinceAt: number };
+  check("an exchange that has only just come into use is given time", priceHubStats().provider === "PIONEX" && !(g.__noPrices as Map<string, number>).has("PIONEX"));
+  Object.assign(hub, { dry: 2, sinceAt: Date.now() - 61_000 });
+  await wait(5300);
+  check("after a minute without a price it is given up", (g.__noPrices as Map<string, number>).has("PIONEX"), hub.dry);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

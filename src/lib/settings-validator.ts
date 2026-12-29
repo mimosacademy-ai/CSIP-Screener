@@ -9,7 +9,6 @@
 import { DEFAULT_SETTINGS, type AppSettings, type Timeframe } from "./config";
 
 const TIMEFRAMES: Timeframe[] = ["5m", "15m", "1h", "4h", "1d"];
-const EXCHANGES = ["PIONEX", "BINANCE", "BYBIT", "OKX"];
 
 function num(v: unknown, min: number, max: number, def: number): number {
   const n = typeof v === "number" ? v : Number(v);
@@ -54,11 +53,6 @@ export function sanitizeSettingsPatch(input: unknown): { patch: SettingsPatch; r
     return true;
   };
 
-  if (allow("exchange")) {
-    if (EXCHANGES.includes(String(src.exchange))) patch.exchange = src.exchange as AppSettings["exchange"];
-    else rejected.push("exchange must be PIONEX, BINANCE, BYBIT or OKX");
-  }
-  if (allow("allowProviderFailover")) patch.allowProviderFailover = bool(src.allowProviderFailover, d.allowProviderFailover);
   if (allow("universeSize")) patch.universeSize = Math.round(num(src.universeSize, 10, 500, d.universeSize));
   if (allow("minTurnover24hUsd")) patch.minTurnover24hUsd = num(src.minTurnover24hUsd, 0, 500_000_000, d.minTurnover24hUsd);
   if (allow("markets") && typeof src.markets === "object" && src.markets !== null) {
@@ -205,7 +199,8 @@ export function sanitizeSettingsPatch(input: unknown): { patch: SettingsPatch; r
 
   // Anything else is rejected and reported, never silently merged.
   const known = new Set([
-    "exchange", "allowProviderFailover", "universeSize", "minTurnover24hUsd", "scanIntervalSeconds", "maxPairsPerScan",
+    "exchange", "allowProviderFailover", // no longer used; older backups still hold them
+    "universeSize", "minTurnover24hUsd", "scanIntervalSeconds", "maxPairsPerScan",
     "scanConcurrency", "universeRefreshSeconds", "tickIntervalSeconds", "preferredTimeframe", "signalTimeframes",
     "emaPeriod", "atrPeriod", "minScore", "minRiskReward", "slAtrBuffer", "tpR", "maxAtrPctOfPrice", "minAtrPctOfPrice",
     "maxStopAtrMultiple", "minStopAtrMultiple", "maxHoldBars", "feeRatePct", "slippagePct", "fundingReservePct", "confluence", "backtestPeriodDays", "backtestEntryTf", "backtestConcurrency",

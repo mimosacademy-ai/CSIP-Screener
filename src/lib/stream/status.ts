@@ -23,6 +23,6 @@ export function pageState(a: { now: number; server: FeedState | null; linked: bo
   return a.heardAt !== null && silent <= LOST_MS ? "STALE DATA" : "DISCONNECTED";
 }
 
-const NAMES: Record<string, string> = { BINANCE: "Binance", BYBIT: "Bybit", PIONEX: "Pionex", OKX: "OKX" };
+const NAMES: Record<string, string> = { BINANCE: "Binance", BYBIT: "Bybit", PIONEX: "Pionex", OKX: "OKX", BITGET: "Bitget", GATE: "Gate" };
 export const exchangeName = (id: string | null | undefined) => (id ? (NAMES[id] ?? id) : "");
 export const sourceLabel = (id: string, failover: boolean) => `${failover ? "Backup" : "Primary"} Data Source: ${exchangeName(id)}`;

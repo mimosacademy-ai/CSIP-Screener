@@ -88,7 +88,7 @@ export type StatusResponse = {
     tpR: [number, number, number];
     weights: Record<string, number>;
   };
-  provider: { primary: string; active: string; label: string; failover: boolean };
+  provider: { primary: string; active: string; label: string; failover: boolean; reports: Array<{ id: string; status: string; detail: string }> };
   priceHub: { state: FeedState; trouble: { exchange: string; detail: string; retryAt: number | null } | null };
   scheduler: { running: boolean; scanInProgress: boolean; lastFullScanAt: number | null; lastTickAt: number | null; lastError: string | null; uptimeMs: number };
   scan: { running: boolean; lastRun: ScanRunRow | null };

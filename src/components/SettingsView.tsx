@@ -4,6 +4,9 @@
 import { useEffect, useState } from "react";
 import type { AppSettings, PresetConfig, Timeframe } from "@/lib/config";
 import { MARKET_LABEL, MARKETS } from "@/lib/markets";
+import { exchangeName } from "@/lib/stream/status";
+import type { StatusResponse } from "@/lib/types";
+import { useApi } from "@/lib/useApi";
 
 type Presets = { active: string; activeConfig: PresetConfig; presets: Array<{ id: string; name: string; configuration: PresetConfig }> };
 type Field = { label: string; help?: string; unit?: string; step?: number; min: number; max: number };
@@ -16,6 +19,48 @@ const WEIGHTS: Array<[keyof AppSettings["scoreWeights"], string]> = [
   ["entry", "Entry quality"],
   ["risk", "Risk and execution"],
 ];
+
+const SOURCE: Record<string, { text: string; tone: string }> = {
+  CONNECTED: { text: "In use", tone: "bull" },
+  ACTIVE_FALLBACK: { text: "In use as backup", tone: "pending" },
+  STANDBY: { text: "Standby", tone: "neutral" },
+  DEGRADED: { text: "No live data", tone: "bear" },
+  DISCONNECTED: { text: "Not reachable", tone: "bear" },
+};
+
+/** Which exchange is in use. There is nothing to choose: the app moves on by itself when one fails. */
+function DataSources() {
+  const { data, error } = useApi<StatusResponse>("/api/status", 15_000);
+  return (
+    <section className="panel p-4 sm:p-6 space-y-3" aria-label="Data sources">
+      <div>
+        <h2>Data sources</h2>
+        <p className="text-muted max-w-[75ch]">
+          Switching is automatic. When an exchange fails or gives no live price for a minute, the next one in this list takes over. Binance returns once it has worked for a while. Two exchanges are never mixed in one signal.
+        </p>
+      </div>
+      {!data ? (
+        <p className="text-muted">{error ?? "Loading…"}</p>
+      ) : (
+        <ol className="space-y-2">
+          {data.provider.reports.map((r, i) => {
+            const back = r.status === "CONNECTED" && r.id !== data.provider.active;
+            const s = back ? { text: "Returning soon", tone: "pending" } : (SOURCE[r.status] ?? { text: r.status, tone: "neutral" });
+            return (
+              <li key={r.id} className="grid grid-cols-[1.5rem_1fr] gap-x-2">
+                <span className="text-muted">{i + 1}</span>
+                <span>
+                  <strong className="font-semibold">{exchangeName(r.id)}</strong> <span className={`badge badge-${s.tone}`}>{s.text}</span>
+                  {(r.status === "DEGRADED" || r.status === "DISCONNECTED" || back) && <span className="block text-[13px] text-muted break-words">{r.detail}</span>}
+                </span>
+              </li>
+            );
+          })}
+        </ol>
+      )}
+    </section>
+  );
+}
 
 export function SettingsView() {
   const [settings, setSettings] = useState<(AppSettings & { telegramConfigured: boolean }) | null>(null);
@@ -141,12 +186,14 @@ export function SettingsView() {
         </button>
       </form>
 
+      <DataSources />
+
       <form
         className="panel p-4 sm:p-6 space-y-5"
         onSubmit={(e) => {
           e.preventDefault();
-          const { confluence, exchange, universeSize, minTurnover24hUsd, feeRatePct, slippagePct, fundingReservePct, maxStopAtrMultiple, maxHoldBars, trailAtr, maxOpenPerSide, markets, maxMove24hPct, minListingDays } = settings;
-          void send("/api/settings", "PUT", { confluence, exchange, universeSize, minTurnover24hUsd, feeRatePct, slippagePct, fundingReservePct, maxStopAtrMultiple, maxHoldBars, trailAtr, maxOpenPerSide, markets, maxMove24hPct, minListingDays }, "Settings saved.");
+          const { confluence, universeSize, minTurnover24hUsd, feeRatePct, slippagePct, fundingReservePct, maxStopAtrMultiple, maxHoldBars, trailAtr, maxOpenPerSide, markets, maxMove24hPct, minListingDays } = settings;
+          void send("/api/settings", "PUT", { confluence, universeSize, minTurnover24hUsd, feeRatePct, slippagePct, fundingReservePct, maxStopAtrMultiple, maxHoldBars, trailAtr, maxOpenPerSide, markets, maxMove24hPct, minListingDays }, "Settings saved.");
         }}
       >
         <h2>Signals, market and costs</h2>
@@ -166,16 +213,8 @@ export function SettingsView() {
               ))}
             </div>
           </fieldset>
-          <label className="block">
-            <span className="block mb-1">Exchange</span>
-            <select value={settings.exchange} onChange={(e) => setS({ exchange: e.target.value as AppSettings["exchange"] })}>
-              {["BINANCE", "BYBIT", "PIONEX", "OKX"].map((x) => (
-                <option key={x}>{x}</option>
-              ))}
-            </select>
-          </label>
           <Num label="Leave out pairs that moved more than" unit="% in 24 hours" help="After a jump this large price often snaps back. 0 for no limit" min={0} max={1000} value={settings.maxMove24hPct} onChange={(v) => setS({ maxMove24hPct: v })} />
-          <Num label="Leave out pairs listed in the last" unit="days" help="Binance and Bybit only; Pionex does not give the date. 0 for no limit" min={0} max={365} value={settings.minListingDays} onChange={(v) => setS({ minListingDays: v })} />
+          <Num label="Leave out pairs listed in the last" unit="days" help="Pionex does not give the date. 0 for no limit" min={0} max={365} value={settings.minListingDays} onChange={(v) => setS({ minListingDays: v })} />
           <Num label="Most pairs to scan" min={1} max={300} value={settings.universeSize} onChange={(v) => setS({ universeSize: v })} />
           <Num label="Minimum 24h volume" unit="USDT" min={0} max={1e10} step={100000} value={settings.minTurnover24hUsd} onChange={(v) => setS({ minTurnover24hUsd: v })} />
           <Num label="Fee per side" unit="%" help="An estimate. Check your own fee tier" min={0} max={1} step={0.005} value={settings.feeRatePct} onChange={(v) => setS({ feeRatePct: v })} />

@@ -16,6 +16,7 @@
  */
 import { createHash } from "node:crypto";
 import { db } from "@/db";
+import { EXCHANGES } from "@/lib/config";
 import { aiToolAudit } from "@/db/schema";
 import { scanProgress, processingSymbols } from "@/lib/engine/v3scanner";
 import { ratingPerformance, signalHistory } from "@/lib/engine/analytics";
@@ -152,7 +153,7 @@ export const MCP_TOOLS: McpToolSchema[] = [
         rating: { type: "string", enum: ["A+", "A", "B"] },
         direction: { type: "string", enum: ["LONG", "SHORT"] },
         presetId: { type: "string", enum: ["scalper", "intraday", "swing"] },
-        exchange: { type: "string", enum: ["PIONEX", "BINANCE", "BYBIT", "OKX"] },
+        exchange: { type: "string", enum: [...EXCHANGES] },
         limit: { type: "number", default: 100 },
       },
       required: [],
@@ -171,7 +172,7 @@ export const MCP_TOOLS: McpToolSchema[] = [
       properties: {
         presetId: { type: "string", enum: ["scalper", "intraday", "swing"] },
         timeframe: { type: "string", enum: ["15m", "1h", "4h"] },
-        exchange: { type: "string", enum: ["PIONEX", "BINANCE", "BYBIT", "OKX"] },
+        exchange: { type: "string", enum: [...EXCHANGES] },
       },
       required: [],
     },
@@ -443,7 +444,7 @@ const impls: Record<string, (args: Record<string, unknown>) => Promise<unknown>>
       rating: optEnum(args.rating, ["A+", "A", "B"]),
       direction: optEnum(args.direction, ["LONG", "SHORT"]),
       presetId: optEnum(args.presetId, ["scalper", "intraday", "swing"]),
-      exchange: optEnum(args.exchange, ["PIONEX", "BINANCE", "BYBIT", "OKX"]),
+      exchange: optEnum(args.exchange, [...EXCHANGES]),
       limit: num(args.limit, 100, 1, 500),
     });
   },
@@ -452,7 +453,7 @@ const impls: Record<string, (args: Record<string, unknown>) => Promise<unknown>>
     return ratingPerformance({
       presetId: optEnum(args.presetId, ["scalper", "intraday", "swing"]),
       timeframe: optEnum(args.timeframe, ["15m", "1h", "4h"]),
-      exchange: optEnum(args.exchange, ["PIONEX", "BINANCE", "BYBIT", "OKX"]),
+      exchange: optEnum(args.exchange, [...EXCHANGES]),
     });
   },
 

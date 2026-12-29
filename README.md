@@ -100,8 +100,9 @@ Pairs that follow shares, funds or currencies are left out, and so are coins lis
 than 30 days ago or that moved more than 30% in 24 hours (both can be changed in Settings).
 The last two are safety limits, not a proven gain in results.
 
-Binance USDT-M futures come first, then Bybit, Pionex and OKX. When the main
-exchange fails, the next one takes over and the dashboard names it; the main one
+Binance USDT-M futures come first, then Bybit, OKX, Bitget, Gate and Pionex. There is
+nothing to choose: when an exchange fails, or gives no live price for a minute, the next
+one takes over and the dashboard names it. A replacement that works is kept, and Binance
 returns after five minutes without a fault. Live prices arrive over WebSocket and the page
 says how good they are: LIVE, RECONNECTING, BACKUP ACTIVE, STALE DATA or DISCONNECTED. Candles of two exchanges are never
 mixed, and Binance Spot is never used in place of Futures. While data is stale
@@ -158,7 +159,7 @@ crypto only. M15 had the weakest result of the three timeframes there too.
 | `src/lib/engine/replay.ts`, `chance.ts` | the backtest, and its comparison with random entry times |
 | `src/lib/agents/` | roles, fixed rules, Claude calls, debate, risk manager, strategist |
 | `src/lib/learning/` | reviews, patterns, validation, versions |
-| `src/lib/providers/` | Binance, Bybit, Pionex, OKX and the switch between them |
+| `src/lib/providers/` | Binance, Bybit, OKX, Bitget, Gate, Pionex and the switch between them |
 
 ## Tests
 

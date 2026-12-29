@@ -2,7 +2,9 @@
 
 /** Signals and judged setups, best first. Sorting and filters never change what is actionable. */
 import { useMemo, useState } from "react";
+import { EXCHANGES } from "@/lib/config";
 import type { RankedRow } from "@/lib/queries";
+import { exchangeName } from "@/lib/stream/status";
 import { useApi } from "@/lib/useApi";
 import { ago, LivePrice, price, Side, signed, tone, Validity, words } from "./ui";
 
@@ -64,7 +66,7 @@ export function RankedSignals({ onOpen }: { onOpen: (r: { signalId: string; publ
         {pick("direction", "Side", [["", "Long and short"], ["LONG", "Long"], ["SHORT", "Short"]])}
         {pick("rating", "Rating", [["", "All ratings"], ["A+", "A+"], ["A", "A"], ["B", "B"], ["NONE", "Below B"]])}
         {pick("tf", "Timeframe", [["", "All timeframes"], ["15m", "15m"], ["1h", "1h"], ["4h", "4h"]])}
-        {pick("exchange", "Exchange", [["", "All exchanges"], ["BINANCE", "Binance"], ["BYBIT", "Bybit"], ["PIONEX", "Pionex"], ["OKX", "OKX"]])}
+        {pick("exchange", "Exchange", [["", "All exchanges"], ...EXCHANGES.map((id) => [id, exchangeName(id)] as [string, string])])}
         {pick("validity", "Validity", [["", "Any validity"], ...VALIDITIES.map((v) => [v, words(v)] as const)])}
       </div>
       {!data ? (

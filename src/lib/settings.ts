@@ -31,7 +31,7 @@ async function upgrade(old: AppSettings): Promise<AppSettings> {
   const d = DEFAULT_SETTINGS;
   const value = {
     ...old,
-    exchange: d.exchange, allowProviderFailover: d.allowProviderFailover, universeSize: d.universeSize, maxPairsPerScan: d.maxPairsPerScan, minTurnover24hUsd: d.minTurnover24hUsd,
+    universeSize: d.universeSize, maxPairsPerScan: d.maxPairsPerScan, minTurnover24hUsd: d.minTurnover24hUsd,
     preferredTimeframe: d.preferredTimeframe, signalTimeframes: d.signalTimeframes, minScore: d.minScore, minRiskReward: d.minRiskReward, backtestEntryTf: d.backtestEntryTf,
     revision: SETTINGS_REVISION,
   };

@@ -9,7 +9,7 @@
 import "dotenv/config";
 process.env.DISABLE_SCHEDULER = "1";
 
-import { ratingForScore, RATING_THRESHOLDS, PRESETS, ENTRY_STATUSES, TERMINAL_ENTRY_STATUSES, OPEN_SIGNAL_STATUSES, isPresetId, type AppSettings } from "../src/lib/config";
+import { EXCHANGES, ratingForScore, RATING_THRESHOLDS, PRESETS, ENTRY_STATUSES, TERMINAL_ENTRY_STATUSES, OPEN_SIGNAL_STATUSES, isPresetId, type AppSettings } from "../src/lib/config";
 import { validityLabel } from "../src/lib/engine/validity";
 import { compareSignals, RATING_ORDER, decideSignalForTimeframe } from "../src/lib/engine/signal";
 import { activePresetConfig, activePresetId, loadActivePreset, setActivePreset, getEffectiveSettings, applyPresetToSettings, minRatingScore, presetDefinitions } from "../src/lib/engine/presets";
@@ -261,7 +261,7 @@ section("6. MCP tools (read-only) + AI status");
 section("7. Regression (V2 features still intact)");
 {
   const settings = await getEffectiveSettings();
-  check("Binance futures is the default exchange, with failover", settings.exchange === "BINANCE" && settings.allowProviderFailover, settings.exchange);
+  check("Binance futures comes first and Bybit second", EXCHANGES[0] === "BINANCE" && EXCHANGES[1] === "BYBIT", EXCHANGES);
   check("six-indicator parameters preserved", settings.macd.fast === 12 && settings.macd.slow === 26 && settings.macd.signal === 9 && settings.atrPeriod === 14 && settings.emaPeriod === 200 && settings.asi.period === 10);
   check("SL buffer and TP multiples preserved", settings.slAtrBuffer === 0.5 && settings.tpR.join(",") === "1,2,3" || settings.slAtrBuffer === 0.5);
   check("30 pairs by default", settings.universeSize === 30);
