@@ -1,5 +1,7 @@
 # Fasa 13: Infrastruktur kos sifar
 
+> **Kemas kini, 29 Disember 2026:** keperluan 24 jam telah digugurkan. Aplikasi kekal di Render percuma dan aktif apabila link dibuka, dengan pangkalan data di Aiven. Cadangan Supabase, pemantau luar dan ujian 24 jam di bawah tidak lagi dipakai. Lihat [PINDAH-DB.md](PINDAH-DB.md).
+
 Tarikh: 29 Disember 2026. Cawangan: `claude/fasa-13-infra`. Tiada apa-apa di sini telah dideploy atau diubah pada pelayan live.
 
 **Kesimpulan**

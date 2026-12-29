@@ -14,7 +14,7 @@ import { DecisionNow } from "./DecisionCard";
 import { Dossier } from "./Dossier";
 import { MarketOverview } from "./MarketOverview";
 import { RankedSignals } from "./RankedSignals";
-import { GateList, LivePrice } from "./ui";
+import { GateList, LivePrice, utc } from "./ui";
 
 const SignalDetail = dynamic(() => import("./SignalDetail").then((m) => m.SignalDetail), {
   ssr: false,
@@ -59,8 +59,13 @@ const getJson = async <T,>(url: string): Promise<T | null> => {
   }
 };
 
+/** Three missed scans. The server sleeps when nobody has the page open, so the last board can be days old. */
+const OLD_MS = 15 * 60_000;
+
 export function DashboardV3() {
   const [board, setBoard] = useState<BoardResponse | null>(null);
+  /** When the board on screen was read from the market, if that is too long ago to act on. */
+  const [oldSince, setOldSince] = useState<string | null>(null);
   const [progress, setProgress] = useState<Progress | null>(null);
   const [presets, setPresets] = useState<Presets | null>(null);
   const [selected, setSelected] = useState<{ signalId: string; published: boolean } | null>(null);
@@ -73,7 +78,10 @@ export function DashboardV3() {
 
   const loadBoard = useCallback(async () => {
     const r = await getJson<BoardResponse>("/api/v3/board?limit=450");
-    if (r) setBoard(r);
+    if (!r) return;
+    setBoard(r);
+    const newest = Math.max(0, ...r.rows.map((x) => Date.parse(x.checkedAt)));
+    setOldSince(newest && Date.now() - newest > OLD_MS ? new Date(newest).toISOString() : null);
   }, []);
 
   useEffect(() => {
@@ -100,6 +108,8 @@ export function DashboardV3() {
     const t = setTimeout(() => void loadBoard(), 0);
     return () => clearTimeout(t);
   }, [finished, loadBoard]);
+
+  const stopped = progress !== null && !progress.scanning && progress.status === "FAILED";
 
   const rows = useMemo(
     () =>
@@ -135,7 +145,7 @@ export function DashboardV3() {
     <div className="page space-y-8">
       <div className="flex flex-wrap items-end gap-x-6 gap-y-3">
         <div className="min-w-0 flex-1 basis-80">
-          <h1>{board ? headline(board) : "Signals"}</h1>
+          <h1>{oldSince ? (stopped ? "The market has not been checked" : "Checking the market now") : board ? headline(board) : "Signals"}</h1>
           <ScanLine progress={progress} />
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -196,6 +206,10 @@ export function DashboardV3() {
           <p className="text-muted">Loading…</p>
         ) : board.total === 0 ? (
           <p className="text-muted">No scan has finished yet. The first one takes about 20 seconds; choose Scan now to start it.</p>
+        ) : oldSince ? (
+          <p className="text-muted max-w-[80ch]">
+            {stopped ? "The scan failed. Choose Scan now to try again." : "The server sleeps when nobody has this page open, and it has just woken up. New results appear here when the first scan finishes, usually within a minute."} The last results are from {utc(oldSince)} UTC and are not shown, because they may no longer hold.
+          </p>
         ) : (
           <Board rows={rows} expanded={expanded} onToggle={setExpanded} />
         )}

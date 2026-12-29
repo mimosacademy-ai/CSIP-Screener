@@ -1,7 +1,8 @@
 import { drizzle } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
+import { databaseUrl as readUrl } from "./url";
 
-const databaseUrl = process.env.DATABASE_URL;
+const databaseUrl = readUrl();
 
 if (!databaseUrl) {
   throw new Error("DATABASE_URL is required");

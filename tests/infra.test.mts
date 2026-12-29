@@ -157,6 +157,17 @@ console.log("Background tabs");
 }
 
 console.log("Coverage");
+console.log("The database address");
+{
+  const { databaseUrl, databaseHost } = await import("../src/db/url");
+  const aiven = "postgres://u:p@pg-1.g.aivencloud.com:1/defaultdb";
+  check("its own name wins over the host's", databaseUrl({ DATABASE_URL: "postgres://u:p@dpg-abc-a/db", APP_DATABASE_URL: `${aiven}?sslmode=require` }) === `${aiven}?sslmode=no-verify`);
+  check("an empty value does not count", databaseUrl({ DATABASE_URL: "postgres://a/b", APP_DATABASE_URL: " " }) === "postgres://a/b");
+  check("other addresses are left alone", databaseUrl({ DATABASE_URL: "postgres://u:p@db.example.com/b?sslmode=require" }) === "postgres://u:p@db.example.com/b?sslmode=require");
+  check("other parameters are kept", databaseUrl({ DATABASE_URL: `${aiven}?sslmode=require&x=1` }) === `${aiven}?sslmode=no-verify&x=1`);
+  check("the host is named without the address", databaseHost(aiven) === "aiven" && databaseHost("postgres://u:p@dpg-abc-a/db") === "render" && databaseHost("postgres://localhost/x") === "other" && databaseHost(undefined as never) !== undefined);
+}
+
 check("a server that slept shows it", coverage(12, 3 * 3_600_000, 300).pct === 33 && coverage(288, 86_400_000, 300).pct === 100);
 check("extra manual scans do not hide a gap above 100", coverage(400, 86_400_000, 300).pct === 100 && coverage(0, 1000, 300).expected === 1);
 

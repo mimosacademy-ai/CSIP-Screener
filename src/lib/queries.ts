@@ -1,5 +1,6 @@
 /** Reads shared by the dashboard and the MCP tools. Everything comes from stored records or live market state. */
 import { signalLight } from "@/db/light";
+import { databaseHost } from "@/db/url";
 import { counters, coverage } from "@/lib/metrics";
 import { and, asc, desc, eq, gte, inArray, isNull, or, sql, type SQL } from "drizzle-orm";
 import { CLAUDE_MODEL, claudeConfigured, spentToday } from "@/lib/agents/claude";
@@ -34,6 +35,9 @@ import { livePrice, livePriceOn, priceHubStats } from "@/lib/stream/priceHub";
 export const LIVE_MS = 60_000;
 
 /** How current the market data behind an answer is. */
+/** Open signals are followed every fifteen seconds while the server is awake. */
+const CAUGHT_UP_MS = 5 * 60_000;
+
 export async function freshness() {
   const hub = priceHubStats();
   const [scan] = await db.select({ at: scanJobs.completedAt }).from(scanJobs).where(inArray(scanJobs.status, ["COMPLETED", "PARTIAL_FAILURE"])).orderBy(desc(scanJobs.id)).limit(1);
@@ -124,7 +128,8 @@ export async function rankedSignals(filter: ListFilter = {}): Promise<RankedRow[
     const exchange = (sig?.exchange ?? c?.exchange) as string;
     const quote = livePriceOn(symbol, exchange);
     const mine = quote && quote.provider === exchange ? quote : null;
-    const fresh = Boolean(mine && now - mine.updatedAt <= LIVE_MS);
+    // After a sleep a signal counts as live only once the candles it missed have been checked: its stop may have been hit meanwhile.
+    const fresh = Boolean(mine && now - mine.updatedAt <= LIVE_MS && (!sig || sig.exitAt || now - sig.lastUpdatedAt.getTime() <= CAUGHT_UP_MS));
     const v = sig ? evaluateEntryValidity(sig, fresh && mine ? mine.price : null, settings, now) : null;
     const validity = v ? validityOf(v.entryStatus, { fresh, inZone: v.insideEntryZone }) : null;
     const score = (sig?.score ?? c?.score) as number;
@@ -294,7 +299,8 @@ export async function systemHealth() {
   const asked = Date.now();
   await db.execute(sql`select 1`);
   const databaseMs = Date.now() - asked;
-  const day = 86_400_000;
+  // The server sleeps when nobody has the page open, so only the time since it woke counts.
+  const awake = Math.min(86_400_000, Date.now() - counters.startedAt);
   const [reg, fresh, schedule, events, [scans]] = await Promise.all([
     getRegistry(), freshness(), scheduleInfo(), db.select().from(healthEvents).orderBy(desc(healthEvents.id)).limit(20),
     db.select({
@@ -302,13 +308,13 @@ export async function systemHealth() {
       failed: sql<number>`count(*) filter (where ${scanJobs.status} = 'FAILED')::int`,
       medianMs: sql<number | null>`(percentile_cont(0.5) within group (order by ${scanJobs.durationMs}))::int`,
       worstMs: sql<number | null>`max(${scanJobs.durationMs})`,
-    }).from(scanJobs).where(gte(scanJobs.startedAt, new Date(Date.now() - day))),
+    }).from(scanJobs).where(gte(scanJobs.startedAt, new Date(Date.now() - awake))),
   ]);
   const { signalLatencyMs, startedAt, ...count } = counters;
   return {
-    /** Of the last 24 hours. Low coverage means the server slept or was down: setups in that time were not seen. */
-    coverage: { ...coverage(scans.good, day, schedule.scanIntervalSeconds), failedScans: scans.failed, medianScanMs: scans.medianMs, slowestScanMs: scans.worstMs, lastScanMs: schedule.lastScanDurationMs },
-    process: { upSince: new Date(startedAt).toISOString(), memoryMb: Math.round(process.memoryUsage().rss / 1e6), databaseMs, ...count, signalLatencyMs: signalLatencyMs.at(-1) ?? null },
+    /** Since the server woke, 24 hours at most. Low coverage means scans failed or stopped while it was awake. */
+    coverage: { ...coverage(scans.good, awake, schedule.scanIntervalSeconds), failedScans: scans.failed, medianScanMs: scans.medianMs, slowestScanMs: scans.worstMs, lastScanMs: schedule.lastScanDurationMs },
+    process: { upSince: new Date(startedAt).toISOString(), memoryMb: Math.round(process.memoryUsage().rss / 1e6), databaseMs, databaseHost: databaseHost(), ...count, signalLatencyMs: signalLatencyMs.at(-1) ?? null },
     freshness: fresh, components: healthNow(), exchange: { active: reg.active.id, status: reg.activeStatus, failover: reg.failover, reports: reg.reports }, prices: priceHubStats(),
     scheduler: { running: schedule.schedulerRunning, scanning: schedule.scanning, lastScanStatus: schedule.lastScanStatus, lastScanError: schedule.lastScanError, nextScanAt: schedule.nextScanAt },
     events, mode: "SIGNALS_AND_PAPER_ONLY",
