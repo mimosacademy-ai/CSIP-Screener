@@ -15,7 +15,7 @@
  * prevention, exponential-backoff reconnection, ping/pong keepalive, bounded
  * memory. It deliberately does NOT trigger indicator recalculation.
  */
-import { getRegistry, setBinanceWsHealth } from "@/lib/providers/registry";
+import { getRegistry, providerById, setBinanceWsHealth } from "@/lib/providers/registry";
 import { restPrices } from "@/lib/providers/binance";
 
 export type LivePricePoint = {
@@ -48,6 +48,7 @@ type HubState = {
   desired: Set<string>;
   pendingSub: Set<string>;
   lastPingAt: number;
+  gapsFilledAt: number;
 };
 
 const STALE_MS = 25_000;
@@ -75,6 +76,7 @@ function hub(): HubState {
       desired: new Set(),
       pendingSub: new Set(),
       lastPingAt: 0,
+      gapsFilledAt: 0,
     };
   }
   return globalForHub.__priceHub;
@@ -88,6 +90,57 @@ export function setDesiredSymbols(symbols: string[]) {
 
 export function livePrice(symbol: string): LivePricePoint | undefined {
   return hub().prices.get(symbol);
+}
+
+/**
+ * Prices for open signals of an exchange that is not the active one. Their levels belong
+ * to that exchange, so another market's price never stands in for them.
+ */
+type Side = { askedAt: number; prices: Map<string, LivePricePoint> };
+const SIDE_EVERY_MS = 10_000;
+const globalForSide = globalThis as typeof globalThis & { __sidePrices?: Map<string, Side> };
+const sides = () => (globalForSide.__sidePrices ??= new Map());
+
+/** The price of a pair on one exchange, or on the active one when none is named. */
+export function livePriceOn(symbol: string, provider: string | null | undefined): LivePricePoint | undefined {
+  const main = livePrice(symbol);
+  if (!provider || main?.provider === provider) return main;
+  return sides().get(provider)?.prices.get(symbol);
+}
+
+/** Every pair's last price in one request. */
+async function allPrices(id: string): Promise<Array<{ symbol: string; price: number }>> {
+  if (id === "BINANCE") return restPrices(); // far lighter than the 24-hour tickers
+  return ((await providerById(id)?.listTickers()) ?? []).map((t) => ({ symbol: t.symbol, price: t.lastPrice }));
+}
+
+const pointFrom = (symbol: string, price: number, before: LivePricePoint | undefined, now: number, provider: string): LivePricePoint => {
+  const prevPrice = before?.price ?? price;
+  return { symbol, price, prevPrice, direction: price > prevPrice ? "UP" : price < prevPrice ? "DOWN" : "FLAT", updatedAt: now, provider };
+};
+
+/** Reads the prices that open signals need from exchanges other than the active one. */
+export async function followElsewhere(open: Array<{ symbol: string; provider: string | null }>): Promise<void> {
+  const active = hub().provider;
+  const wanted = new Map<string, Set<string>>();
+  for (const { symbol, provider } of open) {
+    if (!provider || provider === active || !providerById(provider)) continue;
+    wanted.set(provider, (wanted.get(provider) ?? new Set()).add(symbol));
+  }
+  for (const id of sides().keys()) if (!wanted.has(id)) sides().delete(id);
+  await Promise.all([...wanted].map(async ([id, symbols]) => {
+    const side = sides().get(id) ?? { askedAt: 0, prices: new Map() };
+    sides().set(id, side);
+    if (Date.now() - side.askedAt < SIDE_EVERY_MS) return;
+    side.askedAt = Date.now();
+    try {
+      const rows = await allPrices(id);
+      const now = Date.now();
+      for (const r of rows) if (symbols.has(r.symbol) && r.price > 0) side.prices.set(r.symbol, pointFrom(r.symbol, r.price, side.prices.get(r.symbol), now, id));
+    } catch {
+      /* the last price grows old, and the signal is then followed from candles */
+    }
+  }));
 }
 
 export function livePrices(): Map<string, LivePricePoint> {
@@ -176,12 +229,14 @@ function connectBinance(h: HubState) {
   };
 }
 
-/** Asks for the pairs that are wanted and not yet subscribed, ten per message. */
+/** Asks for the pairs that are wanted and not yet subscribed. One each: a name Bybit does not know refuses its whole message. */
 function subscribeBybit(h: HubState) {
   if (h.provider !== "BYBIT" || h.ws?.readyState !== WebSocket.OPEN) return;
   const missing = [...h.desired].map((s) => `tickers.${s}`).filter((x) => !h.subscribed.has(x));
-  for (let i = 0; i < missing.length; i += 10) h.ws.send(JSON.stringify({ op: "subscribe", args: missing.slice(i, i + 10) }));
-  for (const x of missing) h.subscribed.add(x);
+  for (const x of missing) {
+    h.ws.send(JSON.stringify({ op: "subscribe", args: [x] }));
+    h.subscribed.add(x);
+  }
 }
 
 function connectBybit(h: HubState) {
@@ -208,11 +263,12 @@ function connectBybit(h: HubState) {
         ping?: string;
       };
       if (data.ping) return;
-      if (!data.topic?.startsWith("tickers.") || !data.data?.lastPrice) return;
+      if (!data.topic?.startsWith("tickers.") || !data.data) return;
       const symbol = data.topic.replace("tickers.", "");
-      const price = Number(data.data.lastPrice);
-      if (!Number.isFinite(price)) return;
       const cur = h.prices.get(symbol);
+      // Updates carry only the fields that changed, so one without a price confirms the last price.
+      const price = data.data.lastPrice ? Number(data.data.lastPrice) : cur?.price;
+      if (price === undefined || !Number.isFinite(price)) return;
       const prev = cur ? cur.price : price;
       h.prices.set(symbol, {
         symbol,
@@ -326,8 +382,22 @@ function switchTo(h: HubState, id: string) {
   h.connected = false;
   h.lastFrameAt = null;
   h.lastMessageAt = null;
+  h.gapsFilledAt = Date.now(); // the new socket gets a minute first
   h.provider = id;
   void connect();
+}
+
+const GAP_MS = 45_000;
+
+/** A socket can be busy and still say nothing about some pairs. Those are read over REST, once a minute at most. */
+async function fillGaps(h: HubState, id: string) {
+  const now = Date.now();
+  const old = (s: string) => now - (h.prices.get(s)?.updatedAt ?? 0) > GAP_MS;
+  if (now - h.gapsFilledAt < 60_000 || ![...h.desired].some(old)) return;
+  h.gapsFilledAt = now;
+  for (const r of await allPrices(id)) {
+    if (h.provider === id && h.desired.has(r.symbol) && old(r.symbol) && r.price > 0) h.prices.set(r.symbol, pointFrom(r.symbol, r.price, h.prices.get(r.symbol), now, id));
+  }
 }
 
 /** REST prices, used on exchanges without a socket here and whenever the socket is silent. */
@@ -341,6 +411,7 @@ async function pollOnce() {
     const streaming = h.ws !== undefined && h.lastFrameAt !== null && Date.now() - h.lastFrameAt < 15_000;
     if (streaming) {
       h.transport = "WEBSOCKET";
+      await fillGaps(h, active.id);
       return;
     }
     // Binance's archive holds no live price, and its spot price is not the futures price.
@@ -348,14 +419,11 @@ async function pollOnce() {
       h.transport = "NONE";
       return;
     }
-    const rows = active.id === "BINANCE" ? (await restPrices()).map((p) => ({ symbol: p.symbol, lastPrice: p.price, ts: p.time })) : await active.listTickers();
+    const rows = active.id === "BINANCE" ? (await restPrices()).map((p) => ({ symbol: p.symbol, lastPrice: p.price })) : await active.listTickers();
     const now = Date.now();
     for (const t of rows) {
       if (h.desired.size && !h.desired.has(t.symbol)) continue;
-      const prev = h.prices.get(t.symbol)?.price ?? t.lastPrice;
-      h.prices.set(t.symbol, {
-        symbol: t.symbol, price: t.lastPrice, prevPrice: prev, direction: t.lastPrice > prev ? "UP" : t.lastPrice < prev ? "DOWN" : "FLAT", updatedAt: now, provider: active.id,
-      });
+      h.prices.set(t.symbol, pointFrom(t.symbol, t.lastPrice, h.prices.get(t.symbol), now, active.id));
     }
     h.connected = true;
     h.lastMessageAt = now;

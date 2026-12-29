@@ -89,6 +89,12 @@ neither is agreement between agents.
 
 ## Data
 
+When an exchange refuses for too many requests, nothing more is sent to it until the
+pause it asked for is over. Open signals keep the price of the exchange they came from.
+Pairs that follow shares, funds or currencies are left out, and so are coins listed less
+than 30 days ago or that moved more than 30% in 24 hours (both can be changed in Settings).
+The last two are safety limits, not a proven gain in results.
+
 Binance USDT-M futures come first, then Bybit, Pionex and OKX. When the main
 exchange fails, the next one takes over and the dashboard names it; the main one
 returns after five minutes without a fault. Candles of two exchanges are never
@@ -157,6 +163,7 @@ database in `.env`.
 | Command | Checks |
 |---|---|
 | `npm test` | strategy, lifecycle, indicators, agents |
+| `npm run test:data` | request limits, what each contract follows, and the plain-language decision |
 | `npm run test:e2e` | a setup from panel to paper trade to review, vetoes, versions, lost data, reconnection, backup. Runs only on a database whose name ends in `_test`, and empties it |
 | `npm run test:scanner` | a real scan |
 | `npm run test:integration` | real exchange data |

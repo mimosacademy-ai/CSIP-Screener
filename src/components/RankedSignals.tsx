@@ -108,7 +108,7 @@ export function RankedSignals({ onOpen }: { onOpen: (r: { signalId: string; publ
                   <td className="num">{r.score}</td>
                   <td>{r.validity ? <Validity v={r.validity} title={r.reason} /> : <span className="text-muted" title={r.reason}>{words(r.decision ?? r.state)}</span>}</td>
                   <td className="num">
-                    <LivePrice symbol={r.symbol} fallback={r.price} />
+                    <LivePrice symbol={r.symbol} fallback={r.price} exchange={r.exchange} />
                   </td>
                   <td className="num">{r.fill !== null ? `Filled ${price(r.fill)}` : r.zoneLow !== null ? `${price(r.zoneLow)} to ${price(r.zoneHigh)}` : price(r.entry)}</td>
                   <td className="num">{price(r.stop)}</td>

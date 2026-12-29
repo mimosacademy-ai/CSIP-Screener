@@ -33,14 +33,14 @@ export async function refreshUniverse(settings: AppSettings): Promise<{
   provider: string;
   totalInstruments: number;
   totalTickers: number;
-  excluded: { nonTradable: number; quoteMismatch: number; lowTurnover: number; missingTicker: number; otherMarket: number; wideSpread: number };
+  excluded: { nonTradable: number; quoteMismatch: number; lowTurnover: number; missingTicker: number; otherMarket: number; wideSpread: number; bigMove: number; newListing: number };
 }> {
   const provider = await getProvider();
   // Without spreads the list still loads; the risk manager then checks each setup's own order book.
   const [infos, tickers, spreads] = await Promise.all([provider.listInstruments(), provider.listTickers(), provider.listSpreads?.().catch(() => null) ?? null]);
   const tickerMap = new Map<string, Ticker>(tickers.map((t) => [t.symbol, t]));
 
-  const excluded = { nonTradable: 0, quoteMismatch: 0, lowTurnover: 0, missingTicker: 0, otherMarket: 0, wideSpread: 0 };
+  const excluded = { nonTradable: 0, quoteMismatch: 0, lowTurnover: 0, missingTicker: 0, otherMarket: 0, wideSpread: 0, bigMove: 0, newListing: 0 };
   const candidates: Array<InstrumentInfo & { turnover: number; volume: number; last: number; changePct: number }> = [];
   for (const info of infos) {
     const isTradable = info.status === "Trading";
@@ -52,8 +52,13 @@ export async function refreshUniverse(settings: AppSettings): Promise<{
       excluded.quoteMismatch++;
       continue;
     }
-    if (!settings.markets[marketOf(info.symbol)]) {
+    const market = info.market ?? marketOf(info.symbol);
+    if (market === "other" || !settings.markets[market]) {
       excluded.otherMarket++;
+      continue;
+    }
+    if (settings.minListingDays > 0 && info.listedAt && Date.now() - info.listedAt < settings.minListingDays * 86_400_000) {
+      excluded.newListing++;
       continue;
     }
     const t = tickerMap.get(info.symbol);
@@ -63,6 +68,10 @@ export async function refreshUniverse(settings: AppSettings): Promise<{
     }
     if (t.turnover24h < settings.minTurnover24hUsd) {
       excluded.lowTurnover++;
+      continue;
+    }
+    if (settings.maxMove24hPct > 0 && Math.abs(t.priceChangePct24h) > settings.maxMove24hPct) {
+      excluded.bigMove++;
       continue;
     }
     const spread = spreads?.get(info.symbol) ?? null;

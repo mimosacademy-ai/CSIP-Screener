@@ -46,6 +46,7 @@ import {
   opens,
   sma,
 } from "./core";
+import { sideFrom } from "./side";
 
 export type AsiSettings = {
   period: number;
@@ -162,7 +163,7 @@ export function analyzeAsi(candles: CandleLike[], s: AsiSettings) {
 
   const bull = bullVotes.length;
   const bear = bearVotes.length;
-  const direction = bull === 0 && bear === 0 ? "NEUTRAL" : bull > bear ? "BULLISH" : bear > bull ? "BEARISH" : "NEUTRAL";
+  const direction = sideFrom(above);
   const ratio = (bull - bear) / Math.max(1, bull + bear);
 
   return {

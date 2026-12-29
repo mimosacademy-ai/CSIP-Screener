@@ -9,6 +9,7 @@ import dynamic from "next/dynamic";
 import Link from "next/link";
 import { startPriceStream, stopPriceStream } from "@/lib/stream/priceStore";
 import type { BoardResponse, BoardRow } from "@/lib/types";
+import { DecisionNow } from "./DecisionCard";
 import { Dossier } from "./Dossier";
 import { MarketOverview } from "./MarketOverview";
 import { RankedSignals } from "./RankedSignals";
@@ -165,6 +166,7 @@ export function DashboardV3() {
         </div>
       )}
 
+      <DecisionNow onOpen={setSelected} />
       <MarketOverview />
       <RankedSignals onOpen={setSelected} />
 

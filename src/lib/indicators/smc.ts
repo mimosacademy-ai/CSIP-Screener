@@ -33,6 +33,7 @@ import {
   closes,
   opens,
 } from "./core";
+import { sideFrom } from "./side";
 import { atrSeries } from "./core";
 
 export type SmcSettings = {
@@ -445,7 +446,7 @@ export function analyzeSmc(candles: CandleLike[], s: SmcSettings) {
 
   const bull = bullVotes.length;
   const bear = bearVotes.length;
-  const direction = bull === 0 && bear === 0 ? "NEUTRAL" : bull > bear ? "BULLISH" : bear > bull ? "BEARISH" : "NEUTRAL";
+  const direction = sideFrom(trend);
   const ratio = (bull - bear) / Math.max(1, bull + bear);
 
   return {

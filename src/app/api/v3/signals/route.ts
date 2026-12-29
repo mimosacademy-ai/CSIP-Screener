@@ -3,7 +3,7 @@ import { and, desc, eq, inArray, sql, type SQL } from "drizzle-orm";
 import { db } from "@/db";
 import { signals as signalsTable, instruments } from "@/db/schema";
 import { activePresetConfig, getEffectiveSettings } from "@/lib/engine/presets";
-import { livePrice } from "@/lib/stream/priceHub";
+import { livePriceOn } from "@/lib/stream/priceHub";
 import { evaluateEntryValidity } from "@/lib/engine/validity";
 import { compareSignals } from "@/lib/engine/signal";
 import { OPEN_SIGNAL_STATUSES } from "@/lib/config";
@@ -66,7 +66,7 @@ export async function GET(req: Request) {
   const inst = await db.select({ symbol: instruments.symbol, tickSize: instruments.tickSize }).from(instruments);
 
   const enriched = rows.map((r) => {
-    const lp = livePrice(r.symbol);
+    const lp = livePriceOn(r.symbol, r.provider);
     const fresh = lp && Date.now() - lp.updatedAt <= 60_000;
     const v = evaluateEntryValidity(r, fresh ? lp.price : null, settings);
     const tick = inst.find((i) => i.symbol === r.symbol)?.tickSize ?? 0.0001;

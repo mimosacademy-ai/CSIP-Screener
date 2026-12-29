@@ -356,3 +356,81 @@ table.screener tbody tr:hover td {
 .wt-dot.down {
   background: var(--bear-text);
 }
+
+/* Decision card: the verdict is the loudest thing on it. */
+.decisions {
+  display: grid;
+  gap: 16px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 560px));
+}
+.decision {
+  --mark: var(--faint);
+  background: var(--panel);
+  border-radius: 6px;
+  border-top: 4px solid var(--mark);
+  padding: 14px 16px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.decision.go {
+  --mark: var(--accent);
+}
+.decision.wait {
+  --mark: var(--pending);
+}
+.decision .verdict {
+  color: var(--mark);
+  font-size: 26px;
+  line-height: 1.15;
+  font-weight: 680;
+  font-stretch: 85%;
+}
+.decision.skip .verdict {
+  color: var(--muted);
+}
+.decision .pair {
+  font-size: 17px;
+  font-weight: 600;
+  margin: 4px 0 2px;
+}
+.decision .steps li {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 5px 0;
+  border-bottom: 1px solid #222d39;
+  font-variant-numeric: tabular-nums;
+}
+.decision .steps li > :last-child {
+  text-align: right;
+}
+.decision .money {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+}
+.decision .money dt,
+.decision .money small {
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 400;
+}
+.decision .money dd {
+  font-weight: 600;
+}
+.decision .money small {
+  display: block;
+}
+.decision .chase {
+  color: var(--pending);
+  font-weight: 560;
+}
+.decision footer {
+  margin-top: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  font-size: 13px;
+}

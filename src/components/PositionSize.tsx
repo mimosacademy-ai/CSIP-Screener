@@ -1,35 +1,14 @@
 "use client";
 
 /** How much to buy or sell so that the stop loses a chosen share of the account. Nothing here is sent anywhere. */
-import { useState } from "react";
 import { positionSize } from "@/lib/engine/trade";
+import { useAccount } from "./account";
 import { price } from "./ui";
-
-const KEY = "position-size";
-const DEFAULTS = { equity: 1000, riskPct: 0.5 };
-
-function stored(): typeof DEFAULTS {
-  try {
-    const v = JSON.parse(localStorage.getItem(KEY) ?? "null") as Partial<typeof DEFAULTS> | null;
-    return { equity: Number(v?.equity) || DEFAULTS.equity, riskPct: Number(v?.riskPct) || DEFAULTS.riskPct };
-  } catch {
-    return DEFAULTS;
-  }
-}
 
 const usdt = (v: number) => `${v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USDT`;
 
 export function PositionSize({ entry, stop, costPct, coin }: { entry: number; stop: number; costPct: number; coin: string }) {
-  const [v, setV] = useState(stored);
-  const set = (patch: Partial<typeof DEFAULTS>) => {
-    const next = { ...v, ...patch };
-    setV(next);
-    try {
-      localStorage.setItem(KEY, JSON.stringify(next));
-    } catch {
-      /* private browsing: works for this visit only */
-    }
-  };
+  const [v, set] = useAccount();
   const p = positionSize(v.equity, v.riskPct, entry, stop, costPct);
   return (
     <section className="panel p-3 sm:p-4">

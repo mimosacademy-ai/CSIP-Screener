@@ -15,6 +15,7 @@ import Link from "next/link";
 import { SignalChart, type ChartBar, type Levels, type OverlayEvent, type OverlayZone } from "./SignalChart";
 import { OscillatorPanel, WaveTrendPanel } from "./OscillatorPanels";
 import { Dossier } from "./Dossier";
+import { DecisionFor } from "./DecisionCard";
 import { PositionSize } from "./PositionSize";
 import { useLivePrice } from "@/lib/stream/priceStore";
 import { BtcBadge, GateList, price, Side, StatusBadge } from "./ui";
@@ -157,7 +158,9 @@ export function SignalDetail({ signalId, onBack, backLabel = "Back to signals" }
     }
   }, [detail]);
 
-  const lp = useLivePrice(detail?.signal.symbol ?? "");
+  const streamed = useLivePrice(detail?.signal.symbol ?? "");
+  // Levels belong to the exchange that produced them; another market's price would mislead.
+  const lp = streamed && streamed.provider === detail?.signal.exchange ? streamed : undefined;
   const sig = detail?.signal;
   const ind = detail?.indicatorsAtDetection;
 
@@ -234,6 +237,8 @@ export function SignalDetail({ signalId, onBack, backLabel = "Back to signals" }
           </div>
         </div>
 
+        <details className="mt-3">
+        <summary className="cursor-pointer text-[var(--accent)]">Technical details</summary>
         <div className="grid grid-cols-2 md:grid-cols-4 xl:grid-cols-7 gap-x-5 gap-y-2 mt-3 text-[13px]">
           <Info k="Published" v={when(sig.detectedAt)} />
           <Info k="Signal candle" v={new Date(detail.chart.signalOpenTimeMs).toISOString().replace("T", " ").slice(0, 16) + " UTC"} />
@@ -261,9 +266,15 @@ export function SignalDetail({ signalId, onBack, backLabel = "Back to signals" }
           <Info k="Max adverse" v={detail.outcome.maxAdverseR === null ? "—" : `${detail.outcome.maxAdverseR.toFixed(2)}R`} tone="bear" />
           <Info k="Recorded ATR" v={`${num(ind?.atr.value)} (${ind?.atr.pctOfPrice.toFixed(3)}%)`} />
         </div>
+        </details>
       </div>
 
-      {!sig.exitAt && <PositionSize entry={sig.entryPrice ?? sig.triggerPrice} stop={sig.stopLoss} costPct={detail.costPct} coin={sig.symbol.replace("USDT", "")} />}
+      <div className="grid lg:grid-cols-[minmax(0,560px)_1fr] gap-3 items-start">
+      <DecisionFor signalId={signalId} />
+
+      {/* The far edge of the entry zone, as on the card: an entry inside it loses no more. */}
+      {!sig.exitAt && <PositionSize entry={sig.direction === "LONG" ? sig.entryZoneHigh : sig.entryZoneLow} stop={sig.stopLoss} costPct={detail.costPct} coin={sig.symbol.replace("USDT", "")} />}
+      </div>
 
       {/* ---------- view switch + chart ---------- */}
       <div className="panel">

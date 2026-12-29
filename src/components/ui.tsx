@@ -63,9 +63,10 @@ export function GateList({ gates, direction }: { gates: Gate[]; direction: strin
   );
 }
 
-export function LivePrice({ symbol, fallback }: { symbol: string; fallback: number | null }) {
+/** `exchange` keeps another market's price from standing in for a signal's own. */
+export function LivePrice({ symbol, fallback, exchange }: { symbol: string; fallback: number | null; exchange?: string }) {
   const p = useLivePrice(symbol);
-  if (!p) return <span className="text-muted">{price(fallback)}</span>;
+  if (!p || (exchange && p.provider !== exchange)) return <span className="text-muted">{price(fallback)}</span>;
   return (
     <span className={p.stale ? "text-muted" : ""} title={p.stale ? "This price is out of date" : undefined}>
       {price(p.price)}

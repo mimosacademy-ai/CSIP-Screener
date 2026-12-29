@@ -5,6 +5,7 @@
  * the signal line; the difference is exposed via `signalMa: "sma" | "ema"`.
  */
 import { type CandleLike, closes, crossover, crossunder, ema, isNum, sma } from "./core";
+import { sideFrom } from "./side";
 
 export type MacdSettings = {
   fast: number;
@@ -69,7 +70,7 @@ export function analyzeMacd(candles: CandleLike[], s: MacdSettings) {
 
   const bull = bullVotes.length;
   const bear = bearVotes.length;
-  const direction = bull === 0 && bear === 0 ? "NEUTRAL" : bull > bear ? "BULLISH" : bear > bull ? "BEARISH" : "NEUTRAL";
+  const direction = sideFrom(macdVal - signalVal);
   const ratio = (bull - bear) / Math.max(1, bull + bear);
 
   return {

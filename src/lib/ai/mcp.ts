@@ -27,7 +27,14 @@ import { getUniverse } from "@/lib/engine/universe";
 import { signals as signalsTable, instruments, signalIndicatorSnapshots } from "@/db/schema";
 import { and, desc, eq, sql, inArray } from "drizzle-orm";
 import { getSettings } from "@/lib/settings";
+import { withSide } from "@/lib/indicators/side";
 import { agentCentre, dossier, freshness, learning, overview, performance, rankedSignals, systemHealth } from "@/lib/queries";
+
+/** Older records stored a count of votes as the direction; the values beside it give the side the strategy used. */
+function corrected(s: typeof signalIndicatorSnapshots.$inferSelect) {
+  const rawValue = withSide(s.indicatorName, s.rawValue);
+  return { ...s, rawValue, direction: (rawValue as { direction?: string } | null)?.direction ?? s.direction };
+}
 
 /* ----------------------------- rate limiting ----------------------------- */
 
@@ -413,7 +420,7 @@ const impls: Record<string, (args: Record<string, unknown>) => Promise<unknown>>
       slSource: r.slSource,
       takeProfit: { tp1: r.tp1, tp2: r.tp2, tp3: r.tp3 },
       riskReward: { tp1: r.rrTp1, tp2: r.rrTp2, tp3: r.rrTp3 },
-      indicators: r.indicators,
+      indicators: Object.fromEntries(Object.entries((r.indicators ?? {}) as Record<string, unknown>).map(([k, v]) => [k, withSide(k, v)])),
       scoreBreakdown: r.scoreBreakdown,
       gates: r.gates,
       reasons: r.reasons,
@@ -425,7 +432,7 @@ const impls: Record<string, (args: Record<string, unknown>) => Promise<unknown>>
       confirmedAt: r.confirmedAt,
       exitReason: r.exitReason,
       realizedR: r.realizedR,
-      indicatorSnapshots: snaps,
+      indicatorSnapshots: snaps.map(corrected),
     };
   },
 
@@ -456,7 +463,7 @@ const impls: Record<string, (args: Record<string, unknown>) => Promise<unknown>>
     if (signalId) {
       const snaps = await db.select().from(signalIndicatorSnapshots).where(eq(signalIndicatorSnapshots.signalId, signalId));
       if (!snaps.length) throw new Error(`No recorded indicator snapshot for ${signalId}`);
-      return { source: "RECORDED_AT_DETECTION", signalId, retrievedAt: new Date().toISOString(), snapshots: snaps };
+      return { source: "RECORDED_AT_DETECTION", signalId, retrievedAt: new Date().toISOString(), snapshots: snaps.map(corrected) };
     }
     const tf = optEnum(args.timeframe, ["15m", "1h", "4h", "5m", "1d"]) ?? "1h";
     const rows = await db.select().from(instruments).where(eq(instruments.symbol, symbol)).limit(1);

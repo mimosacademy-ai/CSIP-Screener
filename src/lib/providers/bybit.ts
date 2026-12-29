@@ -7,6 +7,7 @@
  */
 import { TF_MS, type Timeframe } from "@/lib/config";
 import { finite, levels, readBook, spreadPct, type MarketFlow } from "./flow";
+import { marketOf, type ContractMarket } from "@/lib/markets";
 import { fetchJson } from "./http";
 import {
   type Candle,
@@ -39,6 +40,7 @@ type InstrumentsResponse = {
       tickSize: string;
       priceScale: string;
       launchTime?: string;
+      symbolType?: string;
     }>;
     nextPageCursor?: string;
   };
@@ -71,6 +73,14 @@ type KlineResponse = {
   result: { list: string[][] };
 };
 
+/** `innovation` marks young coins and an empty type the others. A type this does not know is never taken for a coin. */
+export function bybitMarket(symbol: string, type: string | undefined): ContractMarket {
+  if (type === undefined) return marketOf(symbol);
+  if (type === "" || type === "innovation") return marketOf(symbol) === "commodity" ? "commodity" : "crypto";
+  if (type === "stock" || type === "ETF" || type === "xstocks") return "stock";
+  return type === "commodity" ? "commodity" : "other";
+}
+
 async function listInstruments(): Promise<InstrumentInfo[]> {
   const out: InstrumentInfo[] = [];
   let cursor: string | undefined;
@@ -95,6 +105,7 @@ async function listInstruments(): Promise<InstrumentInfo[]> {
         pricePrecision: Number(it.priceScale) || 4,
         status: it.status,
         listedAt: it.launchTime ? Number(it.launchTime) : null,
+        market: bybitMarket(it.symbol, it.symbolType),
         provider: "BYBIT",
       });
     }

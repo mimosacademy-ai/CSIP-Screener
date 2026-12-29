@@ -1,4 +1,5 @@
 import { TF_MS, type Timeframe } from "@/lib/config";
+import type { ContractMarket } from "@/lib/markets";
 import type { MarketFlow } from "./flow";
 
 export type Candle = {
@@ -21,6 +22,8 @@ export type InstrumentInfo = {
   pricePrecision: number;
   status: string;
   listedAt?: number | null;
+  /** What the contract follows, where the exchange says so. */
+  market?: ContractMarket;
   provider: string;
 };
 

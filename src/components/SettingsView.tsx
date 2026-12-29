@@ -145,8 +145,8 @@ export function SettingsView() {
         className="panel p-4 sm:p-6 space-y-5"
         onSubmit={(e) => {
           e.preventDefault();
-          const { confluence, exchange, universeSize, minTurnover24hUsd, feeRatePct, slippagePct, fundingReservePct, maxStopAtrMultiple, maxHoldBars, trailAtr, maxOpenPerSide, markets } = settings;
-          void send("/api/settings", "PUT", { confluence, exchange, universeSize, minTurnover24hUsd, feeRatePct, slippagePct, fundingReservePct, maxStopAtrMultiple, maxHoldBars, trailAtr, maxOpenPerSide, markets }, "Settings saved.");
+          const { confluence, exchange, universeSize, minTurnover24hUsd, feeRatePct, slippagePct, fundingReservePct, maxStopAtrMultiple, maxHoldBars, trailAtr, maxOpenPerSide, markets, maxMove24hPct, minListingDays } = settings;
+          void send("/api/settings", "PUT", { confluence, exchange, universeSize, minTurnover24hUsd, feeRatePct, slippagePct, fundingReservePct, maxStopAtrMultiple, maxHoldBars, trailAtr, maxOpenPerSide, markets, maxMove24hPct, minListingDays }, "Settings saved.");
         }}
       >
         <h2>Signals, market and costs</h2>
@@ -174,6 +174,8 @@ export function SettingsView() {
               ))}
             </select>
           </label>
+          <Num label="Leave out pairs that moved more than" unit="% in 24 hours" help="After a jump this large price often snaps back. 0 for no limit" min={0} max={1000} value={settings.maxMove24hPct} onChange={(v) => setS({ maxMove24hPct: v })} />
+          <Num label="Leave out pairs listed in the last" unit="days" help="Binance and Bybit only; Pionex does not give the date. 0 for no limit" min={0} max={365} value={settings.minListingDays} onChange={(v) => setS({ minListingDays: v })} />
           <Num label="Most pairs to scan" min={1} max={300} value={settings.universeSize} onChange={(v) => setS({ universeSize: v })} />
           <Num label="Minimum 24h volume" unit="USDT" min={0} max={1e10} step={100000} value={settings.minTurnover24hUsd} onChange={(v) => setS({ minTurnover24hUsd: v })} />
           <Num label="Fee per side" unit="%" help="An estimate. Check your own fee tier" min={0} max={1} step={0.005} value={settings.feeRatePct} onChange={(v) => setS({ feeRatePct: v })} />

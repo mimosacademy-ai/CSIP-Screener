@@ -54,6 +54,10 @@ export const DEFAULT_SETTINGS = {
   maxSpreadPct: 0.08,
   /** What to scan. Tokenised shares and commodities follow other markets, so they start off. */
   markets: { crypto: true, stock: false, commodity: false } as Record<Market, boolean>,
+  /** Pairs that moved further than this in 24 hours, either way, are left out. 0 for no limit. */
+  maxMove24hPct: 30,
+  /** Pairs listed more recently than this are left out, where the exchange gives the date. 0 for no limit. */
+  minListingDays: 30,
 
   /** Screening engine */
   /** Primary full scan: every 5 minutes. */

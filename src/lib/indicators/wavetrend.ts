@@ -35,6 +35,7 @@ import {
   sma,
   stochSeries,
 } from "./core";
+import { sideFrom } from "./side";
 
 export type VuManChuSettings = {
   wtChannelLen: number;
@@ -321,8 +322,7 @@ export function analyzeVuManChu(candles: CandleLike[], s: VuManChuSettings) {
 
   const bull = bullVotes.length;
   const bear = bearVotes.length;
-  const direction =
-    bull === 0 && bear === 0 ? "NEUTRAL" : bull > bear ? "BULLISH" : bear > bull ? "BEARISH" : "NEUTRAL";
+  const direction = sideFrom(wt1 - wt2);
   const ratio = (bull - bear) / Math.max(1, bull + bear);
   const score = Math.round(Math.max(0, Math.min(100, 50 + ratio * 50)));
 

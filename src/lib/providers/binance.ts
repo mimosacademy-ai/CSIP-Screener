@@ -25,6 +25,7 @@
  */
 import { TF_MS, type Timeframe } from "@/lib/config";
 import { finite, levels, readBook, spreadPct, type MarketFlow } from "./flow";
+import { marketOf, type ContractMarket } from "@/lib/markets";
 import { fetchJson, pooledMap, sleep } from "./http";
 import { parseKlineCsv, readZip, type CsvRow } from "./zip";
 import {
@@ -54,6 +55,8 @@ const FAPI_HOSTS: string[] = (process.env.BINANCE_FAPI_HOSTS ?? "")
 
 if (FAPI_HOSTS.length === 0) FAPI_HOSTS.push("https://fapi.binance.com", "https://www.binance.com");
 const FAPI = FAPI_HOSTS[0];
+/** Every host above counts against the same limit. */
+const LIMIT = "Binance futures";
 const VISION = process.env.BINANCE_VISION_HOST ?? "https://data.binance.vision";
 const SPOT = process.env.BINANCE_SPOT_HOST ?? "https://data-api.binance.vision";
 
@@ -102,6 +105,7 @@ export async function probeBinance(force = false): Promise<BinanceHealth> {
       try {
         await fetchJson<Array<unknown>>({
           host,
+          limitGroup: LIMIT,
           path: "/fapi/v1/klines",
           query: { symbol: "BTCUSDT", interval: "15m", limit: 1 },
           rateLimitPerSecond: 4,
@@ -163,6 +167,7 @@ type ExchangeInfo = {
     quoteAsset: string;
     status: string;
     contractType: string;
+    underlyingType?: string;
     pricePrecision: number;
     filters: Array<{ filterType: string; tickSize?: string }>;
     onboardDate?: number;
@@ -199,7 +204,7 @@ async function fapiFetch<T>(path: string, query: Record<string, string | number 
   let lastErr: unknown;
   for (const host of order) {
     try {
-      const res = await fetchJson<T>({ host, path, query, rateLimitPerSecond, retries: 2, timeoutMs: 15_000 });
+      const res = await fetchJson<T>({ host, limitGroup: LIMIT, path, query, rateLimitPerSecond, retries: 2, timeoutMs: 15_000 });
       lastGoodHost = host;
       restFapiHost = host;
       return res;
@@ -212,6 +217,14 @@ async function fapiFetch<T>(path: string, query: Record<string, string | number 
     }
   }
   throw lastErr ?? new Error("all Binance REST hosts failed");
+}
+
+/** COIN, and INDEX for baskets of coins, are crypto. A type this does not know is never taken for a coin. */
+export function binanceMarket(symbol: string, type: string | undefined): ContractMarket {
+  if (type === undefined) return marketOf(symbol);
+  if (type === "COIN" || type === "INDEX") return marketOf(symbol) === "commodity" ? "commodity" : "crypto";
+  if (/EQUITY|STOCK|ETF/.test(type)) return "stock";
+  return /COMMODITY|METAL/.test(type) ? "commodity" : "other";
 }
 
 async function restInstruments(): Promise<InstrumentInfo[]> {
@@ -231,6 +244,7 @@ async function restInstruments(): Promise<InstrumentInfo[]> {
       pricePrecision: s.pricePrecision ?? 4,
       status: s.status === "TRADING" ? "Trading" : s.status,
       listedAt: s.onboardDate ?? null,
+      market: binanceMarket(s.symbol, s.underlyingType),
       provider: "BINANCE",
     });
   }
@@ -270,10 +284,8 @@ async function restKlines(args: { symbol: string; tf: Timeframe; startMs?: numbe
   const step = TF_MS[args.tf];
   while (out.length < args.limit && guard < 10) {
     guard++;
-    // Rate budget: Binance USD-M futures allows 2400 request weight/min. A klines
-    // request costs weight 2 (limit < 100) to 5, so 12 req/s keeps us inside the
-    // documented budget (~1440 weight/min worst case) while unblocking the
-    // 450-task scan.
+    // Weighs more the more candles are asked for, so the pace alone does not keep it
+    // under the limit; fetchJson watches the weight Binance reports.
     const rows = await fapiFetch<RestKlines>("/fapi/v1/klines", {
       symbol: args.symbol,
       interval: BINANCE_INTERVAL[args.tf],

@@ -3,7 +3,8 @@
  *
  *  - `settings.exchange` chooses the primary (Binance by default). The others are only
  *    probed when the primary cannot serve live data and `allowProviderFailover` is on.
- *    The primary is asked again every 30 seconds and takes over after five minutes without a fault.
+ *    The primary is asked again every 30 seconds, unless it asked for a pause, and takes over after
+ *    five minutes without a fault. Each time it drops out again within six hours that wait doubles.
  *  - Binance's data archive lags by up to a day, so it counts as "cannot serve live data".
  *  - Candles are stored with their provider and only read back for that same
  *    provider, so series from two exchanges are never blended.
@@ -36,6 +37,8 @@ export type RegistryState = {
   failover: boolean;
   /** Since when a primary that failed has answered again. */
   primaryUpSince: number | null;
+  /** When the primary dropped out, over the last six hours. */
+  drops: number[];
   checkedAt: number;
 };
 
@@ -68,7 +71,9 @@ async function probe(id: string): Promise<Probe> {
   return ok ? { status: "CONNECTED", detail: "Public REST reachable" } : { status: "DISCONNECTED", detail: "unreachable" };
 }
 
-const RETURN_AFTER_MS = 5 * 60_000;
+const DROPS_KEPT_MS = 6 * 3_600_000;
+/** How long the primary has to stay up before it is used again. */
+export const returnAfterMs = (drops: number) => Math.min(2 * 3_600_000, 5 * 60_000 * 2 ** Math.max(0, drops - 1));
 
 async function build(primaryId: string, allowFailover: boolean): Promise<RegistryState> {
   const primary = ORDER.find((p) => p.id === primaryId) ?? binanceProvider;
@@ -89,14 +94,17 @@ async function build(primaryId: string, allowFailover: boolean): Promise<Registr
   let failover = false;
 
   const previous = globalForRegistry.__registryState;
+  const drops = (previous?.primary.id === primary.id ? previous.drops : []).filter((t) => Date.now() - t < DROPS_KEPT_MS);
+  if (previous?.primary.id === primary.id && previous.activeStatus === "CONNECTED" && first.status !== "CONNECTED") drops.push(Date.now());
+  const returnAfter = returnAfterMs(drops.length);
   // A primary that comes and goes must not switch the market under every signal, so it has to stay up for a while.
   const returning = first.status === "CONNECTED" && previous?.failover && previous.primary.id === primary.id;
   const primaryUpSince = returning ? (previous.primaryUpSince ?? Date.now()) : null;
-  if (returning && Date.now() - (primaryUpSince as number) < RETURN_AFTER_MS) {
+  if (returning && Date.now() - (primaryUpSince as number) < returnAfter) {
     const still = await probe(previous.active.id);
     if (still.status !== "DISCONNECTED") {
-      const state: RegistryState = { ...previous, primaryUpSince, checkedAt: Date.now() };
-      state.reports = previous.reports.map((r) => (r.id === primary.id ? { ...r, status: "CONNECTED", detail: "Back; used again after five minutes without a fault", lastCheckedAt: Date.now() } : r));
+      const state: RegistryState = { ...previous, primaryUpSince, drops, checkedAt: Date.now() };
+      state.reports = previous.reports.map((r) => (r.id === primary.id ? { ...r, status: "CONNECTED", detail: `Back; used again after ${returnAfter / 60_000} minutes without a fault`, lastCheckedAt: Date.now() } : r));
       globalForRegistry.__registryState = state;
       return state;
     }
@@ -123,7 +131,7 @@ async function build(primaryId: string, allowFailover: boolean): Promise<Registr
   if (!previous || previous.active.id !== active.id || previous.activeStatus !== activeStatus) {
     void recordHealth("market-data", activeStatus === "CONNECTED" ? "OK" : activeStatus === "ACTIVE_FALLBACK" ? "DEGRADED" : "DOWN", `${active.id}: ${reports.find((r) => r.id === active.id)?.detail ?? ""}`, { from: previous?.active.id ?? null, to: active.id, reports });
   }
-  const state: RegistryState = { active, activeStatus, primary, reports, failover, primaryUpSince: null, checkedAt: Date.now() };
+  const state: RegistryState = { active, activeStatus, primary, reports, failover, primaryUpSince: null, drops, checkedAt: Date.now() };
   globalForRegistry.__registryState = state;
   return state;
 }

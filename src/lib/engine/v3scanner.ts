@@ -44,7 +44,7 @@ import { syncPaper } from "./paper";
 import { type PositionSize, roundTripCostPct, stepTrade, stopNow, type PriceBar, type TradeState } from "./trade";
 import { markHistoryOk, refreshUniverse, type UniverseRow } from "./universe";
 import { createAlert, type AlertType } from "./alerts";
-import { livePrice } from "@/lib/stream/priceHub";
+import { followElsewhere, livePrice, livePriceOn } from "@/lib/stream/priceHub";
 import { pooledMap } from "@/lib/providers/http";
 import { getProvider } from "@/lib/providers";
 import { providerById } from "@/lib/providers/registry";
@@ -739,9 +739,10 @@ async function monitorOnce(settings?: AppSettings): Promise<MonitorCounts> {
   const cost = roundTripCostPct(s);
   const open = await db.select().from(signalsTable).where(inArray(signalsTable.status, OPEN_SIGNAL_STATUSES));
   const counts = { checked: 0, changed: 0, noPrice: 0, errors: 0 };
+  await followElsewhere(open);
   for (const sig of open) {
     const now = Date.now();
-    const quote = livePrice(sig.symbol);
+    const quote = livePriceOn(sig.symbol, sig.provider);
     const lp = quote && now - quote.updatedAt <= LIVE_PRICE_MAX_AGE_MS && (!sig.provider || quote.provider === sig.provider) ? quote : null;
     try {
       const missed = await missedBars(sig, now);

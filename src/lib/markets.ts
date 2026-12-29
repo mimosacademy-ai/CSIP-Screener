@@ -1,10 +1,13 @@
 /**
- * What a contract follows. Pionex lists tokenised shares and commodities next to
- * coins but does not say which is which, so this goes by the name: shares and share
+ * What a contract follows. Binance and Bybit say so themselves, and their word is used.
+ * Pionex lists tokenised shares and commodities next to coins without saying which is
+ * which, so there this goes by the name: shares and share
  * funds end in X (AAPLX, QQQX), apart from the coins that happen to end in X too.
  */
 export const MARKETS = ["crypto", "stock", "commodity"] as const;
 export type Market = (typeof MARKETS)[number];
+/** `other` is anything else, such as currencies; it is never scanned. */
+export type ContractMarket = Market | "other";
 export const MARKET_LABEL: Record<Market, string> = { crypto: "Crypto", stock: "Stocks", commodity: "Commodities" };
 
 const COINS_IN_X = new Set("ARX AVAX BEAMX BNX CFX CVX DYDX FRAX GMX IMX INX KMX MYX NEX ORDX POLYX PYX QUBIX SLX SNX SPX STX TRX WAX ZRX".split(" "));

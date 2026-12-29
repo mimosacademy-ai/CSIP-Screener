@@ -16,6 +16,8 @@ import { activePresetConfig, getEffectiveSettings } from "@/lib/engine/presets";
 import { wilson } from "@/lib/engine/replay";
 import { RATING_ORDER } from "@/lib/engine/signal";
 import { scheduleInfo } from "@/lib/engine/scheduler";
+import { roundTripCostPct } from "@/lib/engine/trade";
+import { explain, trackRecord, type PlainNotes } from "@/lib/plain";
 import { evaluateEntryValidity } from "@/lib/engine/validity";
 import { scanProgress } from "@/lib/engine/v3scanner";
 import { healthNow } from "@/lib/health";
@@ -24,7 +26,7 @@ import { reviewedTrades } from "@/lib/learning/review";
 import { validating } from "@/lib/learning/validate";
 import { TUNABLE, readParam, type TunableKey } from "@/lib/learning/versions";
 import { getRegistry } from "@/lib/providers/registry";
-import { livePrice, priceHubStats } from "@/lib/stream/priceHub";
+import { livePrice, livePriceOn, priceHubStats } from "@/lib/stream/priceHub";
 
 /** A live price older than this is not used to say an entry is valid. */
 export const LIVE_MS = 60_000;
@@ -75,7 +77,7 @@ export async function overview() {
   };
 }
 
-export type ListFilter = { direction?: string; rating?: string; exchange?: string; tf?: string; validity?: string; status?: string; limit?: number };
+export type ListFilter = { direction?: string; rating?: string; exchange?: string; tf?: string; validity?: string; status?: string; signalId?: string; limit?: number };
 export const STATUS_GROUPS = ["OPEN", "REVIEW", "REJECTED", "ENDED", "ALL"] as const;
 
 type Consensus = { for: string[]; against: string[]; neutral: string[]; confidenceFor: number | null };
@@ -87,6 +89,7 @@ export type RankedRow = {
   published: boolean; actionable: boolean; state: string; decision: string | null; validity: ValidityLabel | null; reason: string; entry: number | null; zoneLow: number | null; zoneHigh: number | null; stop: number | null;
   tp1: number | null; tp2: number | null; tp3: number | null; trail: number | null; netRr: number | null; fill: number | null; openR: number | null; resultR: number | null; price: number | null; priceAgeMs: number | null; ageMs: number; at: string;
   regime: string | null; consensus: Consensus | null; strategyVersion: string; btcAlignment: string | null;
+  entryStatus: string | null; expiresAt: string | null; costPct: number; notes: PlainNotes;
 };
 
 /** Published signals and setups the panel judged, best first. */
@@ -99,6 +102,7 @@ export async function rankedSignals(filter: ListFilter = {}): Promise<RankedRow[
   if (status === "REJECTED") conds.push(isNull(signals.id), or(eq(signalCandidates.state, "REJECTED"), eq(signalCandidates.decision, "REJECTED")));
   if (status === "ENDED") conds.push(sql`${signals.exitAt} is not null`);
   const either = (a: SQL | undefined, b: SQL | undefined) => conds.push(or(a, b));
+  if (filter.signalId) either(eq(signals.signalId, filter.signalId), eq(signalCandidates.signalId, filter.signalId));
   if (filter.direction) either(eq(signals.direction, filter.direction), eq(signalCandidates.direction, filter.direction));
   if (filter.rating) either(eq(signals.rating, filter.rating), and(isNull(signals.id), eq(signalCandidates.rating, filter.rating)));
   if (filter.exchange) either(eq(signals.exchange, filter.exchange), eq(signalCandidates.exchange, filter.exchange));
@@ -112,10 +116,11 @@ export async function rankedSignals(filter: ListFilter = {}): Promise<RankedRow[
     .orderBy(sql`coalesce(${signals.detectedAt}, ${signalCandidates.updatedAt}) desc`)
     .limit(300);
   const now = Date.now();
+  const costPct = roundTripCostPct(settings);
   const list = rows.map(({ sig, c, setup }): RankedRow => {
     const symbol = (sig?.symbol ?? c?.symbol) as string;
     const exchange = (sig?.exchange ?? c?.exchange) as string;
-    const quote = livePrice(symbol);
+    const quote = livePriceOn(symbol, exchange);
     const mine = quote && quote.provider === exchange ? quote : null;
     const fresh = Boolean(mine && now - mine.updatedAt <= LIVE_MS);
     const v = sig ? evaluateEntryValidity(sig, fresh && mine ? mine.price : null, settings, now) : null;
@@ -131,6 +136,11 @@ export async function rankedSignals(filter: ListFilter = {}): Promise<RankedRow[
       tp1: sig?.tp1 ?? setup?.tp1 ?? null, tp2: sig?.tp2 ?? setup?.tp2 ?? null, tp3: sig?.tp3 ?? setup?.tp3 ?? null, trail: sig?.trailDistance ?? null, netRr: sig?.netRr ?? setup?.netRr ?? null,
       fill: sig?.triggeredAt ? sig.entryPrice : null, openR: v?.openR ?? null, resultR: sig?.realizedR ?? null, price: mine?.price ?? null, priceAgeMs: mine ? now - mine.updatedAt : null, ageMs: now - at.getTime(), at: at.toISOString(),
       regime: c?.regime ?? null, consensus: (c?.consensus as Consensus | null) ?? null, strategyVersion: (sig?.strategyVersion ?? c?.strategyVersion) as string, btcAlignment: sig?.btcAlignment ?? null,
+      entryStatus: v?.entryStatus ?? null, expiresAt: sig?.expiresAt?.toISOString() ?? null, costPct,
+      notes: explain({
+        direction: (sig?.direction ?? c?.direction) as string, gates: (sig?.gates as Parameters<typeof explain>[0]["gates"]) ?? null, regime: c?.regime ?? null, btcAlignment: sig?.btcAlignment ?? null,
+        costShare: sig && sig.triggerPrice !== sig.stopLoss ? (sig.triggerPrice * costPct) / 100 / Math.abs(sig.triggerPrice - sig.stopLoss) : null,
+      }),
     };
   });
   const wanted = filter.validity ? list.filter((r) => r.validity === filter.validity) : list;
@@ -139,6 +149,16 @@ export async function rankedSignals(filter: ListFilter = {}): Promise<RankedRow[
   // Only published signals that can still be acted on or followed have a rank.
   for (const r of wanted) if (r.published && !["EXPIRED", "INVALIDATED", "CANCELLED", "ENTRY MISSED", "CLOSED"].includes(r.validity ?? "")) r.rank = ++n;
   return wanted.slice(0, Math.min(200, filter.limit ?? 100));
+}
+
+/** How the simulated trades of the strategy in use have ended, in one sentence. */
+export async function recordSentence(): Promise<string> {
+  const { strategyVersion } = await getEffectiveSettings();
+  const [r] = await db
+    .select({ trades: sql<number>`count(*)::int`, averageR: sql<number | null>`avg(${paperTrades.realizedR})::float8` })
+    .from(paperTrades)
+    .where(and(eq(paperTrades.status, "CLOSED"), eq(paperTrades.strategyVersion, strategyVersion)));
+  return trackRecord(r);
 }
 
 /** Everything stored about one setup, in the order it happened. */

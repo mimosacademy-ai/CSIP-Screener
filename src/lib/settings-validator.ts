@@ -67,6 +67,8 @@ export function sanitizeSettingsPatch(input: unknown): { patch: SettingsPatch; r
     if (Object.values(markets).some(Boolean)) patch.markets = markets;
     else rejected.push("choose at least one market to scan");
   }
+  if (allow("maxMove24hPct")) patch.maxMove24hPct = num(src.maxMove24hPct, 0, 1000, d.maxMove24hPct);
+  if (allow("minListingDays")) patch.minListingDays = Math.round(num(src.minListingDays, 0, 365, d.minListingDays));
   if (allow("trailAtr")) patch.trailAtr = num(src.trailAtr, 0, 20, d.trailAtr);
   if (allow("maxOpenPerSide")) patch.maxOpenPerSide = Math.round(num(src.maxOpenPerSide, 0, 100, d.maxOpenPerSide));
   if (allow("scanIntervalSeconds")) patch.scanIntervalSeconds = Math.round(num(src.scanIntervalSeconds, 30, 3600, d.scanIntervalSeconds));
@@ -207,7 +209,7 @@ export function sanitizeSettingsPatch(input: unknown): { patch: SettingsPatch; r
     "scanConcurrency", "universeRefreshSeconds", "tickIntervalSeconds", "preferredTimeframe", "signalTimeframes",
     "emaPeriod", "atrPeriod", "minScore", "minRiskReward", "slAtrBuffer", "tpR", "maxAtrPctOfPrice", "minAtrPctOfPrice",
     "maxStopAtrMultiple", "minStopAtrMultiple", "maxHoldBars", "feeRatePct", "slippagePct", "fundingReservePct", "confluence", "backtestPeriodDays", "backtestEntryTf", "backtestConcurrency",
-    "scoreWeights", "maxSpreadPct", "risk", "agents", "learning", "asi", "macd", "smc", "alerts", "markets", "trailAtr", "maxOpenPerSide",
+    "scoreWeights", "maxSpreadPct", "risk", "agents", "learning", "asi", "macd", "smc", "alerts", "markets", "maxMove24hPct", "minListingDays", "trailAtr", "maxOpenPerSide",
   ]);
   for (const k of Object.keys(src)) {
     if (!known.has(k)) rejected.push(`unknown setting rejected: ${k}`);
