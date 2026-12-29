@@ -166,6 +166,8 @@ async function loop() {
       s.lastScanRunId = summary.runId;
       s.lastScanError = summary.errors.length ? `${summary.errors.length} pair(s) failed` : null;
       s.nextScanAt = nextAlignedScan(Date.now(), settings.scanIntervalSeconds);
+      // The scan may have chosen other pairs, or another exchange with other names.
+      startPriceHub(await streamedSymbols(settings.universeSize));
     } catch (err) {
       s.lastScanStatus = "FAILED";
       s.lastScanCompletedAt = Date.now();
