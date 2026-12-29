@@ -5,6 +5,9 @@ import type { StatusResponse } from "@/lib/types";
 import { whileVisible } from "@/lib/visible";
 import { utc } from "./ui";
 
+/** The first scan after waking starts within seconds and takes less than this. */
+const WAKING_MS = 120_000;
+
 export function HeaderStatus() {
   const [status, setStatus] = useState<StatusResponse | null>(null);
   const [clock, setClock] = useState("");
@@ -35,9 +38,15 @@ export function HeaderStatus() {
     };
   }, []);
 
+  const scanning = status && (status.scan.running || status.scheduler.uptimeMs < WAKING_MS);
   return (
     <>
-      {status?.scanStale.stale && status.scanStale.lastFinishedAt && (
+      {status?.scanStale.stale && scanning && (
+        <span role="status" className="pending">
+          Scanning
+        </span>
+      )}
+      {status?.scanStale.stale && !scanning && status.scanStale.lastFinishedAt && (
         <span role="status" className="badge badge-bear" title="Setups are not being checked, so an empty list does not mean there are none.">
           Last scan {utc(status.scanStale.lastFinishedAt)} UTC
         </span>

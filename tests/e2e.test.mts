@@ -4,7 +4,7 @@
  * Run: DATABASE_URL=postgresql://.../confluence_test npm run test:e2e
  */
 import "./env.mts";
-import { asc, eq, sql } from "drizzle-orm";
+import { asc, eq, inArray, sql } from "drizzle-orm";
 
 const name = new URL(process.env.DATABASE_URL ?? "postgresql://x/none").pathname.slice(1);
 if (!name.endsWith("_test")) {
@@ -248,6 +248,37 @@ console.log("What the dashboard reads");
   check("a signal's file holds its whole history", Boolean(d && d.events.length === 6 && d.assessments.length === 6 && d.risk && d.paper && d.review), d && Object.keys(d));
   const p = await performance();
   check("only filled trades count as results", p.paper.trades === 1, p.paper);
+}
+
+console.log("Waking after a sleep");
+{
+  const { watchScans } = await import("../src/lib/engine/watch");
+  const g = globalThis as { __scanWatch?: { startedAt: number; checkedAt: number; previousOk: number | null; warned: boolean } };
+  const HOUR = 3_600_000, now = Date.now();
+  const job = (at: number) => db.insert(t.scanJobs).values({ status: "COMPLETED", startedAt: new Date(at - 5000), completedAt: new Date(at), totalPairs: 1, totalTasks: 1, presetId: "scalper", timeframes: ["15m"] } as never);
+  const resumed = async () => (await db.select().from(t.alerts).where(inArray(t.alerts.type, ["SCAN_RESUMED", "SCAN_STALLED"]))).length;
+  await db.delete(t.alerts).where(inArray(t.alerts.type, ["SCAN_RESUMED", "SCAN_STALLED"]));
+  const start = await resumed();
+  await job(now - 9 * HOUR);
+  g.__scanWatch = { startedAt: now - 60_000, checkedAt: 0, previousOk: null, warned: false };
+  await watchScans(now - 61_000);
+  await job(now);
+  await watchScans(now);
+  check("a night of sleep is not a fault", (await resumed()) === start);
+  g.__scanWatch = { startedAt: now - 9 * HOUR, checkedAt: 0, previousOk: now - 2 * HOUR, warned: false };
+  await watchScans(now);
+  check("two hours without scans while awake is", (await resumed()) === start + 1);
+  delete g.__scanWatch;
+  const [any] = await db.select().from(t.signals).limit(1);
+  const { id: _id, ...copy } = any;
+  const waiting = { ...copy, signalId: "SLEEP-TEST", symbol: "SSSUSDT", exchange: "TEST", provider: "TEST", status: "SETUP_DETECTED", entryStatus: "WAITING_FOR_ENTRY", entryPrice: null, triggeredAt: null, exitAt: null, exitPrice: null, realizedR: null, confirmedAt: new Date(now), detectedAt: new Date(now), expiresAt: new Date(now + HOUR), lastUpdatedAt: new Date() };
+  await db.insert(t.signals).values(waiting);
+  price("SSSUSDT", (any.entryZoneLow + any.entryZoneHigh) / 2);
+  const look = async () => (await rankedSignals({ signalId: "SLEEP-TEST" }))[0];
+  check("a signal that is followed can be entered", (await look()).actionable, (await look()).validity);
+  await db.update(t.signals).set({ lastUpdatedAt: new Date(now - 8 * HOUR) }).where(eq(t.signals.signalId, "SLEEP-TEST"));
+  check("one nobody followed overnight cannot, until its missed candles are read", !(await look()).actionable && (await look()).validity === "NO LIVE DATA", (await look()).validity);
+  await db.delete(t.signals).where(eq(t.signals.signalId, "SLEEP-TEST"));
 }
 
 console.log("Backup");

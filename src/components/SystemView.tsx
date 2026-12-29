@@ -8,9 +8,12 @@ type System = Json<Awaited<ReturnType<typeof systemHealth>>>;
 const seconds = (ms: number | null) => (ms === null ? "–" : ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(1)} s`);
 const count = (n: number) => n.toLocaleString("en-US");
 
+/** One scan more or less says nothing in the first minutes. */
+const low = (c: System["coverage"]) => c.expected >= 3 && c.pct < 90 && c.expected - c.finished > 1;
+
 function headline(s: System): string {
   if (s.freshness.stale) return "Market data is out of date";
-  if (s.coverage.pct < 90) return `Scans ran for ${s.coverage.pct}% of the last 24 hours`;
+  if (low(s.coverage)) return `${s.coverage.finished} of ${s.coverage.expected} scans finished since the server woke`;
   return "Everything is running";
 }
 
@@ -24,16 +27,16 @@ export function SystemView() {
       <div>
         <h1>{headline(data)}</h1>
         {error && <p role="status" className="pending">These readings are old. {error}</p>}
-        {c.pct < 90 && (
+        {low(c) && (
           <p className="pending max-w-[90ch]">
-            Setups that appeared while no scan ran were not seen. A free server sleeps fifteen minutes after its last visitor, and a restart also leaves a gap.
+            Scans failed or stopped while the server was awake, so setups may have been missed. The history below shows what went wrong.
           </p>
         )}
       </div>
       <section className="panel p-4 space-y-4">
         <h2>Scanning</h2>
         <dl className="grid grid-cols-2 md:grid-cols-4 gap-x-8 gap-y-4">
-          <Figure k="Coverage, 24 hours" v={`${c.pct}%`} note={`${c.finished} of ${c.expected} scans${c.failedScans ? `, ${c.failedScans} failed` : ""}`} />
+          <Figure k="Scans since waking" v={`${c.pct}%`} note={`${c.finished} of ${c.expected} scans${c.failedScans ? `, ${c.failedScans} failed` : ""}`} />
           <Figure k="Last good scan" v={f.scanAgeSeconds === null ? "–" : `${ago(f.scanAgeSeconds * 1000)} ago`} note={`${utc(f.lastScanAt)} UTC`} />
           <Figure k="Time per scan" v={seconds(c.medianScanMs)} note={`last ${seconds(c.lastScanMs)}, slowest ${seconds(c.slowestScanMs)}`} />
           <Figure k="Candle close to signal" v={seconds(p.signalLatencyMs)} note={p.signalLatencyMs === null ? "no signal since the server started" : "for the newest signal"} />
@@ -68,7 +71,7 @@ export function SystemView() {
         <dl className="grid grid-cols-2 md:grid-cols-4 gap-x-8 gap-y-4">
           <Figure k="Running since" v={utc(p.upSince)} note="UTC" />
           <Figure k="Memory" v={`${p.memoryMb} MB`} note="a free server has 512" />
-          <Figure k="Database answer" v={`${p.databaseMs} ms`} />
+          <Figure k="Database answer" v={`${p.databaseMs} ms`} note={p.databaseHost === "other" ? undefined : `${words(p.databaseHost.toUpperCase())} database`} />
           <Figure k="Chart readings reused" v={reused ? `${Math.round((p.analysesReused / reused) * 100)}%` : "–"} note="no new candle, so not computed again" />
         </dl>
       </section>

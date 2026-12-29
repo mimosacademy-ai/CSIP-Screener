@@ -37,12 +37,12 @@ APP_PASSWORD=choose-one docker compose --profile app up -d --build
 [Deploy to Render](https://render.com/deploy?repo=https://github.com/mimosacademy-ai/csip-screener)
 creates the app and its database from `render.yaml`. The browser asks for a
 password: use any user name, and the `APP_PASSWORD` value from the service's
-Environment page. On the free plans the app sleeps after 15 minutes without
-visitors, which stops scanning, and the database expires after 30 days.
+Environment page. On the free plan the app sleeps after 15 minutes without
+visitors and wakes when the link is opened: it scans at once, and checks the
+candles that open signals missed. Render's free database expires after 30 days, so use a
+lasting one: see [docs/PINDAH-DB.md](docs/PINDAH-DB.md).
 
-For a free server that does not sleep, see [docs/ORACLE.md](docs/ORACLE.md) (Oracle Cloud).
-
-On any other host, set `DATABASE_URL` and `APP_PASSWORD`. Without
+`APP_DATABASE_URL`, when set, is used instead of `DATABASE_URL`. On any other host, set `DATABASE_URL` and `APP_PASSWORD`. Without
 `APP_PASSWORD` anyone who can reach the app can change its settings; testing,
 approving and rolling back strategy versions stay switched off until it is set.
 
@@ -172,9 +172,9 @@ database in `.env`.
 
 ## Keep it running
 
-- **Always on.** For scanning around the clock use plans that do not sleep, for the app and for the database. Run one scanning copy; set `DISABLE_SCHEDULER=1` on others.
+- **Awake only when used.** On a free plan nothing is scanned while the page is closed, so setups in that time are missed and Telegram stays silent. For scanning around the clock use plans that do not sleep, for the app and for the database. Run one scanning copy; set `DISABLE_SCHEDULER=1` on others.
 - **Alerts.** Set `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` on the server; Settings has the steps and a test button. You get signals, exits, and a warning when no scan has finished for 15 minutes.
-- **Uptime monitor.** `/api/health?scan=1` answers 503 when scans have stopped and needs no password. A server that is down cannot send its own warning, so let an outside monitor check this.
+- **Uptime monitor.** Only for an app that should never sleep, because its visits keep the app awake. `/api/health?scan=1` answers 503 when scans have stopped and needs no password. A server that is down cannot send its own warning, so let an outside monitor check this.
 - **Backup.** Settings downloads a file that a new, empty database can be restored from, with the panel, paper and learning records. With Telegram connected, a copy is sent there every day. History exports CSV.
 - **Database changes.** The start command runs `npm run db:push`, which so far only adds tables and columns. Take a backup and review the change before deploying anything that removes or renames one.
 

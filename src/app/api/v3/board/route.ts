@@ -20,6 +20,8 @@ export async function GET(req: Request) {
       from scan_tasks
       where status = 'COMPLETED' and detail is not null
         and scan_job_id >= (select coalesce(max(id), 0) - 1 from scan_jobs)
+        -- the scan before this one may be from before the server slept
+        and completed_at > (select max(completed_at) from scan_tasks where status = 'COMPLETED' and scan_job_id >= (select coalesce(max(id), 0) - 1 from scan_jobs)) - interval '30 minutes'
       order by symbol, timeframe, scan_job_id desc
     ) t
     join instruments i on i.symbol = t.symbol

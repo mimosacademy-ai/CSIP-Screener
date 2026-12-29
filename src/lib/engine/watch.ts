@@ -27,8 +27,8 @@ type Watch = { startedAt: number; checkedAt: number; previousOk: number | null; 
 const globalForWatch = globalThis as typeof globalThis & { __scanWatch?: Watch };
 
 /**
- * Warns once when scans stop while the app runs, and once when they return. A server
- * that sleeps cannot warn while asleep, so the gap is reported by the first scan after it.
+ * Warns once when scans stop while the app runs, and once when they return. The server sleeps
+ * when nobody has the page open, so time before this process started is never a fault.
  */
 export async function watchScans(now = Date.now()): Promise<void> {
   const w = (globalForWatch.__scanWatch ??= { startedAt: now, checkedAt: 0, previousOk: null, warned: false });
@@ -37,8 +37,8 @@ export async function watchScans(now = Date.now()): Promise<void> {
   const { alerts } = await getSettings();
   const ok = await lastGoodScan();
   if (alerts.enabled && ok !== null) {
-    if (w.previousOk !== null && ok !== w.previousOk && isStale(w.previousOk, ok, alerts.staleScanMinutes)) {
-      await createAlert({ type: "SCAN_RESUMED", severity: "info", title: "Scanning is back", message: `There were no scans for ${span(ok - w.previousOk)}. Setups from that time were not recorded.` });
+    if (w.previousOk !== null && ok !== w.previousOk && isStale(Math.max(w.previousOk, w.startedAt), ok, alerts.staleScanMinutes)) {
+      await createAlert({ type: "SCAN_RESUMED", severity: "info", title: "Scanning is back", message: `There were no scans for ${span(ok - Math.max(w.previousOk, w.startedAt))}. Setups from that time were not recorded.` });
       w.warned = false;
     } else if (!w.warned && isStale(Math.max(ok, w.startedAt), now, alerts.staleScanMinutes)) {
       await createAlert({ type: "SCAN_STALLED", severity: "critical", title: "Scanning has stopped", message: `The last finished scan was ${span(now - ok)} ago. "No signals" may only mean that nothing is being checked. Look at the server's log or restart it.` });
