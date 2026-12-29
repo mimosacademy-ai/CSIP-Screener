@@ -40,6 +40,8 @@ password: use any user name, and the `APP_PASSWORD` value from the service's
 Environment page. On the free plans the app sleeps after 15 minutes without
 visitors, which stops scanning, and the database expires after 30 days.
 
+For a free server that does not sleep, see [docs/ORACLE.md](docs/ORACLE.md) (Oracle Cloud).
+
 On any other host, set `DATABASE_URL` and `APP_PASSWORD`. Without
 `APP_PASSWORD` anyone who can reach the app can change its settings; testing,
 approving and rolling back strategy versions stay switched off until it is set.

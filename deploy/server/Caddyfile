@@ -1,0 +1,6 @@
+{$SITE} {
+	reverse_proxy app:3000 {
+		# Prices are streamed; pass them on at once.
+		flush_interval -1
+	}
+}
