@@ -3,7 +3,7 @@
  * 24-hour turnover. Derived live from the exchange; nothing is hardcoded.
  * Excludes non-tradable / suspended contracts and pre-listing instruments.
  */
-import { desc, eq, inArray, notInArray } from "drizzle-orm";
+import { desc, eq, inArray, lt, notInArray } from "drizzle-orm";
 import { db } from "@/db";
 import { instruments } from "@/db/schema";
 import { getProvider } from "@/lib/providers";
@@ -163,8 +163,9 @@ export async function refreshUniverse(settings: AppSettings): Promise<{
   return { rows, provider: provider.id, totalInstruments: infos.length, totalTickers: tickers.length, excluded };
 }
 
+/** The pairs of the last selection. Ones that dropped out keep their row, without a rank. */
 export async function getUniverse(limit?: number): Promise<UniverseRow[]> {
-  const q = db.select().from(instruments).orderBy(desc(instruments.turnover24h)).limit(limit ?? 300);
+  const q = db.select().from(instruments).where(lt(instruments.rank, 9999)).orderBy(desc(instruments.turnover24h)).limit(limit ?? 300);
   const rows = await q;
   return rows
     .map((r, idx) => ({

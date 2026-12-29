@@ -1,7 +1,10 @@
 /** Request limits, what a contract follows, and the plain-language decision. No network and no database. Run: npm run test:data */
 import "./env.mts";
+import { copyFileSync, mkdtempSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 const { fetchJson, pauseFor, RateLimitedError, resetLimits } = await import("../src/lib/providers/http");
 const { binanceMarket } = await import("../src/lib/providers/binance");
@@ -39,12 +42,32 @@ console.log("Request limits");
   check("a ban is not retried", hits === 1 && first instanceof RateLimitedError && /Paused until/.test(first.message), [hits, String(first)]);
   await ask("localhost", "one");
   check("nothing is sent to any host of that exchange while it lasts", hits === 1, hits);
+  // Next.js loads the module once per bundle; a copied file gives a second instance here in the same way.
+  const second = join(mkdtempSync(join(tmpdir(), "http-")), "http.mts");
+  copyFileSync(new URL("../src/lib/providers/http.ts", import.meta.url), second);
+  const copy = (await import(second)) as typeof import("../src/lib/providers/http");
+  const viaCopy = await copy.fetchJson({ host: `http://127.0.0.1:${port}`, limitGroup: "one", path: "/", retries: 0 }).then(() => null, (e: Error) => e);
+  check("a second copy of the module knows about the ban too", copy.fetchJson !== fetchJson && hits === 1 && /Paused until/.test(String(viaCopy)), [hits, String(viaCopy)]);
   answer = { status: 200, headers: {}, body: "{}" };
   check("another exchange is not affected", (await ask("127.0.0.1", "two")) === null && hits === 2);
   answer = { status: 429, headers: { "retry-after": "1" }, body: "{}" };
   setTimeout(() => { answer = { status: 200, headers: {}, body: "{}" }; }, 500);
   const t0 = Date.now();
   check("a short pause is waited out, then the answer arrives", (await ask("127.0.0.1", "three")) === null && Date.now() - t0 >= 1_900, Date.now() - t0);
+  resetLimits();
+  const { probeBinance, setBinanceWsHealth, getBinanceHealth, binancePaused } = await import("../src/lib/providers/binance");
+  const realFetch = globalThis.fetch;
+  let asked = 0;
+  let banned = false;
+  globalThis.fetch = (async (u: string) => { if (String(u).includes("/fapi/")) asked++; return banned ? new Response("{}", { status: 418, headers: { "retry-after": "600" } }) : new Response("[]"); }) as never;
+  setBinanceWsHealth("UP");
+  await probeBinance();
+  check("a socket that opens does not stand in for a check of REST", getBinanceHealth().mode === "REST" && asked === 1, getBinanceHealth());
+  banned = true;
+  await fetchJson({ host: "https://fapi.binance.com", limitGroup: "Binance futures", path: "/fapi/v1/klines", retries: 0 }).catch(() => null);
+  const after = asked;
+  check("a ban ends the last good check at once, without another request", binancePaused() && (await probeBinance()).mode === "VISION" && asked === after, [getBinanceHealth(), asked, after]);
+  globalThis.fetch = realFetch;
   resetLimits();
   server.close();
   check("a primary that keeps dropping out has to stay up longer", returnAfterMs(1) === 300_000 && returnAfterMs(3) === 1_200_000 && returnAfterMs(50) === 7_200_000);

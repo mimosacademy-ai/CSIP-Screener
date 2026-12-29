@@ -26,7 +26,7 @@
 import { TF_MS, type Timeframe } from "@/lib/config";
 import { finite, levels, readBook, spreadPct, type MarketFlow } from "./flow";
 import { marketOf, type ContractMarket } from "@/lib/markets";
-import { fetchJson, pooledMap, sleep } from "./http";
+import { fetchJson, isPaused, pooledMap, sleep } from "./http";
 import { parseKlineCsv, readZip, type CsvRow } from "./zip";
 import {
   type Candle,
@@ -78,16 +78,20 @@ export type BinanceHealth = {
   checkedAt: number;
 };
 
-const health: BinanceHealth = {
+// One record for every bundle Next.js loads this module into.
+const globalForBinance = globalThis as typeof globalThis & { __binanceHealth?: BinanceHealth; __binanceProbe?: Promise<BinanceHealth> };
+const health: BinanceHealth = (globalForBinance.__binanceHealth ??= {
   restFapi: "DOWN",
   vision: "DOWN",
   spotDataApi: "DOWN",
   websocket: "UNKNOWN",
   mode: "DISCONNECTED",
   checkedAt: 0,
-};
+});
 
-let probing: Promise<BinanceHealth> | null = null;
+/** Binance asked for a pause that is too long to wait out. */
+export const binancePaused = () => isPaused(LIMIT);
+
 let restFapiHost: string = FAPI_HOSTS[0];
 export function binanceRestHost(): string {
   return restFapiHost;
@@ -95,9 +99,9 @@ export function binanceRestHost(): string {
 const PROBE_TTL = 60_000;
 
 export async function probeBinance(force = false): Promise<BinanceHealth> {
-  if (!force && health.checkedAt && Date.now() - health.checkedAt < PROBE_TTL) return health;
-  if (probing) return probing;
-  probing = (async () => {
+  const outdated = health.restFapi === "UP" && binancePaused();
+  if (!force && !outdated && health.checkedAt && Date.now() - health.checkedAt < PROBE_TTL) return health;
+  globalForBinance.__binanceProbe ??= (async () => {
     const h: BinanceHealth = { ...health, checkedAt: Date.now(), reason: undefined };
     // Probe with an actual DATA endpoint (not /time): some networks allow the
     // lightweight time endpoint while blocking the market-data paths.
@@ -140,15 +144,14 @@ export async function probeBinance(force = false): Promise<BinanceHealth> {
     h.mode = h.restFapi === "UP" ? "REST" : h.vision === "UP" ? "VISION" : "DISCONNECTED";
     Object.assign(health, h);
     return health;
-  })();
-  const res = await probing;
-  probing = null;
-  return res;
+  })().finally(() => {
+    globalForBinance.__binanceProbe = undefined;
+  });
+  return globalForBinance.__binanceProbe;
 }
 
 export function setBinanceWsHealth(state: "UP" | "DOWN" | "UNKNOWN") {
-  health.websocket = state;
-  health.checkedAt = Date.now();
+  health.websocket = state; // says nothing about REST, so the time of the last probe stays
 }
 
 export function getBinanceHealth(): BinanceHealth {

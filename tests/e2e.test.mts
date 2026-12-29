@@ -266,6 +266,27 @@ console.log("Backup");
   check("and new records can follow", await consider(next.id, next.snap, "scalper", s, next.anchor));
 }
 
+console.log("A change of exchange during a scan");
+{
+  const { runV3Scan } = await import("../src/lib/engine/v3scanner");
+  const { getUniverse } = await import("../src/lib/engine/universe");
+  const list = (names: string[]) => ({
+    listInstruments: async () => names.map((x) => ({ symbol: x, providerSymbol: x, baseCoin: x.replace("USDT", ""), quoteCoin: "USDT", tickSize: 0.0001, pricePrecision: 4, status: "Trading", listedAt: null, market: "crypto", provider: "TEST" })),
+    listTickers: async () => names.map((x) => ({ symbol: x, lastPrice: 100, volume24h: 1e7, turnover24h: 1e9, priceChangePct24h: 1, high24h: 101, low24h: 99, ts: Date.now() })),
+  });
+  const second = { ...stub, ...list(["AAAUSDT", "BBBUSDT"]), id: "SECOND", exchange: "SECOND" };
+  let calls = 0;
+  const first = { ...stub, ...list(["AAAUSDT", "BBBUSDT", "CCCUSDT"]), id: "FIRST", exchange: "FIRST", getKlines: async (a: Parameters<typeof stub.getKlines>[0]) => { if (++calls === 3) connect(second); return stub.getKlines(a); } };
+  connect(first);
+  const r = await runV3Scan();
+  check("the pairs are read again from the new exchange", r.provider === "SECOND" && r.failedTasks === 0 && r.totalPairs === 2, [r.provider, r.failedTasks, r.totalPairs, r.errors.slice(0, 3)]);
+  const jobs = await db.select().from(t.scanJobs).orderBy(asc(t.scanJobs.id));
+  check("the broken scan says why it failed", /exchange changed/.test(jobs.at(-2)?.errorMessage ?? ""), jobs.at(-2)?.errorMessage);
+  const pairs = (await getUniverse()).map((x) => x.symbol).sort();
+  check("the list holds only the pairs of the last selection", pairs.join() === "AAAUSDT,BBBUSDT", pairs);
+  connect(stub);
+}
+
 console.log("Reconnection");
 {
   const sockets: Array<{ readyState: number; url: string; onopen?: () => void; onmessage?: (e: { data: string }) => void; onclose?: (() => void) | null; onerror?: (() => void) | null; close(): void; send(): void }> = [];

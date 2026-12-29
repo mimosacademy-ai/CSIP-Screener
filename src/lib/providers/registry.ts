@@ -10,7 +10,7 @@
  *    provider, so series from two exchanges are never blended.
  */
 import { getSettings } from "@/lib/settings";
-import { binanceProvider, getBinanceHealth, probeBinance, setBinanceWsHealth, binanceTurnoverSource } from "./binance";
+import { binancePaused, binanceProvider, getBinanceHealth, probeBinance, setBinanceWsHealth, binanceTurnoverSource } from "./binance";
 import { recordHealth } from "@/lib/health";
 import { bybitProvider, probeBybit } from "./bybit";
 import { okxProvider } from "./okx";
@@ -139,7 +139,9 @@ async function build(primaryId: string, allowFailover: boolean): Promise<Registr
 export async function getRegistry(): Promise<RegistryState> {
   const settings = await getSettings();
   const cached = globalForRegistry.__registryState;
-  if (cached && Date.now() - cached.checkedAt < 30_000 && cached.primary.id === settings.exchange) return cached;
+  // A ban is known at once; waiting for the next check would only fail more requests.
+  const lost = cached?.active.id === "BINANCE" && cached.activeStatus === "CONNECTED" && binancePaused();
+  if (cached && !lost && Date.now() - cached.checkedAt < 30_000 && cached.primary.id === settings.exchange) return cached;
   // Concurrent scan workers share one probe instead of each starting their own.
   globalForRegistry.__registryPending ??= build(settings.exchange, settings.allowProviderFailover).finally(() => {
     globalForRegistry.__registryPending = undefined;

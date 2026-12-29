@@ -1,7 +1,9 @@
 /** Minimal JSON HTTP client with token-bucket rate limiting, retries, timeouts and pauses the exchange asks for. */
 
 type Bucket = { tokens: number; last: number; max: number; refilPerSec: number };
-const buckets = new Map<string, Bucket>();
+// Next.js loads this module once per bundle. The exchange counts all of them together, so they share one record.
+const shared = globalThis as typeof globalThis & { __httpBuckets?: Map<string, Bucket>; __httpLimits?: Map<string, Limit> };
+const buckets = (shared.__httpBuckets ??= new Map());
 
 function bucket(key: string, max: number, refilPerSec: number): Bucket {
   let b = buckets.get(key);
@@ -33,7 +35,7 @@ async function takeToken(key: string, max: number, refilPerSec: number) {
  * host of one exchange shares an entry. Asking again during a ban makes the ban longer.
  */
 type Limit = { pausedUntil: number; hits: number; used: number; usedAt: number };
-const limits = new Map<string, Limit>();
+const limits = (shared.__httpLimits ??= new Map());
 
 function limitOf(group: string): Limit {
   let l = limits.get(group);
@@ -74,6 +76,9 @@ async function respectLimit(group: string) {
   if (wait > WAIT_OUT_MS) throw new RateLimitedError(group, l.pausedUntil);
   if (wait > 0) await sleep(wait);
 }
+
+/** True while nothing can be sent to this exchange for longer than a request would wait. */
+export const isPaused = (group: string) => (limits.get(group)?.pausedUntil ?? 0) - Date.now() > WAIT_OUT_MS;
 
 /** For tests. */
 export const resetLimits = () => limits.clear();

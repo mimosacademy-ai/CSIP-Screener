@@ -49,6 +49,8 @@ export type MtfResult = {
   provider: string;
 };
 
+export const EXCHANGE_CHANGED = "The exchange changed during the scan";
+
 export async function analyzeMultiTimeframe(
   symbol: string,
   settings: AppSettings,
@@ -72,6 +74,7 @@ export async function analyzeMultiTimeframe(
       maxFailures++;
       continue;
     }
+    if (provider && provider !== res.provider) throw new Error(EXCHANGE_CHANGED);
     provider = res.provider;
     if (res.apiCalls === 0) allCached = allCached && true;
     else allCached = false;

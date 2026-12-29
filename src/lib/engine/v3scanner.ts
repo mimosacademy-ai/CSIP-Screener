@@ -26,7 +26,7 @@ import {
   TF_MS,
 } from "@/lib/config";
 import { activePresetConfig, activePresetId, getEffectiveSettings } from "./presets";
-import { analyzeMultiTimeframe, type MtfResult } from "./mtf";
+import { analyzeMultiTimeframe, EXCHANGE_CHANGED, type MtfResult } from "./mtf";
 import { screenReading } from "./reading";
 import { decideSignalForTimeframe, evaluateCandidate, type CandidateEvaluation } from "./signal";
 import { planOf, stateOf, statusReason } from "./validity";
@@ -116,7 +116,9 @@ export async function runV3Scan(opts: ScanOptions = {}): Promise<V3ScanSummary> 
   }
   globalForV3.__v3ScanRunning = true;
   try {
-    return await scanOnce(opts);
+    const first = await scanOnce(opts);
+    // The pairs belong to the exchange that was active at the start. After a change they are read again from the new one.
+    return first.failedTasks > 0 && first.provider !== (await getProvider()).id ? await scanOnce(opts) : first;
   } finally {
     globalForV3.__v3ScanRunning = false;
   }
@@ -259,7 +261,9 @@ async function scanOnce(opts: ScanOptions): Promise<V3ScanSummary> {
   await pooledMap(rows, Math.max(1, settings.scanConcurrency), async (row: UniverseRow) => {
     let mtf: MtfResult | null = null;
     try {
+      if ((await getProvider()).id !== row.provider) throw new Error(EXCHANGE_CHANGED);
       mtf = await analyzeMultiTimeframe(row.symbol, settings, { refresh: opts.forceRefresh });
+      if (mtf.provider && mtf.provider !== row.provider) throw new Error(EXCHANGE_CHANGED);
     } catch (err) {
       for (const tf of signalTfs) {
         bump(row.symbol, tf, { ok: false, error: (err as Error).message, durationMs: 0 });
@@ -389,6 +393,7 @@ async function judge({ ctx, rec: found, tf }: Found, market: Snapshot["market"])
   const [known] = await db.select({ id: signalsTable.id }).from(signalsTable).where(eq(signalsTable.signalId, id)).limit(1);
   if (known) return "PUBLISHED";
   const provider = await getProvider();
+  if (provider.id !== row.provider) throw new Error(EXCHANGE_CHANGED);
   let flow: MarketFlow | null = null;
   try {
     flow = (await provider.getFlow?.(row.symbol)) ?? null;
