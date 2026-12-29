@@ -5,6 +5,7 @@ import { candles as candlesTable, instruments, signals } from "@/db/schema";
 import { getEffectiveSettings } from "@/lib/engine/presets";
 import { TF_MS, type Timeframe } from "@/lib/config";
 import { getProvider } from "@/lib/providers";
+import { providerById } from "@/lib/providers/registry";
 import { roundTripCostPct, stopNow } from "@/lib/engine/trade";
 import { planOf, stateOf } from "@/lib/engine/validity";
 import { smcSeries, type SmcSettings } from "@/lib/indicators/smc";
@@ -63,51 +64,22 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }
   const history = settings.candlesPerTimeframe[tf];
   const fromMs = signalOpenMs - (history - 1) * step;
   const toMs = signalOpenMs + after * step;
+  // Only candles of the exchange the signal came from: its levels belong to that market.
+  const source = sig.provider ?? sig.exchange;
   let dbRows = await db
     .select()
     .from(candlesTable)
     .where(
-      and(eq(candlesTable.symbol, sig.symbol), eq(candlesTable.tf, tf), gte(candlesTable.openTimeMs, fromMs), lte(candlesTable.openTimeMs, toMs)),
+      and(eq(candlesTable.provider, source), eq(candlesTable.symbol, sig.symbol), eq(candlesTable.tf, tf), gte(candlesTable.openTimeMs, fromMs), lte(candlesTable.openTimeMs, toMs)),
     )
     .orderBy(candlesTable.openTimeMs);
 
   if (dbRows.length < settings.confluence.emaWarmupBars) {
-    // backfill from the exchange (persisted for reproducibility)
+    // Read from that exchange and not stored: another exchange's candles may hold the same places in the table.
     try {
-      const provider = await getProvider();
-      const fetched = await provider.getKlines({ symbol: sig.symbol, tf, startMs: fromMs, endMs: Math.max(toMs, Date.now()), limit: history });
-      if (fetched.length) {
-        await db
-          .insert(candlesTable)
-          .values(
-            fetched.map((c) => ({
-              symbol: sig.symbol,
-              tf,
-              openTimeMs: c.openTimeMs,
-              closeTimeMs: c.closeTimeMs,
-              open: c.open,
-              high: c.high,
-              low: c.low,
-              close: c.close,
-              volume: c.volume,
-              turnover: c.turnover,
-              provider: provider.id,
-            })),
-          )
-          .onConflictDoNothing({ target: [candlesTable.symbol, candlesTable.tf, candlesTable.openTimeMs] });
-        dbRows = await db
-          .select()
-          .from(candlesTable)
-          .where(
-            and(
-              eq(candlesTable.symbol, sig.symbol),
-              eq(candlesTable.tf, tf),
-              gte(candlesTable.openTimeMs, fromMs),
-              lte(candlesTable.openTimeMs, toMs),
-            ),
-          )
-          .orderBy(candlesTable.openTimeMs);
-      }
+      const provider = providerById(source) ?? (await getProvider());
+      const fetched = await provider.getKlines({ symbol: sig.symbol, tf, startMs: fromMs, endMs: Math.min(toMs, Date.now()), limit: Math.min(1000, history + after) });
+      dbRows = fetched.map((c) => ({ ...c, id: 0, symbol: sig.symbol, tf, provider: provider.id })) as Row[];
     } catch (err) {
       return NextResponse.json({ error: `DATA UNAVAILABLE: ${(err as Error).message}` }, { status: 503 });
     }

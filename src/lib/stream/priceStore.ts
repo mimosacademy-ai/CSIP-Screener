@@ -10,6 +10,7 @@
 import { useSyncExternalStore } from "react";
 import { whileVisible } from "@/lib/visible";
 import type { PriceFrame } from "./feed";
+import { type FeedState, pageState } from "./status";
 
 export type LivePrice = {
   symbol: string;
@@ -31,6 +32,12 @@ export type StreamMeta = {
   symbols: number;
   staleSymbols: number;
   staleThresholdMs: number;
+  /** As the server last described its own connection. */
+  state: FeedState | null;
+  failover: boolean;
+  primary: string | null;
+  trouble: { exchange: string; detail: string; retryAt: number | null; upSince: number | null } | null;
+  sinceAt: number;
 };
 
 type State = {
@@ -38,7 +45,8 @@ type State = {
   meta: StreamMeta;
   dirty: Set<string>;
   listeners: Set<() => void>;
-  snapshot: number;
+  /** A copy for readers of the whole list. */
+  shown: ReadonlyMap<string, LivePrice>;
 };
 
 const globalForStore = globalThis as typeof globalThis & { __priceStore?: State };
@@ -56,10 +64,15 @@ function state(): State {
         symbols: 0,
         staleSymbols: 0,
         staleThresholdMs: 30_000,
+        state: null,
+        failover: false,
+        primary: null,
+        trouble: null,
+        sinceAt: Date.now(),
       },
       dirty: new Set(),
       listeners: new Set(),
-      snapshot: 0,
+      shown: new Map(),
     };
   }
   return globalForStore.__priceStore;
@@ -94,9 +107,15 @@ export function applyFrame(prices: Map<string, LivePrice>, frame: PriceFrame, no
   }
 }
 
+/** A new object each time: React compares the old one with the new one to see whether to draw again. */
+function setMeta(patch: Partial<StreamMeta>) {
+  const s = state();
+  s.meta = { ...s.meta, ...patch };
+}
+
 function notify(dirty: Set<string>) {
   const s = state();
-  s.snapshot++;
+  if (dirty.size) s.shown = new Map(s.prices);
   for (const l of s.listeners) l();
   dirty.clear();
 }
@@ -124,36 +143,36 @@ export function stopPriceStream() {
 function openStream() {
   if (es) return;
   const s = state();
+  setMeta({ connected: false, sinceAt: Date.now() });
   const open = () => {
     es = new EventSource("/api/stream/prices");
     es.onopen = () => {
-      s.meta.connected = true;
+      setMeta({ connected: true });
       backoff = 1000;
       notify(new Set());
     };
     es.onmessage = (ev) => {
       try {
-        const payload = JSON.parse(ev.data) as { type: "meta"; provider: string; connected: boolean } | PriceFrame;
+        const payload = JSON.parse(ev.data) as ({ type: "meta" } & Pick<StreamMeta, "provider" | "connected" | "state" | "failover" | "primary" | "trouble">) | PriceFrame;
         const dirty = new Set<string>();
         if (payload.type === "meta") {
-          s.meta.connected = payload.connected;
-          s.meta.provider = payload.provider;
+          const { provider, state: feed, failover, primary, trouble } = payload;
+          // Prices of another exchange are gone at once, not when its first frame arrives.
+          if (provider !== s.meta.provider) for (const [k, v] of s.prices) if (v.provider !== provider) { s.prices.delete(k); dirty.add(k); }
+          setMeta({ connected: true, provider, state: feed, failover, primary, trouble });
         } else {
           applyFrame(s.prices, payload, Date.now(), dirty);
-          s.meta.lastMessageAt = Date.now();
-          s.meta.connected = true;
-          s.meta.messages++;
-          s.meta.provider = payload.provider;
-          s.meta.symbols = s.prices.size;
+          // A frame that only lists old prices is not news from the market.
+          const current = s.prices.size > (payload.old?.length ?? 0);
+          setMeta({ connected: true, provider: payload.provider, messages: s.meta.messages + 1, symbols: s.prices.size, ...(current ? { lastMessageAt: Date.now() } : {}) });
         }
-        if (dirty.size || payload.type === "meta") notify(dirty);
+        notify(dirty);
       } catch {
         /* ignore malformed frame */
       }
     };
     es.onerror = () => {
-      s.meta.connected = false;
-      s.meta.reconnects++;
+      setMeta({ connected: false, reconnects: s.meta.reconnects + 1 });
       notify(new Set());
       es?.close();
       es = null;
@@ -179,10 +198,7 @@ function openStream() {
       }
       if (isStale) stale++;
     }
-    s.meta.staleSymbols = stale;
-    if (s.meta.lastMessageAt && now - s.meta.lastMessageAt > STALE_MS && s.meta.connected) {
-      s.meta.connected = false;
-    }
+    if (stale !== s.meta.staleSymbols) setMeta({ staleSymbols: stale });
     notify(dirty);
   }, 5000);
 }
@@ -209,6 +225,17 @@ export function useLivePrice(symbol: string): LivePrice | undefined {
   ) as LivePrice | undefined;
 }
 
+/** All prices, for a list that reads many of them. A new Map whenever one changed, and the same one otherwise. */
+export function usePrices(): ReadonlyMap<string, LivePrice> {
+  return useSyncExternalStore(subscribe, () => state().shown, () => NONE);
+}
+const NONE: ReadonlyMap<string, LivePrice> = new Map();
+const subscribe = (cb: () => void) => {
+  const s = state();
+  s.listeners.add(cb);
+  return () => s.listeners.delete(cb);
+};
+
 const EMPTY: LivePrice | undefined = undefined;
 
 /** Connection metadata for the diagnostics panel. */
@@ -223,6 +250,10 @@ export function useStreamMeta(): StreamMeta {
     () => state().meta,
   );
 }
+
+/** What this page may call its prices at `now`. */
+export const stateAt = (m: StreamMeta, now: number): FeedState =>
+  pageState({ now, server: m.state, linked: m.connected, heardAt: m.lastMessageAt, sinceAt: m.sinceAt, staleMs: STALE_MS });
 
 export function getPriceCacheSize(): number {
   return state().prices.size;

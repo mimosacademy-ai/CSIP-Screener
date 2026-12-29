@@ -64,6 +64,22 @@ export function netRiskReward(entry: number, stop: number, target: number, costP
   return risk > 0 ? (Math.abs(target - entry) - cost) / (risk + cost) : 0;
 }
 
+/** Reward to risk of a target before costs. */
+export const grossRiskReward = (entry: number, stop: number, target: number): number | null => (entry !== stop ? Math.abs(target - entry) / Math.abs(entry - stop) : null);
+
+/** What is wrong with a set of levels, or null. A stop on the wrong side would make every later number wrong too. */
+export function levelProblem(direction: Direction, entry: number, stop: number | null, targets: number[]): string | null {
+  const sign = direction === "LONG" ? 1 : -1;
+  if (stop === null || ![entry, stop, ...targets].every((v) => Number.isFinite(v) && v > 0)) return "a price level is missing";
+  if (sign * (entry - stop) <= 0) return `the stop of a ${direction.toLowerCase()} is on the wrong side of the entry`;
+  let last = entry;
+  for (const t of targets) {
+    if (sign * (t - entry) <= 0 || sign * (t - last) < 0) return `the targets of a ${direction.toLowerCase()} are not in order beyond the entry`;
+    last = t;
+  }
+  return null;
+}
+
 export function newTrade(): TradeState {
   return {
     phase: "PENDING", status: "WAITING_FOR_ENTRY", fill: null, filledMs: null, tpHit: 0,

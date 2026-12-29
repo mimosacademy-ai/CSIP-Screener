@@ -125,53 +125,6 @@ function Step({ k, v, cls = "", strong }: { k: string; v: string; cls?: string; 
   );
 }
 
-const ORDER: Verdict[] = ["BOLEH MASUK", "TUNGGU", "LANGKAU"];
-const SHOWN = 3;
-
-/** The best open signals as cards. Nothing to do is an answer too. */
-export function DecisionNow({ onOpen }: { onOpen: (r: { signalId: string; published: boolean }) => void }) {
-  const { data, error, at } = useApi<RankedResponse>("/api/ranked?status=OPEN", 15_000);
-  const [account, setAccount] = useAccount();
-  const now = useClock();
-  if (!data) return <p className="text-muted" lang="ms">{error ? "Isyarat tidak dapat dibaca. Cuba semula sebentar lagi." : "Memuatkan isyarat…"}</p>;
-  const verdict = (r: RankedRow) => decide(r, now, { stale: data.freshness.stale, sinceReadMs: Math.max(0, now - at) }).verdict;
-  const rows = data.rows.filter((r) => r.published);
-  const useful = rows.filter((r) => verdict(r) !== "LANGKAU").sort((a, b) => ORDER.indexOf(verdict(a)) - ORDER.indexOf(verdict(b)));
-  const running = rows.length - useful.length;
-  return (
-    <section lang="ms">
-      <div className="flex flex-wrap items-end gap-x-6 gap-y-3 mb-3">
-        <div className="flex-1 basis-72">
-          <h2>Apa perlu buat sekarang?</h2>
-          <p className="text-muted">
-            {useful.length ? "Jumlah di bawah dikira daripada akaun dan risiko anda." : "Tiada isyarat yang boleh dimasuki. Tidak berdagang pun satu keputusan yang baik."}
-            {running > 0 && ` ${running} isyarat lain sudah berjalan dan tidak lagi sesuai untuk masuk.`}
-          </p>
-        </div>
-        {useful.length > 0 && (
-          <div className="flex gap-4">
-            <label>
-              <span className="block text-muted mb-1">Akaun, USDT</span>
-              <input type="number" min={1} step="any" value={Number.isFinite(account.equity) ? account.equity : ""} onChange={(e) => setAccount({ equity: e.target.valueAsNumber })} className="w-28" />
-            </label>
-            <label>
-              <span className="block text-muted mb-1">Risiko, %</span>
-              <input type="number" min={0.1} max={100} step={0.1} value={Number.isFinite(account.riskPct) ? account.riskPct : ""} onChange={(e) => setAccount({ riskPct: e.target.valueAsNumber })} className="w-20" />
-            </label>
-          </div>
-        )}
-      </div>
-      {useful.length > 0 && (
-        <div className="decisions">
-          {useful.slice(0, SHOWN).map((r) => (
-            <DecisionCard key={r.signalId} row={r} readAt={at} stale={data.freshness.stale} record={data.record} onOpen={() => onOpen(r)} />
-          ))}
-        </div>
-      )}
-    </section>
-  );
-}
-
 /** The card of one signal, for its own page. */
 export function DecisionFor({ signalId }: { signalId: string }) {
   const { data, at } = useApi<RankedResponse>(`/api/ranked?status=ALL&signalId=${encodeURIComponent(signalId)}`, 15_000);

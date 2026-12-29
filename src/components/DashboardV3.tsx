@@ -10,10 +10,10 @@ import Link from "next/link";
 import { startPriceStream, stopPriceStream } from "@/lib/stream/priceStore";
 import type { BoardResponse, BoardRow } from "@/lib/types";
 import { whileVisible } from "@/lib/visible";
-import { DecisionNow } from "./DecisionCard";
 import { Dossier } from "./Dossier";
 import { MarketOverview } from "./MarketOverview";
 import { RankedSignals } from "./RankedSignals";
+import { SignalCards } from "./SignalCards";
 import { GateList, LivePrice, utc } from "./ui";
 
 const SignalDetail = dynamic(() => import("./SignalDetail").then((m) => m.SignalDetail), {
@@ -179,7 +179,7 @@ export function DashboardV3() {
         </div>
       )}
 
-      <DecisionNow onOpen={setSelected} />
+      <SignalCards onOpen={setSelected} scan={progress} />
       <MarketOverview />
       <RankedSignals onOpen={setSelected} />
 

@@ -19,7 +19,7 @@ import { activePresetConfig, getEffectiveSettings } from "@/lib/engine/presets";
 import { wilson } from "@/lib/engine/replay";
 import { RATING_ORDER } from "@/lib/engine/signal";
 import { scheduleInfo } from "@/lib/engine/scheduler";
-import { roundTripCostPct } from "@/lib/engine/trade";
+import { grossRiskReward, roundTripCostPct } from "@/lib/engine/trade";
 import { explain, trackRecord, type PlainNotes } from "@/lib/plain";
 import { evaluateEntryValidity } from "@/lib/engine/validity";
 import { scanProgress } from "@/lib/engine/v3scanner";
@@ -84,7 +84,7 @@ export async function overview() {
 }
 
 export type ListFilter = { direction?: string; rating?: string; exchange?: string; tf?: string; validity?: string; status?: string; signalId?: string; limit?: number };
-export const STATUS_GROUPS = ["OPEN", "REVIEW", "REJECTED", "ENDED", "ALL"] as const;
+export const STATUS_GROUPS = ["OPEN", "RECENT", "REVIEW", "REJECTED", "ENDED", "ALL"] as const;
 
 type Consensus = { for: string[]; against: string[]; neutral: string[]; confidenceFor: number | null };
 
@@ -96,7 +96,11 @@ export type RankedRow = {
   tp1: number | null; tp2: number | null; tp3: number | null; trail: number | null; netRr: number | null; fill: number | null; openR: number | null; resultR: number | null; price: number | null; priceAgeMs: number | null; ageMs: number; at: string;
   regime: string | null; consensus: Consensus | null; strategyVersion: string; btcAlignment: string | null;
   entryStatus: string | null; expiresAt: string | null; costPct: number; notes: PlainNotes;
+  /** The stop as published. `stop` is where it stands now. */
+  firstStop: number | null; rr: Array<number | null>; indicators: Array<{ name: string; pass: boolean }>; endedAt: string | null; checkedAt: string | null;
 };
+/** How long a signal that ended stays among the recent ones. */
+const RECENT_MS = 86_400_000;
 
 /** Published signals and setups the panel judged, best first. */
 export async function rankedSignals(filter: ListFilter = {}): Promise<RankedRow[]> {
@@ -104,6 +108,7 @@ export async function rankedSignals(filter: ListFilter = {}): Promise<RankedRow[
   const status = (STATUS_GROUPS as readonly string[]).includes(filter.status ?? "") ? filter.status : "OPEN";
   const conds: Array<SQL | undefined> = [];
   if (status === "OPEN") conds.push(inArray(signals.status, OPEN_SIGNAL_STATUSES));
+  if (status === "RECENT") conds.push(or(inArray(signals.status, OPEN_SIGNAL_STATUSES), gte(signals.exitAt, new Date(Date.now() - RECENT_MS))));
   if (status === "REVIEW") conds.push(isNull(signals.id), inArray(signalCandidates.state, ["CANDIDATE", "EVALUATING", "APPROVED", "DATA_UNAVAILABLE"]));
   if (status === "REJECTED") conds.push(isNull(signals.id), or(eq(signalCandidates.state, "REJECTED"), eq(signalCandidates.decision, "REJECTED")));
   if (status === "ENDED") conds.push(sql`${signals.exitAt} is not null`);
@@ -144,6 +149,10 @@ export async function rankedSignals(filter: ListFilter = {}): Promise<RankedRow[
       fill: sig?.triggeredAt ? sig.entryPrice : null, openR: v?.openR ?? null, resultR: sig?.realizedR ?? null, price: mine?.price ?? null, priceAgeMs: mine ? now - mine.updatedAt : null, ageMs: now - at.getTime(), at: at.toISOString(),
       regime: c?.regime ?? null, consensus: (c?.consensus as Consensus | null) ?? null, strategyVersion: (sig?.strategyVersion ?? c?.strategyVersion) as string, btcAlignment: sig?.btcAlignment ?? null,
       entryStatus: v?.entryStatus ?? null, expiresAt: sig?.expiresAt?.toISOString() ?? null, costPct,
+      firstStop: sig?.stopLoss ?? setup?.stop ?? null,
+      rr: sig ? [sig.tp1, sig.tp2, sig.tp3].map((t) => grossRiskReward(sig.triggerPrice, sig.stopLoss, t)) : [],
+      indicators: ((sig?.gates ?? []) as Array<{ name: string; pass: boolean }>).map(({ name, pass }) => ({ name, pass })),
+      endedAt: sig?.exitAt?.toISOString() ?? null, checkedAt: sig?.lastUpdatedAt.toISOString() ?? null,
       notes: explain({
         direction: (sig?.direction ?? c?.direction) as string, gates: (sig?.gates as Parameters<typeof explain>[0]["gates"]) ?? null, regime: c?.regime ?? null, btcAlignment: sig?.btcAlignment ?? null,
         costShare: sig && sig.triggerPrice !== sig.stopLoss ? (sig.triggerPrice * costPct) / 100 / Math.abs(sig.triggerPrice - sig.stopLoss) : null,

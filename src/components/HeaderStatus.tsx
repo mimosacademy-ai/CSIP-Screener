@@ -3,7 +3,8 @@
 import { useEffect, useState } from "react";
 import type { StatusResponse } from "@/lib/types";
 import { whileVisible } from "@/lib/visible";
-import { utc } from "./ui";
+import { sourceLabel } from "@/lib/stream/status";
+import { FeedBadge, utc } from "./ui";
 
 /** The first scan after waking starts within seconds and takes less than this. */
 const WAKING_MS = 120_000;
@@ -51,23 +52,12 @@ export function HeaderStatus() {
           Last scan {utc(status.scanStale.lastFinishedAt)} UTC
         </span>
       )}
-      <span
-        className={
-          status?.provider.failover
-            ? "pending"
-            : status?.provider.active
-              ? "bull"
-              : "text-muted"
-        }
-        title={
-          status?.provider.primaryError
-            ? `Primary ${status.provider.primary}: ${status.provider.primaryError} — failover active`
-            : `Market data: ${status?.provider.label ?? "initialising"}`
-        }
-      >
-        ● {status?.provider.active ?? "…"}
-        {status?.provider.failover ? " (backup)" : ""}
-      </span>
+      {status && (
+        <span className="flex items-center gap-2" title={status.priceHub.trouble?.detail || status.provider.label}>
+          <span className={status.provider.failover ? "pending" : ""}>{sourceLabel(status.provider.active, status.provider.failover)}</span>
+          <FeedBadge state={status.priceHub.state} />
+        </span>
+      )}
       <span className="text-muted">{clock}</span>
     </>
   );

@@ -197,8 +197,10 @@ export async function getCandles(
     fetchLimit = Math.max(2, Math.min(opts.maxBars ?? 1000, missing));
   } else {
     fetchStart = Math.floor(now / interval) * interval - limit * interval;
-    // One extra: the newest bar returned is still open and gets dropped below.
-    fetchLimit = Math.max(2, Math.min(opts.maxBars ?? 1000, limit + 1));
+    // The others count back from the newest bar, which is still open and gets dropped below, so they
+    // are asked for one more. Binance counts from the start, and at 500 bars it charges a request two
+    // and a half times as much as at 499.
+    fetchLimit = Math.max(2, Math.min(opts.maxBars ?? 1000, provider.id === "BINANCE" ? limit : limit + 1));
   }
 
   let fetched: Candle[] = [];

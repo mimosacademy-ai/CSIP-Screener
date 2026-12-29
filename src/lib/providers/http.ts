@@ -4,7 +4,7 @@ import { counters } from "@/lib/metrics";
 
 type Bucket = { tokens: number; last: number; max: number; refilPerSec: number };
 // Next.js loads this module once per bundle. The exchange counts all of them together, so they share one record.
-const shared = globalThis as typeof globalThis & { __httpBuckets?: Map<string, Bucket>; __httpLimits?: Map<string, Limit> };
+const shared = globalThis as typeof globalThis & { __httpBuckets?: Map<string, Bucket>; __httpLimits?: Map<string, Limit>; __httpMemory?: LimitMemory };
 const buckets = (shared.__httpBuckets ??= new Map());
 
 function bucket(key: string, max: number, refilPerSec: number): Bucket {
@@ -36,7 +36,7 @@ async function takeToken(key: string, max: number, refilPerSec: number) {
  * What an exchange said about its request limit. It counts per IP address, so every
  * host of one exchange shares an entry. Asking again during a ban makes the ban longer.
  */
-type Limit = { pausedUntil: number; hits: number; used: number; usedAt: number };
+type Limit = { pausedUntil: number; hits: number; used: number; usedAt: number; status?: number };
 const limits = (shared.__httpLimits ??= new Map());
 
 function limitOf(group: string): Limit {
@@ -45,11 +45,48 @@ function limitOf(group: string): Limit {
   return l;
 }
 
+/**
+ * Where pauses are kept while the app is not running. Without it every start of the server
+ * asks an exchange that has banned its address, which is what a ban forbids.
+ */
+export type Pause = { until: number; status: number };
+type LimitMemory = { load: () => Promise<Record<string, Pause>>; save: (pauses: Record<string, Pause>) => Promise<void>; loading?: Promise<void> };
+export function rememberPauses(load: LimitMemory["load"], save: LimitMemory["save"]) {
+  shared.__httpMemory ??= { load, save };
+}
+
+function recalled(): Promise<void> | undefined {
+  const m = shared.__httpMemory;
+  if (!m) return undefined;
+  m.loading ??= m.load().then(
+    (kept) => {
+      for (const [group, p] of Object.entries(kept)) {
+        const l = limitOf(group);
+        if (p.until > Math.max(l.pausedUntil, Date.now())) Object.assign(l, { pausedUntil: p.until, status: p.status });
+      }
+    },
+    () => {
+      m.loading = undefined; // asked again with the next request
+    },
+  );
+  return m.loading;
+}
+
+function keepPauses() {
+  const now = Date.now();
+  // Short pauses are over before a restart would be.
+  const long = [...limits].filter(([, l]) => l.pausedUntil - now > WAIT_OUT_MS).map(([group, l]) => [group, { until: l.pausedUntil, status: l.status ?? 429 }]);
+  void shared.__httpMemory?.save(Object.fromEntries(long)).catch(() => undefined);
+}
+
+/** When requests to this exchange may start again; null when they may now. */
+export const pausedUntil = (group: string): number | null => (isPaused(group) ? (limits.get(group)?.pausedUntil ?? null) : null);
+
 /** No request was sent, or it was refused, because the exchange asked for a pause. */
 export class RateLimitedError extends Error {
   readonly status = 429;
-  constructor(readonly group: string, readonly retryAt: number) {
-    super(`Paused until ${new Date(retryAt).toISOString().slice(11, 19)} UTC: ${group} reported too many requests`);
+  constructor(readonly group: string, readonly retryAt: number, readonly answer = 429) {
+    super(`Paused until ${new Date(retryAt).toISOString().slice(0, 19).replace("T", " ")} UTC: ${group} answered HTTP ${answer}, ${answer === 418 ? "this server's IP address is banned for too many requests" : "too many requests from this server's IP address"}`);
   }
 }
 
@@ -75,7 +112,7 @@ async function respectLimit(group: string) {
   const minute = Math.floor(Date.now() / 60_000);
   if (l.used >= MAX_WEIGHT_PER_MINUTE && l.usedAt === minute) await sleep((minute + 1) * 60_000 - Date.now() + Math.random() * 500);
   const wait = l.pausedUntil - Date.now();
-  if (wait > WAIT_OUT_MS) throw new RateLimitedError(group, l.pausedUntil);
+  if (wait > WAIT_OUT_MS) throw new RateLimitedError(group, l.pausedUntil, l.status);
   if (wait > 0) await sleep(wait);
 }
 
@@ -112,6 +149,7 @@ export async function fetchJson<T>(opts: FetchOptions): Promise<T> {
   const group = opts.limitGroup ?? url.host;
   let lastErr: unknown;
   for (let attempt = 0; attempt <= retries; attempt++) {
+    await recalled();
     await takeToken(opts.host, burst, perSec);
     await respectLimit(group);
     const controller = new AbortController();
@@ -133,8 +171,10 @@ export async function fetchJson<T>(opts: FetchOptions): Promise<T> {
           // Requests that were already on their way get the same answer; it counts once.
           if (limit.pausedUntil <= Date.now()) limit.hits++;
           limit.pausedUntil = Math.max(limit.pausedUntil, Date.now() + pause);
+          limit.status = res.status;
           counters.rateLimited++;
-          throw new RateLimitedError(group, limit.pausedUntil);
+          if (pause > WAIT_OUT_MS) keepPauses();
+          throw new RateLimitedError(group, limit.pausedUntil, limit.status);
         }
         const err = new Error(
           `HTTP ${res.status} from ${url.host}${url.pathname}: ${text.slice(0, 180)}`,

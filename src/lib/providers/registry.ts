@@ -10,8 +10,8 @@
  *    provider, so series from two exchanges are never blended.
  */
 import { getSettings } from "@/lib/settings";
-import { binancePaused, binanceProvider, getBinanceHealth, probeBinance, setBinanceWsHealth, binanceTurnoverSource } from "./binance";
-import { recordHealth } from "@/lib/health";
+import { binancePaused, binanceRetryAt, binanceProvider, getBinanceHealth, probeBinance, setBinanceWsHealth, binanceTurnoverSource } from "./binance";
+import { log, recordHealth } from "@/lib/health";
 import { bybitProvider, probeBybit } from "./bybit";
 import { okxProvider } from "./okx";
 import { pionexProvider, probePionex } from "./pionex";
@@ -39,6 +39,8 @@ export type RegistryState = {
   primaryUpSince: number | null;
   /** When the primary dropped out, over the last six hours. */
   drops: number[];
+  /** Set after one failed check of a primary that was working. Only a second one changes the exchange. */
+  suspectedAt?: number | null;
   checkedAt: number;
 };
 
@@ -56,21 +58,25 @@ function clearCandleCaches() {
 
 type Probe = { status: "CONNECTED" | "DEGRADED" | "DISCONNECTED"; detail: string };
 
-async function probe(id: string): Promise<Probe> {
+async function probe(id: string, force = false): Promise<Probe> {
   if (id === "PIONEX") {
     const r = await probePionex();
     return r.ok ? { status: "CONNECTED", detail: "Public REST reachable" } : { status: "DISCONNECTED", detail: r.reason ?? "unreachable" };
   }
   if (id === "BINANCE") {
-    const b = await probeBinance();
+    const b = await probeBinance(force);
     if (b.mode === "REST") return { status: "CONNECTED", detail: "Futures REST reachable" };
-    if (b.mode === "VISION") return { status: "DEGRADED", detail: `Futures REST unreachable (${b.reason ?? "blocked"}); using the data archive` };
+    if (b.mode === "VISION") return { status: "DEGRADED", detail: `Futures REST unreachable: ${b.reason ?? "blocked"}` };
     return { status: "DISCONNECTED", detail: b.reason ?? "unreachable" };
   }
   const ok = id === "BYBIT" ? await probeBybit() : await probeOkx();
   return ok ? { status: "CONNECTED", detail: "Public REST reachable" } : { status: "DISCONNECTED", detail: "unreachable" };
 }
 
+/** The exchange itself said no, so asking again at once cannot help. Anything else may be a hiccup of the network. */
+export const isRefusal = (detail: string) => /HTTP (403|418|429|451)\b/.test(detail);
+const RECHECK_MS = 10_000;
+const CHECK_EVERY_MS = 30_000;
 const DROPS_KEPT_MS = 6 * 3_600_000;
 /** How long the primary has to stay up before it is used again. */
 export const returnAfterMs = (drops: number) => Math.min(2 * 3_600_000, 5 * 60_000 * 2 ** Math.max(0, drops - 1));
@@ -87,13 +93,20 @@ async function build(primaryId: string, allowFailover: boolean): Promise<Registr
     lastCheckedAt: Date.now(),
   });
 
-  const first = await probe(primary.id);
+  const previous = globalForRegistry.__registryState;
+  const first = await probe(primary.id, Boolean(previous?.suspectedAt));
+  const working = previous?.primary.id === primary.id && previous.active.id === primary.id && previous.activeStatus === "CONNECTED";
+  if (working && first.status !== "CONNECTED" && !previous.suspectedAt && !isRefusal(first.detail)) {
+    log("warn", "primary-suspected", { exchange: primary.id, detail: first.detail });
+    const state: RegistryState = { ...previous, suspectedAt: Date.now(), checkedAt: Date.now() - CHECK_EVERY_MS + RECHECK_MS };
+    globalForRegistry.__registryState = state;
+    return state;
+  }
   const reports = [report(primary, first.status, first.detail)];
   let active = primary;
   let activeStatus: ProviderStatus = first.status;
   let failover = false;
 
-  const previous = globalForRegistry.__registryState;
   const drops = (previous?.primary.id === primary.id ? previous.drops : []).filter((t) => Date.now() - t < DROPS_KEPT_MS);
   if (previous?.primary.id === primary.id && previous.activeStatus === "CONNECTED" && first.status !== "CONNECTED") drops.push(Date.now());
   const returnAfter = returnAfterMs(drops.length);
@@ -124,7 +137,7 @@ async function build(primaryId: string, allowFailover: boolean): Promise<Registr
     active = p;
     activeStatus = "ACTIVE_FALLBACK";
     failover = true;
-    reports.push(report(p, "ACTIVE_FALLBACK", `${primary.label} is unavailable; using this exchange`));
+    reports.push(report(p, "ACTIVE_FALLBACK", `${primary.label} is unavailable; using this exchange. ${first.detail}`));
   }
 
   if (previous && previous.active.id !== active.id) clearCandleCaches();
@@ -141,7 +154,7 @@ export async function getRegistry(): Promise<RegistryState> {
   const cached = globalForRegistry.__registryState;
   // A ban is known at once; waiting for the next check would only fail more requests.
   const lost = cached?.active.id === "BINANCE" && cached.activeStatus === "CONNECTED" && binancePaused();
-  if (cached && !lost && Date.now() - cached.checkedAt < 30_000 && cached.primary.id === settings.exchange) return cached;
+  if (cached && !lost && Date.now() - cached.checkedAt < CHECK_EVERY_MS && cached.primary.id === settings.exchange) return cached;
   // Concurrent scan workers share one probe instead of each starting their own.
   globalForRegistry.__registryPending ??= build(settings.exchange, settings.allowProviderFailover).finally(() => {
     globalForRegistry.__registryPending = undefined;
@@ -156,6 +169,20 @@ async function probeOkx(): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+/** The last known state, without asking anyone. */
+export const registryNow = (): RegistryState | undefined => globalForRegistry.__registryState;
+
+/** Why the first choice is not in use, and when it is asked again. Null while it is. */
+export function primaryTrouble(reg: RegistryState | undefined = registryNow()): { exchange: string; detail: string; retryAt: number | null; upSince: number | null } | null {
+  if (!reg?.failover) return null;
+  return {
+    exchange: reg.primary.id,
+    detail: reg.reports.find((r) => r.id === reg.primary.id)?.detail ?? "",
+    retryAt: reg.primary.id === "BINANCE" ? binanceRetryAt() : null,
+    upSince: reg.primaryUpSince,
+  };
 }
 
 export async function getProvider(): Promise<MarketProvider> {

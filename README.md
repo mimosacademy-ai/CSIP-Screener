@@ -92,14 +92,18 @@ neither is agreement between agents.
 ## Data
 
 When an exchange refuses for too many requests, nothing more is sent to it until the
-pause it asked for is over. Open signals keep the price of the exchange they came from.
+pause it asked for is over. The pause is kept in the database, so a restart does not ask
+again too early. Binance counts requests per IP address, and hosts such as Render share
+theirs between customers, so a refusal can be someone else's doing. The cure is an address
+of your own: a fixed outbound IP, or a relay named in `BINANCE_FAPI_HOSTS`. Open signals keep the price of the exchange they came from.
 Pairs that follow shares, funds or currencies are left out, and so are coins listed less
 than 30 days ago or that moved more than 30% in 24 hours (both can be changed in Settings).
 The last two are safety limits, not a proven gain in results.
 
 Binance USDT-M futures come first, then Bybit, Pionex and OKX. When the main
 exchange fails, the next one takes over and the dashboard names it; the main one
-returns after five minutes without a fault. Candles of two exchanges are never
+returns after five minutes without a fault. Live prices arrive over WebSocket and the page
+says how good they are: LIVE, RECONNECTING, BACKUP ACTIVE, STALE DATA or DISCONNECTED. Candles of two exchanges are never
 mixed, and Binance Spot is never used in place of Futures. While data is stale
 or has gaps, no signal is shown as valid to enter.
 

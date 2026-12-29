@@ -26,7 +26,7 @@
 import { TF_MS, type Timeframe } from "@/lib/config";
 import { finite, levels, readBook, spreadPct, type MarketFlow } from "./flow";
 import { marketOf, type ContractMarket } from "@/lib/markets";
-import { fetchJson, isPaused, pooledMap, sleep } from "./http";
+import { fetchJson, isPaused, pausedUntil, RateLimitedError, sleep } from "./http";
 import { parseKlineCsv, readZip, type CsvRow } from "./zip";
 import {
   type Candle,
@@ -55,8 +55,12 @@ const FAPI_HOSTS: string[] = (process.env.BINANCE_FAPI_HOSTS ?? "")
 
 if (FAPI_HOSTS.length === 0) FAPI_HOSTS.push("https://fapi.binance.com", "https://www.binance.com");
 const FAPI = FAPI_HOSTS[0];
-/** Every host above counts against the same limit. */
 const LIMIT = "Binance futures";
+/** Binance's own hosts count against one limit. A relay set in BINANCE_FAPI_HOSTS has its own address, and so its own limit. */
+export function limitGroupOf(host: string): string {
+  const name = new URL(host).hostname;
+  return name === "binance.com" || name.endsWith(".binance.com") ? LIMIT : `${LIMIT} through ${name}`;
+}
 const VISION = process.env.BINANCE_VISION_HOST ?? "https://data.binance.vision";
 const SPOT = process.env.BINANCE_SPOT_HOST ?? "https://data-api.binance.vision";
 
@@ -90,13 +94,18 @@ const health: BinanceHealth = (globalForBinance.__binanceHealth ??= {
 });
 
 /** Binance asked for a pause that is too long to wait out. */
-export const binancePaused = () => isPaused(LIMIT);
+export const binancePaused = () => FAPI_HOSTS.every((h) => isPaused(limitGroupOf(h)));
+/** When the first host may be asked again; null when one may be asked now. */
+export const binanceRetryAt = (): number | null => (binancePaused() ? Math.min(...FAPI_HOSTS.map((h) => pausedUntil(limitGroupOf(h)) ?? 0)) : null);
 
 let restFapiHost: string = FAPI_HOSTS[0];
 export function binanceRestHost(): string {
   return restFapiHost;
 }
 const PROBE_TTL = 60_000;
+/** The archive and the spot host only matter while REST is down, and need no check every minute. */
+const ARCHIVE_TTL = 10 * 60_000;
+let archiveCheckedAt = 0;
 
 export async function probeBinance(force = false): Promise<BinanceHealth> {
   const outdated = health.restFapi === "UP" && binancePaused();
@@ -109,7 +118,7 @@ export async function probeBinance(force = false): Promise<BinanceHealth> {
       try {
         await fetchJson<Array<unknown>>({
           host,
-          limitGroup: LIMIT,
+          limitGroup: limitGroupOf(host),
           path: "/fapi/v1/klines",
           query: { symbol: "BTCUSDT", interval: "15m", limit: 1 },
           rateLimitPerSecond: 4,
@@ -122,24 +131,28 @@ export async function probeBinance(force = false): Promise<BinanceHealth> {
         break;
       } catch (err) {
         h.restFapi = "DOWN";
-        h.reason = `${host}: ${(err as Error).message.slice(0, 120)}`;
+        const code = ((err as Error).cause as { code?: string } | undefined)?.code; // ENOTFOUND, ECONNRESET and the like
+        h.reason ??= `${host}: ${code ? `${code}, ` : ""}${(err as Error).message.replace(/\s+/g, " ").slice(0, 220)}`;
       }
     }
-    try {
-      await fetch(`${VISION}/data/futures/um/daily/klines/BTCUSDT/1d/BTCUSDT-1d-2024-01-01.zip`, {
-        method: "GET",
-        signal: AbortSignal.timeout(10_000),
-        cache: "no-store",
-      });
-      h.vision = "UP";
-    } catch {
-      h.vision = "DOWN";
-    }
-    try {
-      await fetch(`${SPOT}/api/v3/time`, { signal: AbortSignal.timeout(8000), cache: "no-store" });
-      h.spotDataApi = "UP";
-    } catch {
-      h.spotDataApi = "DOWN";
+    if (h.restFapi === "DOWN" && Date.now() - archiveCheckedAt > ARCHIVE_TTL) {
+      archiveCheckedAt = Date.now();
+      try {
+        await fetch(`${VISION}/data/futures/um/daily/klines/BTCUSDT/1d/BTCUSDT-1d-2024-01-01.zip`, {
+          method: "GET",
+          signal: AbortSignal.timeout(10_000),
+          cache: "no-store",
+        });
+        h.vision = "UP";
+      } catch {
+        h.vision = "DOWN";
+      }
+      try {
+        await fetch(`${SPOT}/api/v3/time`, { signal: AbortSignal.timeout(8000), cache: "no-store" });
+        h.spotDataApi = "UP";
+      } catch {
+        h.spotDataApi = "DOWN";
+      }
     }
     h.mode = h.restFapi === "UP" ? "REST" : h.vision === "UP" ? "VISION" : "DISCONNECTED";
     Object.assign(health, h);
@@ -207,15 +220,16 @@ async function fapiFetch<T>(path: string, query: Record<string, string | number 
   let lastErr: unknown;
   for (const host of order) {
     try {
-      const res = await fetchJson<T>({ host, limitGroup: LIMIT, path, query, rateLimitPerSecond, retries: 2, timeoutMs: 15_000 });
+      const res = await fetchJson<T>({ host, limitGroup: limitGroupOf(host), path, query, rateLimitPerSecond, retries: 2, timeoutMs: 15_000 });
       lastGoodHost = host;
       restFapiHost = host;
       return res;
     } catch (err) {
       lastErr = err;
       const status = (err as { status?: number }).status;
-      // 451/403/5xx/timeout -> try the next host; other errors are real failures
-      const rotate = status === 451 || status === 403 || status === undefined || status >= 500;
+      // 451/403/5xx/timeout/limit -> try the next host; other errors are real failures.
+      // A host under the same limit refuses without sending anything.
+      const rotate = err instanceof RateLimitedError || status === 451 || status === 403 || status === undefined || status >= 500;
       if (!rotate) throw err;
     }
   }

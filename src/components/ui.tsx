@@ -2,6 +2,7 @@
 
 /** Small shared pieces: number formats, status badges and the condition list. */
 import { validityLabel } from "@/lib/engine/validity";
+import type { FeedState } from "@/lib/stream/status";
 import { useLivePrice } from "@/lib/stream/priceStore";
 
 export type Gate = { name: string; pass: boolean; reason: string };
@@ -107,3 +108,16 @@ export function Figure({ k, v, note, cls = "" }: { k: string; v: string; note?: 
     </div>
   );
 }
+
+const FEED: Record<FeedState, [string, string]> = {
+  LIVE: ["bull", "Prices arrive from the first-choice exchange."],
+  "BACKUP ACTIVE": ["pending", "Prices are live, from the backup exchange."],
+  RECONNECTING: ["pending", "The connection was interrupted and is being restored."],
+  "STALE DATA": ["bear", "The newest price is too old to act on."],
+  DISCONNECTED: ["bear", "No prices are arriving."],
+};
+export const FeedBadge = ({ state }: { state: FeedState }) => (
+  <span className={`badge badge-${FEED[state][0]}`} title={FEED[state][1]}>
+    <span aria-hidden>●</span> {state}
+  </span>
+);
