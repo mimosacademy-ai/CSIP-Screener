@@ -5,7 +5,8 @@ import { DEFAULT_SETTINGS, SETTINGS_REVISION, type AppSettings } from "./config"
 
 const SETTINGS_KEY = "platform";
 
-let cache: { value: AppSettings; at: number } | null = null;
+/** On globalThis: a change saved through one bundle must be seen by the scanner in another. */
+const g = globalThis as typeof globalThis & { __settings?: { value: AppSettings; at: number } | null; __activePreset?: unknown };
 const TTL_MS = 5_000;
 
 function deepMerge<T>(base: T, patch: unknown): T {
@@ -38,11 +39,12 @@ async function upgrade(old: AppSettings): Promise<AppSettings> {
     const [custom] = await tx.select({ id: tradingPresets.id }).from(tradingPresets).where(and(eq(tradingPresets.id, "custom"), eq(tradingPresets.active, true)));
     if (!custom) await tx.update(tradingPresets).set({ active: sql`${tradingPresets.id} = 'scalper'` });
   });
+  g.__activePreset = null;
   return value;
 }
 
 export async function getSettings(): Promise<AppSettings> {
-  if (cache && Date.now() - cache.at < TTL_MS) return cache.value;
+  if (g.__settings && Date.now() - g.__settings.at < TTL_MS) return g.__settings.value;
   const rows = await db
     .select()
     .from(appSettings)
@@ -54,7 +56,7 @@ export async function getSettings(): Promise<AppSettings> {
     value = deepMerge(DEFAULT_SETTINGS, stored);
     if (Number(stored.revision ?? 1) < SETTINGS_REVISION) value = await upgrade(value);
   }
-  cache = { value, at: Date.now() };
+  g.__settings = { value, at: Date.now() };
   return value;
 }
 
@@ -68,12 +70,12 @@ export async function saveSettings(patch: unknown): Promise<AppSettings> {
       target: appSettings.key,
       set: { value: next as unknown as Record<string, unknown>, updatedAt: new Date() },
     });
-  cache = { value: next, at: Date.now() };
+  g.__settings = { value: next, at: Date.now() };
   return next;
 }
 
 export function invalidateSettingsCache() {
-  cache = null;
+  g.__settings = null;
 }
 
 export function validateWeights(weights: AppSettings["scoreWeights"]): string[] {

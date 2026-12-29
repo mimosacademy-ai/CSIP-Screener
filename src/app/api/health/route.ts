@@ -9,8 +9,12 @@ import { priceHubStats } from "@/lib/stream/priceHub";
 
 export const dynamic = "force-dynamic";
 
-/** `?scan=1` answers 503 when scans have stopped, for an uptime monitor. The plain check does not, or the host would restart the app. */
+/** `?brief=1` only says that the server is awake. `?scan=1` answers 503 when scans have stopped, for an uptime monitor. The plain check does not, or the host would restart the app. */
 export async function GET(req: Request) {
+  if (new URL(req.url).searchParams.get("brief") === "1") {
+    ensureScheduler();
+    return new Response(null, { status: 204 });
+  }
   const started = Date.now();
   let dbOk = false;
   let dbError: string | null = null;

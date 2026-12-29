@@ -9,6 +9,7 @@ import dynamic from "next/dynamic";
 import Link from "next/link";
 import { startPriceStream, stopPriceStream } from "@/lib/stream/priceStore";
 import type { BoardResponse, BoardRow } from "@/lib/types";
+import { whileVisible } from "@/lib/visible";
 import { DecisionNow } from "./DecisionCard";
 import { Dossier } from "./Dossier";
 import { MarketOverview } from "./MarketOverview";
@@ -31,7 +32,6 @@ type Progress = {
   scanning: boolean;
   errorMessage: string | null;
   jobId: number | null;
-  ts: number;
 };
 
 type Presets = { active: string; presets: Array<{ id: string; name: string }> };
@@ -82,10 +82,13 @@ export function DashboardV3() {
       const [, p] = await Promise.all([loadBoard(), getJson<Presets>("/api/presets")]);
       if (p) setPresets(p);
     })();
-    const es = new EventSource("/api/stream/progress");
-    es.addEventListener("progress", (ev) => setProgress(JSON.parse((ev as MessageEvent).data) as Progress));
+    const end = whileVisible(() => {
+      const es = new EventSource("/api/stream/progress");
+      es.addEventListener("progress", (ev) => setProgress(JSON.parse((ev as MessageEvent).data) as Progress));
+      return () => es.close();
+    });
     return () => {
-      es.close();
+      end();
       stopPriceStream();
     };
   }, [loadBoard]);

@@ -1,6 +1,7 @@
 "use client";
 
 /** Every chart the scanner read, filtered and sorted by indicator reading. */
+import { whileVisible } from "@/lib/visible";
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { startPriceStream, stopPriceStream } from "@/lib/stream/priceStore";
@@ -35,11 +36,14 @@ export function ScreenerView({ initialFilters, initialSort }: { initialFilters: 
         if (alive) setFailed(true);
       }
     };
-    void load();
-    const t = setInterval(() => void load(), 30_000);
+    const end = whileVisible(() => {
+      void load();
+      const t = setInterval(() => void load(), 30_000);
+      return () => clearInterval(t);
+    });
     return () => {
       alive = false;
-      clearInterval(t);
+      end();
       stopPriceStream();
     };
   }, []);

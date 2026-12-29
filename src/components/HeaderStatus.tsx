@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import type { StatusResponse } from "@/lib/types";
+import { whileVisible } from "@/lib/visible";
 import { utc } from "./ui";
 
 export function HeaderStatus() {
@@ -18,11 +19,17 @@ export function HeaderStatus() {
         /* keep last known state */
       }
     };
-    void load();
-    const t = setInterval(load, 20_000);
+    const end = whileVisible(() => {
+      void load();
+      const t = setInterval(load, 30_000);
+      return () => clearInterval(t);
+    });
+    // A free server falls asleep fifteen minutes after its last request. A page left open in the background still wants its scans.
+    const t = setInterval(() => document.hidden && void fetch("/api/health?brief=1", { cache: "no-store" }).catch(() => undefined), 10 * 60_000);
     const c = setInterval(() => setClock(new Date().toISOString().slice(11, 19) + " UTC"), 1000);
     return () => {
       alive = false;
+      end();
       clearInterval(t);
       clearInterval(c);
     };

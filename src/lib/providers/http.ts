@@ -1,5 +1,7 @@
 /** Minimal JSON HTTP client with token-bucket rate limiting, retries, timeouts and pauses the exchange asks for. */
 
+import { counters } from "@/lib/metrics";
+
 type Bucket = { tokens: number; last: number; max: number; refilPerSec: number };
 // Next.js loads this module once per bundle. The exchange counts all of them together, so they share one record.
 const shared = globalThis as typeof globalThis & { __httpBuckets?: Map<string, Bucket>; __httpLimits?: Map<string, Limit> };
@@ -114,6 +116,7 @@ export async function fetchJson<T>(opts: FetchOptions): Promise<T> {
     await respectLimit(group);
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? 20_000);
+    counters.requests++;
     try {
       const res = await fetch(url.toString(), {
         signal: controller.signal,
@@ -130,6 +133,7 @@ export async function fetchJson<T>(opts: FetchOptions): Promise<T> {
           // Requests that were already on their way get the same answer; it counts once.
           if (limit.pausedUntil <= Date.now()) limit.hits++;
           limit.pausedUntil = Math.max(limit.pausedUntil, Date.now() + pause);
+          counters.rateLimited++;
           throw new RateLimitedError(group, limit.pausedUntil);
         }
         const err = new Error(
@@ -154,6 +158,7 @@ export async function fetchJson<T>(opts: FetchOptions): Promise<T> {
       return JSON.parse(text) as T;
     } catch (err) {
       lastErr = err;
+      counters.requestFailures++;
       if (err instanceof RateLimitedError) {
         // The next round waits the pause out.
         if (err.retryAt - Date.now() > WAIT_OUT_MS || attempt === retries) throw err;

@@ -8,11 +8,12 @@
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
     "db:push": "drizzle-kit push",
-    "test": "npm run test:strategy && npm run test:indicators && npm run test:agents && npm run test:data",
+    "test": "npm run test:strategy && npm run test:indicators && npm run test:agents && npm run test:data && npm run test:infra",
     "test:strategy": "tsx tests/strategy.test.mts",
     "test:indicators": "tsx tests/indicators.test.mts",
     "test:agents": "tsx tests/agents.test.mts",
     "test:data": "tsx tests/data.test.mts",
+    "test:infra": "tsx tests/infra.test.mts",
     "test:e2e": "tsx tests/e2e.test.mts",
     "test:scanner": "tsx tests/v3.test.mts",
     "test:integration": "tsx tests/integration.test.mts"

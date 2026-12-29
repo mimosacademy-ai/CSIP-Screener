@@ -11,7 +11,7 @@ import { ago, Side, Stance, utc, words } from "./ui";
 type Centre = Json<Awaited<ReturnType<typeof agentCentre>>>;
 
 export function AgentsView() {
-  const { data, error } = useApi<Centre>("/api/agents", 3_000);
+  const { data, error } = useApi<Centre>("/api/agents", 10_000);
   const [now, setNow] = useState(0);
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), 1000);

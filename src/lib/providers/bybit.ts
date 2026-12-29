@@ -116,13 +116,7 @@ async function listInstruments(): Promise<InstrumentInfo[]> {
 }
 
 async function listTickers(): Promise<Ticker[]> {
-  const res = await fetchJson<TickersResponse>({
-    host: HOST,
-    path: "/v5/market/tickers",
-    query: { category: "linear" },
-    rateLimitPerSecond: 8,
-  });
-  if (res.retCode !== 0) throw new Error(`Bybit tickers error: ${res.retMsg}`);
+  const res = await allTickers();
   const ts = Date.now();
   return res.result.list.map((t) => ({
     symbol: t.symbol,
@@ -209,8 +203,12 @@ async function tickers(symbol?: string): Promise<TickersResponse> {
   return res;
 }
 
+/** Prices and spreads come in one answer. Asked for together, it is downloaded once. */
+let asking: Promise<TickersResponse> | null = null;
+const allTickers = () => (asking ??= tickers().finally(() => (asking = null)));
+
 async function listSpreads(): Promise<Map<string, number>> {
-  const { result } = await tickers();
+  const { result } = await allTickers();
   return new Map(
     result.list.flatMap((t): Array<[string, number]> => {
       const spread = spreadPct(Number(t.bid1Price), Number(t.ask1Price));

@@ -11,6 +11,7 @@ const LINKS = [
   ["/screener", "Screener"],
   ["/backtest", "Backtest"],
   ["/history", "History"],
+  ["/system", "System"],
   ["/settings", "Settings"],
   ["/mcp", "MCP tools"],
 ] as const;

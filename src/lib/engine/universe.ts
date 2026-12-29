@@ -3,7 +3,7 @@
  * 24-hour turnover. Derived live from the exchange; nothing is hardcoded.
  * Excludes non-tradable / suspended contracts and pre-listing instruments.
  */
-import { desc, eq, inArray, lt, notInArray } from "drizzle-orm";
+import { desc, eq, inArray, lt, notInArray, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { instruments } from "@/db/schema";
 import { getProvider } from "@/lib/providers";
@@ -28,6 +28,17 @@ export type UniverseRow = {
   historyOk: boolean;
 };
 
+/** Contract details are megabytes of text that rarely change, so they are read every ten minutes and not on every scan. */
+const CONTRACTS_MS = 10 * 60_000;
+const g = globalThis as typeof globalThis & { __contracts?: { provider: string; at: number; infos: InstrumentInfo[] } };
+async function contracts(provider: Awaited<ReturnType<typeof getProvider>>): Promise<InstrumentInfo[]> {
+  const known = g.__contracts;
+  if (known?.provider === provider.id && Date.now() - known.at < CONTRACTS_MS) return known.infos;
+  const infos = await provider.listInstruments();
+  if (infos.length) g.__contracts = { provider: provider.id, at: Date.now(), infos };
+  return infos;
+}
+
 export async function refreshUniverse(settings: AppSettings): Promise<{
   rows: UniverseRow[];
   provider: string;
@@ -37,7 +48,7 @@ export async function refreshUniverse(settings: AppSettings): Promise<{
 }> {
   const provider = await getProvider();
   // Without spreads the list still loads; the risk manager then checks each setup's own order book.
-  const [infos, tickers, spreads] = await Promise.all([provider.listInstruments(), provider.listTickers(), provider.listSpreads?.().catch(() => null) ?? null]);
+  const [infos, tickers, spreads] = await Promise.all([contracts(provider), provider.listTickers(), provider.listSpreads?.().catch(() => null) ?? null]);
   const tickerMap = new Map<string, Ticker>(tickers.map((t) => [t.symbol, t]));
 
   const excluded = { nonTradable: 0, quoteMismatch: 0, lowTurnover: 0, missingTicker: 0, otherMarket: 0, wideSpread: 0, bigMove: 0, newListing: 0 };
@@ -121,43 +132,26 @@ export async function refreshUniverse(settings: AppSettings): Promise<{
   if (rows.length) {
     // Pairs that dropped out keep their row but lose their rank, or the backtest would still pick them.
     await db.update(instruments).set({ rank: 9999 }).where(notInArray(instruments.symbol, rows.map((r) => r.symbol)));
-    for (const r of rows) {
-      await db
-        .insert(instruments)
-        .values({
-          symbol: r.symbol,
-          provider: r.provider,
-          exchange: r.exchange,
-          baseCoin: r.baseCoin,
-          quoteCoin: "USDT",
-          tickSize: r.tickSize,
-          pricePrecision: r.pricePrecision,
-          status: r.status,
-          turnover24h: r.turnover24h,
-          volume24h: r.volume24h,
-          lastPrice: r.lastPrice,
-          priceChangePct24h: r.priceChangePct24h,
-          rank: r.rank,
-          historyOk: r.historyOk,
-          updatedAt: new Date(),
-        })
-        .onConflictDoUpdate({
-          target: instruments.symbol,
-          set: {
-            provider: r.provider,
-            exchange: r.exchange,
-            tickSize: r.tickSize,
-            pricePrecision: r.pricePrecision,
-            status: r.status,
-            turnover24h: r.turnover24h,
-            volume24h: r.volume24h,
-            lastPrice: r.lastPrice,
-            priceChangePct24h: r.priceChangePct24h,
-            rank: r.rank,
-            updatedAt: new Date(),
-          },
-        });
-    }
+    const updatedAt = new Date();
+    await db
+      .insert(instruments)
+      .values(rows.map((r) => ({ ...r, quoteCoin: "USDT", updatedAt })))
+      .onConflictDoUpdate({
+        target: instruments.symbol,
+        set: {
+          provider: sql`excluded.provider`,
+          exchange: sql`excluded.exchange`,
+          tickSize: sql`excluded.tick_size`,
+          pricePrecision: sql`excluded.price_precision`,
+          status: sql`excluded.status`,
+          turnover24h: sql`excluded.turnover_24h`,
+          volume24h: sql`excluded.volume_24h`,
+          lastPrice: sql`excluded.last_price`,
+          priceChangePct24h: sql`excluded.price_change_pct_24h`,
+          rank: sql`excluded.rank`,
+          updatedAt,
+        },
+      });
   }
 
   return { rows, provider: provider.id, totalInstruments: infos.length, totalTickers: tickers.length, excluded };

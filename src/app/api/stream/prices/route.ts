@@ -1,76 +1,35 @@
 import { getRegistry, getBinanceHealth, binanceTurnoverSource, probeBinance } from "@/lib/providers/registry";
 import { getSettings } from "@/lib/settings";
 import { binanceFutureSymbols } from "@/lib/providers/binance";
-import { startPriceHub, tickPriceHub, livePrices } from "@/lib/stream/priceHub";
+import { priceHubStats, startPriceHub, wantedPrices } from "@/lib/stream/priceHub";
+import { eventStream, nothingSent, priceFrame } from "@/lib/stream/feed";
 import { streamedSymbols } from "@/lib/engine/scheduler";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 export const maxDuration = 300;
 
-/**
- * Server-Sent Events stream of normalized live prices.
- * One connection per browser tab; the hub multiplexes a single exchange socket.
- */
+/** Prices reach the page at most this often. Signals are followed on the server and do not wait for it. */
+const EVERY_MS = 2_000;
+
+/** Live prices as server-sent events: a full set first, then the changes. The hub shares one exchange socket between all pages. */
 export async function GET(req: Request) {
-  const encoder = new TextEncoder();
   const settings = await getSettings();
+  startPriceHub(await streamedSymbols(settings.universeSize));
 
-  const symbols = await streamedSymbols(settings.universeSize);
-  const hub = startPriceHub(symbols);
-
-  const stream = new ReadableStream({
-    async start(controller) {
-      let closed = false;
-      const send = (obj: unknown) => {
-        if (closed) return;
-        try {
-          controller.enqueue(encoder.encode(`data: ${JSON.stringify(obj)}\n\n`));
-        } catch {
-          closed = true;
-        }
-      };
-
-      send({ type: "meta", provider: hub.provider, connected: hub.connected, staleThresholdMs: hub.staleThresholdMs });
-
-      let counter = 0;
-      const timer = setInterval(() => {
-        const stats = tickPriceHub();
-        if (counter % 10 === 0) {
-          send({ type: "meta", provider: stats.provider, connected: stats.connected, stats });
-        }
-        const now = Date.now();
-        const rows: Array<{ symbol: string; price: number; prevPrice: number; ts: number; provider: string }> = [];
-        const allowed = new Set(symbols);
-        for (const [symbol, point] of livePrices()) {
-          if (allowed.size && !allowed.has(symbol)) continue;
-          rows.push({ symbol, price: point.price, prevPrice: point.prevPrice, ts: point.updatedAt, provider: point.provider });
-        }
-        // Coalesced universe snapshot, emitted once per second (bounded payload).
-        if (rows.length) send({ type: "prices", rows, ts: now });
-        counter++;
-        if (counter > 1800) counter = 0;
-      }, 1000);
-
-      req.signal.addEventListener("abort", () => {
-        closed = true;
-        clearInterval(timer);
-        try {
-          controller.close();
-        } catch {
-          /* already closed */
-        }
-      });
-    },
-  });
-
-  return new Response(stream, {
-    headers: {
-      "content-type": "text/event-stream",
-      "cache-control": "no-cache, no-transform",
-      connection: "keep-alive",
-      "x-accel-buffering": "no",
-    },
+  return eventStream(req.signal, (send) => {
+    const sent = nothingSent();
+    let meta = "";
+    const push = () => {
+      const stats = priceHubStats();
+      const text = JSON.stringify({ type: "meta", provider: stats.provider, connected: stats.connected });
+      if (text !== meta) send((meta = text));
+      const frame = priceFrame(sent, wantedPrices(), stats.provider, Date.now(), stats.staleThresholdMs);
+      if (frame) send(JSON.stringify(frame));
+    };
+    push();
+    const timer = setInterval(push, EVERY_MS);
+    return () => clearInterval(timer);
   });
 }
 

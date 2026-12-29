@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { whileVisible } from "./visible";
 
 /** A value after its trip through JSON: dates arrive as text. */
 export type Json<T> = T extends Date ? string : T extends Array<infer U> ? Array<Json<U>> : T extends object ? { [K in keyof T]: Json<T[K]> } : T;
@@ -20,12 +21,15 @@ export function useApi<T>(url: string | null, everyMs = 0): { data: T | null; er
     }
   }, [url]);
   useEffect(() => {
-    const first = setTimeout(() => void reload(), 0);
-    const t = everyMs ? setInterval(() => void reload(), everyMs) : undefined;
-    return () => {
-      clearTimeout(first);
-      clearInterval(t);
-    };
+    // Read again on return to the page, so what is on screen is never from before it was left.
+    return whileVisible(() => {
+      const first = setTimeout(() => void reload(), 0);
+      const t = everyMs ? setInterval(() => void reload(), everyMs) : undefined;
+      return () => {
+        clearTimeout(first);
+        clearInterval(t);
+      };
+    });
   }, [reload, everyMs]);
   return { data: state.url === url ? state.data : null, error: state.url === url ? state.error : null, reload, at: state.url === url ? state.at : 0 };
 }

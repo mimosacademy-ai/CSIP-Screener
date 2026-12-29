@@ -4,14 +4,13 @@
  * (closeTimeMs <= now), so an incomplete HTF bar can never produce a signal.
  */
 import { TF_LABEL, type Direction, type Timeframe } from "@/lib/config";
-import { analyzeTimeframe, type TfAnalysis } from "@/lib/indicators";
 import { getCandles } from "./candles";
 import { regimeOf, type Regime } from "./regime";
 import { buildSeries, emaSideAt, readLeg, type LegState } from "./confluence";
 import type { AppSettings } from "@/lib/config";
+import { frameOf, type FrameAnalysis } from "./frame";
 
-/** Snapshot of one frame plus what the strategy needs from it. */
-export type FrameAnalysis = TfAnalysis & { legs: Record<Direction, LegState>; emaSide: number; regime: Regime };
+export type { FrameAnalysis };
 
 export type MtfMatrixRow = {
   tf: Timeframe;
@@ -84,25 +83,7 @@ export async function analyzeMultiTimeframe(
     }
     let a: FrameAnalysis;
     try {
-      const series = buildSeries(res.candles, settings);
-      const last = res.candles.length - 1;
-      const snapshot = analyzeTimeframe({
-        tf,
-        candles: res.candles,
-        smc: { ...settings.smc, emaLength: settings.emaPeriod, tp1Atr: 1, tp2Atr: 2, tp3Atr: 3 },
-        vuManChu: settings.vuManChu,
-        asi: settings.asi,
-        macd: { ...settings.macd, signalMa: "sma" },
-        atrPeriod: settings.atrPeriod,
-        emaPeriod: settings.emaPeriod,
-      });
-      a = {
-        ...snapshot,
-        legs: { LONG: readLeg(series, last, "LONG", settings), SHORT: readLeg(series, last, "SHORT", settings) },
-        emaSide: emaSideAt(series, last, settings.confluence.emaWarmupBars),
-        regime: "UNKNOWN",
-      };
-      a.regime = regimeOf(a.legs.LONG.features);
+      a = frameOf(res.provider, symbol, tf, res.candles, settings);
     } catch (err) {
       failures.push(`${tf}: indicator error ${(err as Error).message}`);
       continue;

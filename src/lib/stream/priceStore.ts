@@ -8,6 +8,8 @@
  * only re-renders the rows that actually changed.
  */
 import { useSyncExternalStore } from "react";
+import { whileVisible } from "@/lib/visible";
+import type { PriceFrame } from "./feed";
 
 export type LivePrice = {
   symbol: string;
@@ -65,6 +67,33 @@ function state(): State {
 
 const STALE_MS = 30_000;
 
+/** Applies one frame. Pairs it does not mention are confirmed as unchanged, except the ones listed as old. */
+export function applyFrame(prices: Map<string, LivePrice>, frame: PriceFrame, now: number, dirty: Set<string>) {
+  const old = new Set(frame.old);
+  for (const [symbol, price] of frame.rows) {
+    const cur = prices.get(symbol);
+    const prevPrice = cur?.price ?? price;
+    const direction = price > prevPrice ? "UP" : price < prevPrice ? "DOWN" : (cur?.direction ?? "FLAT");
+    prices.set(symbol, { symbol, price, prevPrice, direction, updatedAt: old.has(symbol) ? now - STALE_MS - 1 : now, provider: frame.provider, stale: old.has(symbol), changePct24h: cur?.changePct24h ?? null });
+    dirty.add(symbol);
+  }
+  for (const [symbol, p] of prices) {
+    if (p.provider !== frame.provider) {
+      prices.delete(symbol); // another exchange's price
+      dirty.add(symbol);
+    } else if (old.has(symbol)) {
+      if (p.stale) continue;
+      prices.set(symbol, { ...p, stale: true, updatedAt: Math.min(p.updatedAt, now - STALE_MS - 1) });
+      dirty.add(symbol);
+    } else {
+      p.updatedAt = now;
+      if (!p.stale) continue;
+      prices.set(symbol, { ...p, stale: false });
+      dirty.add(symbol);
+    }
+  }
+}
+
 function notify(dirty: Set<string>) {
   const s = state();
   s.snapshot++;
@@ -76,9 +105,23 @@ let es: EventSource | null = null;
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 let backoff = 1000;
 let staleTimer: ReturnType<typeof setInterval> | null = null;
+let endWatch: (() => void) | null = null;
 
+/** Opens the stream while the page can be seen. */
 export function startPriceStream() {
-  if (typeof window === "undefined") return;
+  if (typeof window === "undefined" || endWatch) return;
+  endWatch = whileVisible(() => {
+    openStream();
+    return closeStream;
+  });
+}
+
+export function stopPriceStream() {
+  endWatch?.();
+  endWatch = null;
+}
+
+function openStream() {
   if (es) return;
   const s = state();
   const open = () => {
@@ -90,40 +133,17 @@ export function startPriceStream() {
     };
     es.onmessage = (ev) => {
       try {
-        const payload = JSON.parse(ev.data) as {
-          type: "meta" | "prices";
-          provider?: string;
-          connected?: boolean;
-          rows?: Array<{ symbol: string; price: number; prevPrice?: number; ts: number; provider: string }>;
-        };
+        const payload = JSON.parse(ev.data) as { type: "meta"; provider: string; connected: boolean } | PriceFrame;
         const dirty = new Set<string>();
         if (payload.type === "meta") {
-          s.meta.connected = payload.connected ?? s.meta.connected;
-          if (payload.provider) s.meta.provider = payload.provider;
-        } else if (payload.rows?.length) {
+          s.meta.connected = payload.connected;
+          s.meta.provider = payload.provider;
+        } else {
+          applyFrame(s.prices, payload, Date.now(), dirty);
           s.meta.lastMessageAt = Date.now();
           s.meta.connected = true;
-          s.meta.messages += payload.rows.length;
-          if (payload.provider) s.meta.provider = payload.provider;
-          const now = Date.now();
-          for (const r of payload.rows) {
-            const cur = s.prices.get(r.symbol);
-            const prev = cur ? cur.price : (r.prevPrice ?? r.price);
-            const changed = !cur || cur.price !== r.price;
-            const direction: LivePrice["direction"] =
-              !changed ? (cur?.direction ?? "FLAT") : r.price > prev ? "UP" : r.price < prev ? "DOWN" : "FLAT";
-            s.prices.set(r.symbol, {
-              symbol: r.symbol,
-              price: r.price,
-              prevPrice: prev,
-              direction,
-              updatedAt: r.ts || now,
-              provider: r.provider,
-              stale: now - (r.ts || now) > STALE_MS,
-              changePct24h: r.price !== undefined ? (cur?.changePct24h ?? null) : null,
-            });
-            if (changed) dirty.add(r.symbol);
-          }
+          s.meta.messages++;
+          s.meta.provider = payload.provider;
           s.meta.symbols = s.prices.size;
         }
         if (dirty.size || payload.type === "meta") notify(dirty);
@@ -154,7 +174,7 @@ export function startPriceStream() {
     for (const [k, v] of s.prices) {
       const isStale = now - v.updatedAt > STALE_MS;
       if (isStale !== v.stale) {
-        v.stale = isStale;
+        s.prices.set(k, { ...v, stale: isStale }); // a new object, or the row would not be drawn again
         dirty.add(k);
       }
       if (isStale) stale++;
@@ -167,7 +187,7 @@ export function startPriceStream() {
   }, 5000);
 }
 
-export function stopPriceStream() {
+function closeStream() {
   if (es) {
     es.close();
     es = null;

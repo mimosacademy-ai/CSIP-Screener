@@ -12,6 +12,14 @@ const BUILTIN_IDS: PresetId[] = ["scalper", "intraday", "swing"];
 let activePreset: PresetId | "custom" = "scalper";
 let activeConfig: PresetConfig = PRESETS.scalper;
 
+/** Shared by every copy of this module, so a change made through one is seen by all. */
+type Loaded = { at: number; id: PresetId | "custom"; config: PresetConfig };
+const g = globalThis as typeof globalThis & { __presetsSeeded?: boolean; __activePreset?: Loaded | null };
+const TTL_MS = 5_000;
+export const forgetActivePreset = () => {
+  g.__activePreset = null;
+};
+
 export function presetDefinitions(): PresetConfig[] {
   return Object.values(PRESETS);
 }
@@ -59,6 +67,7 @@ export async function getEffectiveSettings(): Promise<typeof DEFAULT_SETTINGS> {
 
 /** Loads presets from the database, seeding built-ins on first run. */
 export async function ensurePresetsSeeded(): Promise<void> {
+  if (g.__presetsSeeded) return;
   for (const p of Object.values(PRESETS)) {
     await db
       .insert(tradingPresets)
@@ -76,6 +85,7 @@ export async function ensurePresetsSeeded(): Promise<void> {
         setWhere: sql`${tradingPresets.version} < ${p.version}`,
       });
   }
+  g.__presetsSeeded = true;
 }
 
 export async function setActivePreset(id: PresetId | "custom", config?: Partial<PresetConfig>): Promise<PresetConfig> {
@@ -115,6 +125,7 @@ export async function setActivePreset(id: PresetId | "custom", config?: Partial<
   }
   activePreset = id;
   activeConfig = next;
+  forgetActivePreset();
   // Persist the preset's risk profile into the engine settings so the stored
   // configuration never contradicts the active preset (a previous version left
   // stale scalper TP multiples in app_settings while intraday was active).
@@ -136,14 +147,23 @@ export async function setActivePreset(id: PresetId | "custom", config?: Partial<
 }
 
 export async function loadActivePreset(): Promise<PresetConfig> {
+  const known = g.__activePreset;
+  if (known && Date.now() - known.at < TTL_MS) {
+    activePreset = known.id;
+    return (activeConfig = known.config);
+  }
   await ensurePresetsSeeded();
   const rows = await db.select().from(tradingPresets).where(eq(tradingPresets.active, true)).limit(1);
-  if (!rows.length) return activeConfig;
+  if (!rows.length) {
+    g.__presetsSeeded = false; // emptied from outside: seed again next time
+    return activeConfig;
+  }
   const row = rows[0];
   const cfg = row.configuration as unknown as PresetConfig;
   if (!cfg || typeof cfg !== "object") return activeConfig;
   activeConfig = cfg;
   activePreset = isPresetId(row.id) ? row.id : "custom";
+  g.__activePreset = { at: Date.now(), id: activePreset, config: cfg };
   return activeConfig;
 }
 
@@ -168,6 +188,7 @@ export async function resetPreset(id: PresetId) {
     .set({ configuration: PRESETS[id] as unknown as Record<string, unknown>, version: PRESETS[id].version, updatedAt: new Date() })
     .where(eq(tradingPresets.id, id));
   if (activePreset === id) activeConfig = PRESETS[id];
+  forgetActivePreset();
   return PRESETS[id];
 }
 

@@ -9,7 +9,7 @@
  * together with their live order book. Only a setup the panel approves is published.
  *
  * Performance rules honoured here:
- *  - cached MTF results are reused when the underlying candles have not changed
+ *  - a reading is reused while neither its candles nor the settings changed (frame.ts)
  *  - higher-timeframe context (1D / 4H / 1H) is fetched once per pair and shared
  *    by all three tasks for that pair
  *  - entry validity is evaluated with the live price, never by re-running indicators
@@ -37,6 +37,7 @@ import { fmtPrice } from "./confluence";
 import { MAX_RISK_PCT, type AccountState } from "@/lib/agents/risk";
 import type { Snapshot } from "@/lib/agents/types";
 import { log } from "@/lib/health";
+import { recordSignalLatency } from "@/lib/metrics";
 import type { MarketFlow } from "@/lib/providers/flow";
 import { buildSnapshot, consider, expireCandidates, marketView } from "./candidates";
 import { advance, statesOf } from "./lifecycle";
@@ -187,14 +188,13 @@ async function scanOnce(opts: ScanOptions): Promise<V3ScanSummary> {
   // (900 UPDATE round trips for 150 pairs) dominated the scan wall time. The live
   // monitor derives authoritative counters from scan_tasks regardless.
   const pendingTaskRows: Array<typeof scanTasks.$inferInsert> = [];
+  const higherFrames: Array<typeof tfAnalyses.$inferInsert> = [];
   let lastJobPublishAt = 0;
-  let resultsSinceFlush = 0;
 
   const bump = (symbol: string, tf: string, patch: Partial<typeof scanTasks.$inferInsert> & { ok: boolean; error?: string; cached?: boolean }) => {
     completedTasks++;
     if (patch.ok) successfulTasks++;
     else failedTasks++;
-    resultsSinceFlush++;
     pendingTaskRows.push({
       scanJobId: job.id,
       symbol,
@@ -215,26 +215,27 @@ async function scanOnce(opts: ScanOptions): Promise<V3ScanSummary> {
   const flushTasks = async (force = false) => {
     if (!pendingTaskRows.length) return;
     const due = Date.now() - lastJobPublishAt >= 2000;
-    if (!force && !due && resultsSinceFlush < 3) return;
+    if (!force && !due) return;
     const batch = pendingTaskRows.splice(0, pendingTaskRows.length);
-    resultsSinceFlush = 0;
-    for (const r of batch) {
-      await db
-        .update(scanTasks)
-        .set({
-          status: r.status,
-          signalAction: r.signalAction,
-          score: r.score,
-          rating: r.rating,
-          entryStatus: r.entryStatus,
-          detail: r.detail,
-          cached: r.cached,
-          durationMs: r.durationMs,
-          errorMessage: r.errorMessage,
-          completedAt: r.completedAt,
-        })
-        .where(and(eq(scanTasks.scanJobId, job.id), eq(scanTasks.symbol, r.symbol!), eq(scanTasks.timeframe, r.timeframe!)));
-    }
+    // The rows exist already, so this only ever updates them: one statement however many there are.
+    await db
+      .insert(scanTasks)
+      .values(batch)
+      .onConflictDoUpdate({
+        target: [scanTasks.scanJobId, scanTasks.symbol, scanTasks.timeframe],
+        set: {
+          status: sql`excluded.status`,
+          signalAction: sql`excluded.signal_action`,
+          score: sql`excluded.score`,
+          rating: sql`excluded.rating`,
+          entryStatus: sql`excluded.entry_status`,
+          detail: sql`excluded.detail`,
+          cached: sql`excluded.cached`,
+          durationMs: sql`excluded.duration_ms`,
+          errorMessage: sql`excluded.error_message`,
+          completedAt: sql`excluded.completed_at`,
+        },
+      });
     if (force || due) {
       lastJobPublishAt = Date.now();
       await db
@@ -274,7 +275,7 @@ async function scanOnce(opts: ScanOptions): Promise<V3ScanSummary> {
 
     const ctx: SignalContext = { row, mtf, settings, preset, provider: mtf.provider || provider };
     let pairHadError = false;
-    await storeHigherFrames(row.symbol, mtf);
+    higherFrames.push(...newHigherFrames(row.symbol, mtf));
     if (mtf.rows.length) scannedOk.push(row.symbol);
 
     for (const tf of signalTfs) {
@@ -313,6 +314,7 @@ async function scanOnce(opts: ScanOptions): Promise<V3ScanSummary> {
   });
 
   await flushTasks(true);
+  await storeHigherFrames(higherFrames);
   found.sort((a, b) => Number(b.rec.setup) - Number(a.rec.setup) || b.rec.score - a.rec.score || a.ctx.row.rank - b.ctx.row.rank);
   for (const f of found.slice(0, settings.agents.maxCandidates)) {
     try {
@@ -452,10 +454,19 @@ function checklist(c: CandidateEvaluation) {
   };
 }
 
-/** Keeps the 1D and 4H readings the market matrix shows. */
-async function storeHigherFrames(symbol: string, mtf: MtfResult) {
-  const rows = mtf.rows
-    .filter((r) => r.tf === "1d" || r.tf === "4h")
+/** The 1D and 4H readings already stored. An unchanged reading is the same object. */
+const globalForStored = globalThis as typeof globalThis & { __storedFrames?: WeakSet<object> };
+const storedFrames = (globalForStored.__storedFrames ??= new WeakSet());
+
+/** The 1D and 4H readings that changed since they were last stored. */
+function newHigherFrames(symbol: string, mtf: MtfResult): Array<typeof tfAnalyses.$inferInsert> {
+  return mtf.rows
+    .filter((r) => {
+      const analysis = mtf.analyses[r.tf];
+      if ((r.tf !== "1d" && r.tf !== "4h") || storedFrames.has(analysis)) return false;
+      storedFrames.add(analysis);
+      return true;
+    })
     .map((r) => ({
       symbol,
       tf: r.tf,
@@ -465,6 +476,9 @@ async function storeHigherFrames(symbol: string, mtf: MtfResult) {
       indicators: { ema200: r.ema200, smc: r.smc, vuManChu: r.vuManChu, asi: r.asi, macd: r.macd, atr: r.atr },
       provider: mtf.provider,
     }));
+}
+
+async function storeHigherFrames(rows: Array<typeof tfAnalyses.$inferInsert>) {
   if (!rows.length) return;
   await db
     .insert(tfAnalyses)
@@ -589,6 +603,7 @@ export async function publishSignal(ctx: SignalContext, rec: CandidateEvaluation
     return made;
   });
   if (!inserted.length) return "PUBLISHED";
+  recordSignalLatency(Date.now() - confirmedMs);
 
   await storeIndicatorSnapshots(id, analysis, rec, settings.strategyVersion);
   if (settings.alerts.enabled && rec.score >= settings.minScore) {

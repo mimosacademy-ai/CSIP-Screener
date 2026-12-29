@@ -1,4 +1,5 @@
 /** Reads shared by the dashboard and the MCP tools. Everything comes from stored records or live market state. */
+import { counters, coverage } from "@/lib/metrics";
 import { and, asc, desc, eq, gte, inArray, isNull, or, sql, type SQL } from "drizzle-orm";
 import { CLAUDE_MODEL, claudeConfigured, spentToday } from "@/lib/agents/claude";
 import { agentActivity } from "@/lib/agents/panel";
@@ -289,8 +290,24 @@ export async function learning() {
 }
 
 export async function systemHealth() {
-  const [reg, fresh, schedule, events] = await Promise.all([getRegistry(), freshness(), scheduleInfo(), db.select().from(healthEvents).orderBy(desc(healthEvents.id)).limit(20)]);
+  const asked = Date.now();
+  await db.execute(sql`select 1`);
+  const databaseMs = Date.now() - asked;
+  const day = 86_400_000;
+  const [reg, fresh, schedule, events, [scans]] = await Promise.all([
+    getRegistry(), freshness(), scheduleInfo(), db.select().from(healthEvents).orderBy(desc(healthEvents.id)).limit(20),
+    db.select({
+      good: sql<number>`count(*) filter (where ${scanJobs.status} in ('COMPLETED', 'PARTIAL_FAILURE'))::int`,
+      failed: sql<number>`count(*) filter (where ${scanJobs.status} = 'FAILED')::int`,
+      medianMs: sql<number | null>`(percentile_cont(0.5) within group (order by ${scanJobs.durationMs}))::int`,
+      worstMs: sql<number | null>`max(${scanJobs.durationMs})`,
+    }).from(scanJobs).where(gte(scanJobs.startedAt, new Date(Date.now() - day))),
+  ]);
+  const { signalLatencyMs, startedAt, ...count } = counters;
   return {
+    /** Of the last 24 hours. Low coverage means the server slept or was down: setups in that time were not seen. */
+    coverage: { ...coverage(scans.good, day, schedule.scanIntervalSeconds), failedScans: scans.failed, medianScanMs: scans.medianMs, slowestScanMs: scans.worstMs, lastScanMs: schedule.lastScanDurationMs },
+    process: { upSince: new Date(startedAt).toISOString(), memoryMb: Math.round(process.memoryUsage().rss / 1e6), databaseMs, ...count, signalLatencyMs: signalLatencyMs.at(-1) ?? null },
     freshness: fresh, components: healthNow(), exchange: { active: reg.active.id, status: reg.activeStatus, failover: reg.failover, reports: reg.reports }, prices: priceHubStats(),
     scheduler: { running: schedule.schedulerRunning, scanning: schedule.scanning, lastScanStatus: schedule.lastScanStatus, lastScanError: schedule.lastScanError, nextScanAt: schedule.nextScanAt },
     events, mode: "SIGNALS_AND_PAPER_ONLY",

@@ -147,6 +147,12 @@ export function livePrices(): Map<string, LivePricePoint> {
   return hub().prices;
 }
 
+/** The prices of the pairs that are followed now. An exchange may push many more. */
+export function wantedPrices(): Map<string, LivePricePoint> {
+  const h = hub();
+  return new Map([...h.desired].flatMap((s) => (h.prices.has(s) ? [[s, h.prices.get(s)!] as const] : [])));
+}
+
 export function priceHubStats() {
   const h = hub();
   const now = Date.now();
