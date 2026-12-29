@@ -148,9 +148,9 @@ export async function getCandles(
   const interval = TF_MS[tf];
   const newestExpected = latestClosedOpenTime(tf, now);
 
-  if (!opts.refreshFromApi) {
-    const cached = memCache.get(key);
-    if (cached && cached.candles.length && cached.candles[cached.candles.length - 1].openTimeMs >= newestExpected) {
+  const cached = opts.refreshFromApi ? undefined : memCache.get(key);
+  if (cached) {
+    if (cached.candles.length && cached.candles[cached.candles.length - 1].openTimeMs >= newestExpected) {
       const closed = dropUnclosed(cached.candles);
       return {
         candles: closed,
@@ -165,7 +165,8 @@ export async function getCandles(
   }
 
   const apiCalls = 0;
-  let dbRows = await readDb(symbol, tf, limit, provider.id);
+  // When a candle closes, only that one is new. The rest is still in memory, so it is not read from the database again.
+  let dbRows = cached && cached.candles.length >= limit ? dropUnclosed(cached.candles) : await readDb(symbol, tf, limit, provider.id);
   // A hole larger than one request can fill would leave a gap in the series.
   if (dbRows.length && (now - dbRows[dbRows.length - 1].openTimeMs) / interval > limit) dbRows = [];
   // A hole in the stored series is filled by asking for the whole series again.

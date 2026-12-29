@@ -13,9 +13,9 @@ let activePreset: PresetId | "custom" = "scalper";
 let activeConfig: PresetConfig = PRESETS.scalper;
 
 /** Shared by every copy of this module, so a change made through one is seen by all. */
+const TTL_MS = 60_000;
 type Loaded = { at: number; id: PresetId | "custom"; config: PresetConfig };
 const g = globalThis as typeof globalThis & { __presetsSeeded?: boolean; __activePreset?: Loaded | null };
-const TTL_MS = 5_000;
 export const forgetActivePreset = () => {
   g.__activePreset = null;
 };

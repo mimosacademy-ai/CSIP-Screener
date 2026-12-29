@@ -7,7 +7,8 @@ const SETTINGS_KEY = "platform";
 
 /** On globalThis: a change saved through one bundle must be seen by the scanner in another. */
 const g = globalThis as typeof globalThis & { __settings?: { value: AppSettings; at: number } | null; __activePreset?: unknown };
-const TTL_MS = 5_000;
+/** Every save clears what is held, so this only bounds how long a change made outside the app goes unseen. */
+const TTL_MS = 60_000;
 
 function deepMerge<T>(base: T, patch: unknown): T {
   if (patch === null || patch === undefined) return base;

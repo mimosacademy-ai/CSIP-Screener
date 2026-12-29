@@ -36,6 +36,8 @@ import { getCandles } from "./candles";
 import { fmtPrice } from "./confluence";
 import { MAX_RISK_PCT, type AccountState } from "@/lib/agents/risk";
 import type { Snapshot } from "@/lib/agents/types";
+import { signalLight, type SignalLight } from "@/db/light";
+import { forgetAnswers } from "@/lib/answers";
 import { log } from "@/lib/health";
 import { recordSignalLatency } from "@/lib/metrics";
 import type { MarketFlow } from "@/lib/providers/flow";
@@ -355,6 +357,7 @@ async function scanOnce(opts: ScanOptions): Promise<V3ScanSummary> {
       errorMessage: errors.length ? errors.slice(0, 20).map((e) => `${e.symbol}/${e.timeframe}: ${e.error}`).join("\n") : null,
     })
     .where(eq(scanJobs.id, job.id));
+  forgetAnswers();
 
   return {
     jobId: job.id,
@@ -691,7 +694,7 @@ async function storeIndicatorSnapshots(
  * Live monitoring
  * ------------------------------------------------------------------ */
 
-type SignalRecord = typeof signalsTable.$inferSelect;
+type SignalRecord = SignalLight;
 
 /** Longer than this without an update means price moves were missed. */
 const CATCH_UP_AFTER_MS = 90_000;
@@ -757,7 +760,7 @@ export function monitorEntryValidity(settings?: AppSettings): Promise<MonitorCou
 async function monitorOnce(settings?: AppSettings): Promise<MonitorCounts> {
   const s = settings ?? (await getEffectiveSettings());
   const cost = roundTripCostPct(s);
-  const open = await db.select().from(signalsTable).where(inArray(signalsTable.status, OPEN_SIGNAL_STATUSES));
+  const open = await db.select(signalLight).from(signalsTable).where(inArray(signalsTable.status, OPEN_SIGNAL_STATUSES));
   const counts = { checked: 0, changed: 0, noPrice: 0, errors: 0 };
   await followElsewhere(open);
   for (const sig of open) {
@@ -817,6 +820,7 @@ async function monitorOnce(settings?: AppSettings): Promise<MonitorCounts> {
       });
       if (!changed) continue;
       counts.changed++;
+      forgetAnswers();
       const a = alertFor(st);
       if (a && s.alerts.enabled) {
         await createAlert({

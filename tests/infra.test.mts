@@ -10,6 +10,7 @@ const { DEFAULT_SETTINGS } = await import("../src/lib/config");
 const { counters, coverage } = await import("../src/lib/metrics");
 const { eventStream, nothingSent, priceFrame, sharedFeed } = await import("../src/lib/stream/feed");
 const { applyFrame } = await import("../src/lib/stream/priceStore");
+const { forgetAnswers, sharedAnswer } = await import("../src/lib/answers");
 const { whileVisible } = await import("../src/lib/visible");
 
 let passed = 0, failed = 0;
@@ -123,6 +124,20 @@ console.log("One reading for all pages");
   const chunk = new TextDecoder().decode((await reader.read()).value);
   abort.abort();
   check("a stream is well formed and ends once", chunk === 'event: progress\ndata: {"a":1}\n\n' && (await reader.read()).done === true && ended === 1, [chunk, ended]);
+}
+
+console.log("Shared answers");
+{
+  let works = 0;
+  const T = 1_000_000;
+  const ask = (at: number, fail = false) => sharedAnswer("q", async () => { works++; if (fail) throw new Error("down"); return works; }, at);
+  const many = await Promise.all(Array.from({ length: 20 }, () => ask(T)));
+  check("twenty pages at once are one piece of work", works === 1 && many.every((v) => v === 1));
+  check("after five seconds it is done again", (await ask(T + 4_999)) === 1 && (await ask(T + 5_000)) === 2);
+  forgetAnswers();
+  check("a finished scan makes the next answer new", (await ask(T + 5_001)) === 3);
+  await ask(T + 20_000, true).catch(() => null);
+  check("a failure is not kept", (await ask(T + 20_001)) === 5);
 }
 
 console.log("Background tabs");

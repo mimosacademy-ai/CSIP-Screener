@@ -112,7 +112,7 @@ export async function ensureBaseVersion(): Promise<void> {
 }
 
 export async function activeVersion(): Promise<{ id: string; params: Params }> {
-  if (g.__activeVersion && Date.now() - g.__activeVersion.at < 5_000) return g.__activeVersion;
+  if (g.__activeVersion && Date.now() - g.__activeVersion.at < 60_000) return g.__activeVersion;
   await ensureBaseVersion();
   const [row] = await db.select().from(strategyVersions).where(eq(strategyVersions.stage, "ACTIVE")).orderBy(desc(strategyVersions.activatedAt)).limit(1);
   g.__activeVersion = { id: row?.id ?? STRATEGY_VERSION, params: checkParams(row?.params ?? {}).params, at: Date.now() };

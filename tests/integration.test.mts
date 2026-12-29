@@ -48,6 +48,19 @@ for (const tf of ["15m", "1h", "4h", "1d"] as const) {
 }
 const again = await getCandles(symbol, "1h", 499);
 check("a repeat read makes no exchange request", again.apiCalls === 0, again.apiCalls);
+{
+  // As if the newest candle had closed a moment ago. A mark on an old candle shows where the rest came from.
+  const cache = (globalThis as unknown as { __candleCache: Map<string, { candles: Array<{ openTimeMs: number; volume: number }> }> }).__candleCache;
+  const held = [...cache].find(([k]) => k.endsWith(`:${symbol}:1h:499`))![1];
+  const older = again.candles[0].openTimeMs - TF_MS["1h"];
+  held.candles = [{ ...again.candles[0], openTimeMs: older }, ...again.candles.slice(0, -1).map((c, i) => (i === 100 ? { ...c, volume: -1 } : c))];
+  const next = await getCandles(symbol, "1h", 499);
+  check("a new candle is added to the ones in memory", next.apiCalls === 1 && next.gaps === 0 && !next.stale && next.candles.length === 499 && next.candles.some((c) => c.volume === -1) && next.candles.at(-1)!.openTimeMs === again.candles.at(-1)!.openTimeMs, [next.apiCalls, next.candles.length]);
+  held.candles = again.candles.filter((_, i) => i !== 200);
+  cache.forEach((v) => { if (v.candles.some((c) => c.volume === -1)) v.candles = again.candles.filter((_, i) => i !== 200 && i !== 498); });
+  const healed = await getCandles(symbol, "1h", 499);
+  check("a hole in memory is filled again", healed.gaps === 0 && healed.candles.length === 499 && healed.candles.every((c) => c.volume >= 0), [healed.gaps, healed.candles.length]);
+}
 
 console.log("Live prices");
 setDesiredSymbols(uni.rows.map((r) => r.symbol));

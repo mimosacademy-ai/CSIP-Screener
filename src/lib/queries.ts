@@ -1,4 +1,5 @@
 /** Reads shared by the dashboard and the MCP tools. Everything comes from stored records or live market state. */
+import { signalLight } from "@/db/light";
 import { counters, coverage } from "@/lib/metrics";
 import { and, asc, desc, eq, gte, inArray, isNull, or, sql, type SQL } from "drizzle-orm";
 import { CLAUDE_MODEL, claudeConfigured, spentToday } from "@/lib/agents/claude";
@@ -109,7 +110,7 @@ export async function rankedSignals(filter: ListFilter = {}): Promise<RankedRow[
   if (filter.exchange) either(eq(signals.exchange, filter.exchange), eq(signalCandidates.exchange, filter.exchange));
   if (filter.tf) either(eq(signals.entryTf, filter.tf), eq(signalCandidates.tf, filter.tf));
   const rows = await db
-    .select({ sig: signals, c: signalCandidates, setup: sql<Snapshot["setup"] | null>`${marketSnapshots.data} -> 'setup'` })
+    .select({ sig: { ...signalLight, gates: signals.gates }, c: signalCandidates, setup: sql<Snapshot["setup"] | null>`${marketSnapshots.data} -> 'setup'` })
     .from(signals)
     .fullJoin(signalCandidates, eq(signalCandidates.signalId, signals.signalId))
     .leftJoin(marketSnapshots, eq(marketSnapshots.id, signalCandidates.snapshotId))

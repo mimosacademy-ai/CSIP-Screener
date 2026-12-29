@@ -5,8 +5,7 @@
  */
 import { TF_LABEL, type Direction, type Timeframe } from "@/lib/config";
 import { getCandles } from "./candles";
-import { regimeOf, type Regime } from "./regime";
-import { buildSeries, emaSideAt, readLeg, type LegState } from "./confluence";
+import type { LegState } from "./confluence";
 import type { AppSettings } from "@/lib/config";
 import { frameOf, type FrameAnalysis } from "./frame";
 
