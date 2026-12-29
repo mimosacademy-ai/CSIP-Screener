@@ -1,8 +1,9 @@
 "use client";
 
-/** One answer per signal for someone new to trading: go in, wait or leave it, with the money at stake. In Malay. */
+/** One answer per signal for someone new to trading: in the zone, wait or leave it, with the money at stake. In Malay. */
 import { useEffect, useState } from "react";
 import { positionSize } from "@/lib/engine/trade";
+import { evidenceMs } from "@/lib/evidence";
 import { decide, profitAtFirstTarget, timeLeft, type Verdict } from "@/lib/plain";
 import type { RankedRow } from "@/lib/queries";
 import { useApi } from "@/lib/useApi";
@@ -10,7 +11,7 @@ import { useAccount } from "./account";
 import { price } from "./ui";
 
 const usdt = (v: number) => `${v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USDT`;
-const TONE: Record<Verdict, string> = { "BOLEH MASUK": "go", TUNGGU: "wait", LANGKAU: "skip" };
+const TONE: Record<Verdict, string> = { "DALAM ZON": "go", TUNGGU: "wait", LANGKAU: "skip" };
 
 export type RankedResponse = { rows: RankedRow[]; freshness: { stale: boolean }; record: string };
 
@@ -39,6 +40,9 @@ export function DecisionCard({ row, readAt, stale, record, onOpen }: { row: Rank
 
   return (
     <article className={`decision ${TONE[d.verdict]}`} lang="ms" aria-label={`${coin} ${row.direction}`}>
+      <p className="unproven">
+        <strong>Belum terbukti untung.</strong> {evidenceMs(row.timeframe, row.strategyVersion)}
+      </p>
       <header>
         <p className="verdict">{d.verdict}</p>
         <p className="pair">

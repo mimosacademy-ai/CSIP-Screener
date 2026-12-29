@@ -46,6 +46,7 @@ import { advance, statesOf } from "./lifecycle";
 import { syncPaper } from "./paper";
 import { levelProblem, type PositionSize, roundTripCostPct, stepTrade, stopNow, type PriceBar, type TradeState } from "./trade";
 import { markHistoryOk, refreshUniverse, type UniverseRow } from "./universe";
+import { evidenceEn } from "@/lib/evidence";
 import { createAlert, type AlertType } from "./alerts";
 import { followElsewhere, livePrice, livePriceOn, takeRanges } from "@/lib/stream/priceHub";
 import { pooledMap } from "@/lib/providers/http";
@@ -615,7 +616,7 @@ export async function publishSignal(ctx: SignalContext, rec: CandidateEvaluation
     await createAlert({
       type: rec.rating === "A+" ? (direction === "LONG" ? "NEW_A_PLUS_LONG" : "NEW_A_PLUS_SHORT") : "NEW_SIGNAL",
       title: `${direction} ${row.symbol} ${tf.toUpperCase()}, score ${rec.score}`,
-      message: `Entry ${rec.entryZoneLow} to ${rec.entryZoneHigh}. Stop ${stop}. ${trail ? `Close half at TP1 ${rec.tp1}, then trail the rest by ${fmtPrice(trail)}.` : `TP ${rec.tp1} / ${rec.tp2} / ${rec.tp3}.`} ${preset.name} preset.`,
+      message: `Entry ${rec.entryZoneLow} to ${rec.entryZoneHigh}. Stop ${stop}. ${trail ? `Close half at TP1 ${rec.tp1}, then trail the rest by ${fmtPrice(trail)}.` : `TP ${rec.tp1} / ${rec.tp2} / ${rec.tp3}.`} ${preset.name} preset. ${evidenceEn(tf, settings.strategyVersion)}`,
       symbol: row.symbol,
       signalId: id,
       severity: rec.rating === "A+" || rec.rating === "A" ? "success" : "info",
