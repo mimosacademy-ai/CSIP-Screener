@@ -159,7 +159,9 @@ export function priceHubStats() {
   const transport: "WEBSOCKET" | "REST_POLL" | "NONE" =
     h.transport === "WEBSOCKET" ? "WEBSOCKET" : h.transport === "REST_POLL" ? "REST_POLL" : h.ws && h.connected ? "WEBSOCKET" : "NONE";
   let stale = 0;
-  for (const p of h.prices.values()) if (now - p.updatedAt > STALE_MS) stale++;
+  // Only pairs that are followed now. Others stay in memory after leaving the list, and nobody uses their price.
+  const followed = h.desired.size ? wantedPrices() : h.prices;
+  for (const p of followed.values()) if (now - p.updatedAt > STALE_MS) stale++;
   return {
     provider: h.provider,
     transport,
@@ -167,7 +169,7 @@ export function priceHubStats() {
     lastMessageAt: h.lastMessageAt,
     messages: h.messages,
     reconnects: h.reconnects,
-    symbols: h.prices.size,
+    symbols: followed.size,
     staleSymbols: stale,
     staleThresholdMs: STALE_MS,
     desired: h.desired.size,

@@ -157,6 +157,21 @@ console.log("Background tabs");
 }
 
 console.log("Coverage");
+console.log("Old prices are counted only for the pairs in use");
+{
+  const { livePrices, priceHubStats, setDesiredSymbols } = await import("../src/lib/stream/priceHub");
+  const put = (symbol: string, age: number) => livePrices().set(symbol, { symbol, price: 1, prevPrice: 1, direction: "FLAT", updatedAt: Date.now() - age, provider: "TEST" });
+  put("AAAUSDT", 0); put("BBBUSDT", 0);
+  for (let i = 0; i < 900; i++) put(`X${i}USDT`, 600_000);
+  setDesiredSymbols(["AAAUSDT", "BBBUSDT", "CCCUSDT"]);
+  const live = priceHubStats();
+  check("pairs nobody follows are left out", live.symbols === 2 && live.staleSymbols === 0 && live.desired === 3, live);
+  put("BBBUSDT", 60_000);
+  check("one that is followed still shows as old", priceHubStats().staleSymbols === 1);
+  livePrices().clear();
+  setDesiredSymbols([]);
+}
+
 console.log("The database address");
 {
   const { databaseUrl, databaseHost } = await import("../src/db/url");
