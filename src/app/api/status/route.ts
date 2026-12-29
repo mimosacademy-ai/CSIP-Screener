@@ -52,7 +52,7 @@ export async function GET() {
   return NextResponse.json({
     scanStale: { lastFinishedAt: lastScan, stale: isStale(lastScan, Date.now(), settings.alerts.staleScanMinutes) },
     settings: {
-      exchange: settings.exchange,
+      exchange: reg.primary.id,
       universeSize: settings.universeSize,
       scanIntervalSeconds: settings.scanIntervalSeconds,
       universeRefreshSeconds: settings.universeRefreshSeconds,

@@ -43,11 +43,10 @@ export type Direction = "LONG" | "SHORT";
 /** Raise to give stored settings the new defaults listed in settings.ts, once. */
 export const SETTINGS_REVISION = 2;
 
+/** Where market data comes from, first choice first. The app moves between them by itself; see providers/registry.ts. */
+export const EXCHANGES = ["BINANCE", "BYBIT", "OKX", "BITGET", "GATE", "PIONEX"] as const;
+
 export const DEFAULT_SETTINGS = {
-  /** Primary exchange. Only its USDT perpetual futures are scanned, with public market data. */
-  exchange: "BINANCE" as "PIONEX" | "BINANCE" | "BYBIT" | "OKX",
-  /** Move to the next exchange (Binance, Bybit, Pionex, OKX) while the primary is down. Signals always name theirs. */
-  allowProviderFailover: true,
   universeSize: 30,
   minTurnover24hUsd: 1_000_000,
   /** Pairs with a wider bid-ask spread are left out, and no signal is approved above it. */

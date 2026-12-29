@@ -1,19 +1,22 @@
 /**
  * Provider registry, health checks and controlled fallback.
  *
- *  - `settings.exchange` chooses the primary (Binance by default). The others are only
- *    probed when the primary cannot serve live data and `allowProviderFailover` is on.
+ *  - Binance is the primary. The others are only probed while it cannot serve live data, in the
+ *    order below, and nobody has to choose. A replacement that works is kept until it fails too.
+ *  - An exchange that answers but gives no live price for a minute counts as failed.
  *    The primary is asked again every 30 seconds, unless it asked for a pause, and takes over after
  *    five minutes without a fault. Each time it drops out again within six hours that wait doubles.
  *  - Binance's data archive lags by up to a day, so it counts as "cannot serve live data".
  *  - Candles are stored with their provider and only read back for that same
  *    provider, so series from two exchanges are never blended.
  */
-import { getSettings } from "@/lib/settings";
 import { binancePaused, binanceRetryAt, binanceProvider, getBinanceHealth, probeBinance, setBinanceWsHealth, binanceTurnoverSource } from "./binance";
 import { log, recordHealth } from "@/lib/health";
+import { sleep } from "./http";
+import { bitgetProvider, probeBitget } from "./bitget";
 import { bybitProvider, probeBybit } from "./bybit";
-import { okxProvider } from "./okx";
+import { gateProvider, probeGate } from "./gate";
+import { okxProvider, probeOkx } from "./okx";
 import { pionexProvider, probePionex } from "./pionex";
 import { type MarketProvider } from "./types";
 
@@ -44,11 +47,14 @@ export type RegistryState = {
   checkedAt: number;
 };
 
-const ORDER: MarketProvider[] = [binanceProvider, bybitProvider, pionexProvider, okxProvider];
+/** First choice first, as in EXCHANGES. Pionex is last because it has no socket here. */
+const ORDER: MarketProvider[] = [binanceProvider, bybitProvider, okxProvider, bitgetProvider, gateProvider, pionexProvider];
+const primary = ORDER[0];
 
 const globalForRegistry = globalThis as typeof globalThis & {
   __registryState?: RegistryState;
   __registryPending?: Promise<RegistryState>;
+  __noPrices?: Map<string, number>;
 };
 
 function clearCandleCaches() {
@@ -58,7 +64,26 @@ function clearCandleCaches() {
 
 type Probe = { status: "CONNECTED" | "DEGRADED" | "DISCONNECTED"; detail: string };
 
+/** Exchanges that stopped giving live prices, and when. They are left alone for a while, even if their other data can be read. */
+const SILENT = "It gave no live price for a minute";
+const NO_PRICES_MS = 5 * 60_000;
+const noPrices = () => (globalForRegistry.__noPrices ??= new Map());
+export function reportNoPrices(id: string) {
+  noPrices().set(id, Date.now());
+  const state = globalForRegistry.__registryState;
+  if (state?.active.id === id) state.checkedAt = 0; // looked at again with the next question
+}
+
+const ANSWERS: Record<string, () => Promise<void>> = { OKX: probeOkx, BITGET: probeBitget, GATE: probeGate };
+
 async function probe(id: string, force = false): Promise<Probe> {
+  if (Date.now() - (noPrices().get(id) ?? 0) < NO_PRICES_MS) return { status: "DISCONNECTED", detail: SILENT };
+  if (ANSWERS[id]) {
+    return ANSWERS[id]().then(
+      (): Probe => ({ status: "CONNECTED", detail: "Public REST reachable" }),
+      (e: Error): Probe => ({ status: "DISCONNECTED", detail: e.message.replace(/\s+/g, " ").slice(0, 160) }),
+    );
+  }
   if (id === "PIONEX") {
     const r = await probePionex();
     return r.ok ? { status: "CONNECTED", detail: "Public REST reachable" } : { status: "DISCONNECTED", detail: r.reason ?? "unreachable" };
@@ -69,7 +94,7 @@ async function probe(id: string, force = false): Promise<Probe> {
     if (b.mode === "VISION") return { status: "DEGRADED", detail: `Futures REST unreachable: ${b.reason ?? "blocked"}` };
     return { status: "DISCONNECTED", detail: b.reason ?? "unreachable" };
   }
-  const ok = id === "BYBIT" ? await probeBybit() : await probeOkx();
+  const ok = await probeBybit();
   return ok ? { status: "CONNECTED", detail: "Public REST reachable" } : { status: "DISCONNECTED", detail: "unreachable" };
 }
 
@@ -81,8 +106,7 @@ const DROPS_KEPT_MS = 6 * 3_600_000;
 /** How long the primary has to stay up before it is used again. */
 export const returnAfterMs = (drops: number) => Math.min(2 * 3_600_000, 5 * 60_000 * 2 ** Math.max(0, drops - 1));
 
-async function build(primaryId: string, allowFailover: boolean): Promise<RegistryState> {
-  const primary = ORDER.find((p) => p.id === primaryId) ?? binanceProvider;
+async function build(): Promise<RegistryState> {
   const report = (p: MarketProvider, status: ProviderStatus, detail: string): ProviderReport => ({
     id: p.id,
     label: p.label,
@@ -123,13 +147,20 @@ async function build(primaryId: string, allowFailover: boolean): Promise<Registr
     }
   }
 
-  for (const p of ORDER) {
+  // A replacement that works is kept. Moving on to another one would only change the market under the open signals.
+  const current = previous?.failover ? previous.active.id : null;
+  for (const p of [...ORDER].sort((a, b) => Number(b.id === current) - Number(a.id === current))) {
     if (p.id === primary.id) continue;
-    if (failover || activeStatus === "CONNECTED" || !allowFailover || !p.getFlow) {
-      reports.push(report(p, "STANDBY", !p.getFlow ? "No order book here, so it is never used as a replacement" : !allowFailover ? "Failover is off" : "Not needed right now"));
+    if (failover || activeStatus === "CONNECTED") {
+      reports.push(report(p, "STANDBY", "Not needed right now"));
       continue;
     }
-    const r = await probe(p.id);
+    let r = await probe(p.id);
+    // One lost answer is no reason to leave the replacement in use for another market.
+    if (r.status === "DISCONNECTED" && p.id === current && r.detail !== SILENT && !isRefusal(r.detail)) {
+      await sleep(2000);
+      r = await probe(p.id);
+    }
     if (r.status === "DISCONNECTED") {
       reports.push(report(p, "DISCONNECTED", r.detail));
       continue;
@@ -140,6 +171,7 @@ async function build(primaryId: string, allowFailover: boolean): Promise<Registr
     reports.push(report(p, "ACTIVE_FALLBACK", `${primary.label} is unavailable; using this exchange. ${first.detail}`));
   }
 
+  reports.sort((a, b) => ORDER.findIndex((p) => p.id === a.id) - ORDER.findIndex((p) => p.id === b.id));
   if (previous && previous.active.id !== active.id) clearCandleCaches();
   if (!previous || previous.active.id !== active.id || previous.activeStatus !== activeStatus) {
     void recordHealth("market-data", activeStatus === "CONNECTED" ? "OK" : activeStatus === "ACTIVE_FALLBACK" ? "DEGRADED" : "DOWN", `${active.id}: ${reports.find((r) => r.id === active.id)?.detail ?? ""}`, { from: previous?.active.id ?? null, to: active.id, reports });
@@ -150,25 +182,15 @@ async function build(primaryId: string, allowFailover: boolean): Promise<Registr
 }
 
 export async function getRegistry(): Promise<RegistryState> {
-  const settings = await getSettings();
   const cached = globalForRegistry.__registryState;
   // A ban is known at once; waiting for the next check would only fail more requests.
   const lost = cached?.active.id === "BINANCE" && cached.activeStatus === "CONNECTED" && binancePaused();
-  if (cached && !lost && Date.now() - cached.checkedAt < CHECK_EVERY_MS && cached.primary.id === settings.exchange) return cached;
+  if (cached && !lost && Date.now() - cached.checkedAt < CHECK_EVERY_MS) return cached;
   // Concurrent scan workers share one probe instead of each starting their own.
-  globalForRegistry.__registryPending ??= build(settings.exchange, settings.allowProviderFailover).finally(() => {
+  globalForRegistry.__registryPending ??= build().finally(() => {
     globalForRegistry.__registryPending = undefined;
   });
   return globalForRegistry.__registryPending;
-}
-
-async function probeOkx(): Promise<boolean> {
-  try {
-    const res = await fetch("https://www.okx.com/api/v5/public/time", { signal: AbortSignal.timeout(8000), cache: "no-store" });
-    return res.ok;
-  } catch {
-    return false;
-  }
 }
 
 /** The last known state, without asking anyone. */
@@ -198,6 +220,6 @@ export async function getProviderState(): Promise<RegistryState> {
 }
 
 export {
-  binanceProvider, bybitProvider, okxProvider, pionexProvider, getBinanceHealth, probeBinance, probeBybit,
+  binanceProvider, bybitProvider, okxProvider, bitgetProvider, gateProvider, pionexProvider, getBinanceHealth, probeBinance, probeBybit,
   clearCandleCaches, setBinanceWsHealth, binanceTurnoverSource,
 };

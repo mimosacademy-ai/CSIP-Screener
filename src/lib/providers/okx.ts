@@ -1,191 +1,136 @@
 /**
- * OKX V5 market-data provider (public endpoints only) — used as the automatic
- * failover when the primary Bybit endpoint is unreachable/geo-blocked.
+ * OKX V5 USDT-margined perpetual swaps (public endpoints only).
  *
- * OKX USDT-margined linear perpetual swaps are mapped onto the canonical
- * instrument model so that the whole pipeline is provider-agnostic:
- *   BTCUSDT (canonical)  <->  BTC-USDT-SWAP (OKX instId)
+ *   BTCUSDT (canonical)  <->  BTC-USDT-SWAP (OKX)
+ *
+ * Sizes in the order book are counted in contracts, not in coins.
  */
 import { TF_MS, type Timeframe } from "@/lib/config";
+import { type ContractMarket, marketOf } from "@/lib/markets";
+import { finite, type MarketFlow, readBook, spreadPct } from "./flow";
 import { fetchJson } from "./http";
-import {
-  type Candle,
-  type InstrumentInfo,
-  type MarketProvider,
-  type Ticker,
-  validateCandles,
-} from "./types";
+import { decimalsIn, type KlineArgs, readBack } from "./paging";
+import { type Candle, type InstrumentInfo, type MarketProvider, providerError, type Ticker } from "./types";
 
 const HOST = process.env.OKX_API_HOST ?? "https://www.okx.com";
-const BAR: Record<Timeframe, string> = {
-  "5m": "5m",
-  "15m": "15m",
-  "1h": "1H",
-  "4h": "4H",
-  // OKX anchors its default "1D" bar to UTC+8; `1Dutc` keeps timestamps UTC.
-  "1d": process.env.OKX_DAILY_BAR ?? "1Dutc",
-};
-const OKX_LIMIT = 300; // /market/candles max page size
+// Daily bars open at midnight in UTC+8 unless the UTC ones are asked for.
+const BAR: Record<Timeframe, string> = { "5m": "5m", "15m": "15m", "1h": "1H", "4h": "4H", "1d": "1Dutc" };
+/** The newest 1,440 bars come from one address, older ones from another with smaller pages. */
+const RECENT_BARS = 1400;
 
-export function toOkxInstId(symbol: string): string {
-  if (symbol.includes("-")) return symbol.endsWith("-SWAP") ? symbol : `${symbol}-SWAP`;
-  return `${symbol.replace(/USDT$/, "")}-USDT-SWAP`;
-}
+type Envelope<T> = { code: string; msg?: string; data: T[] };
+type RawInstrument = { instId: string; settleCcy: string; ctVal: string; ctMult?: string; tickSz: string; state: string; listTime?: string; instCategory?: string };
+type RawTicker = { instId: string; last: string; open24h: string; high24h: string; low24h: string; volCcy24h: string; bidPx?: string; askPx?: string; ts: string };
 
+export const toOkxInstId = (symbol: string) => `${symbol.replace(/USDT$/, "")}-USDT-SWAP`;
 export function fromOkxInstId(instId: string): string | null {
-  const m = /^([A-Z0-9]+)-USDT-SWAP$/.exec(instId);
+  const m = /^([^-]+)-USDT-SWAP$/.exec(instId);
   return m ? `${m[1]}USDT` : null;
 }
 
-type InstrumentsResponse = {
-  code: string;
-  data: Array<{
-    instId: string;
-    instType: string;
-    settleCcy: string;
-    baseCcy: string;
-    quoteCcy: string;
-    ctVal: string;
-    ctValCcy: string;
-    tickSz: string;
-    state: string;
-    listTime: string;
-  }>;
-};
+async function call<T>(path: string, query: Record<string, string | number | undefined>, opts: { retries?: number; timeoutMs?: number } = {}): Promise<T[]> {
+  const res = await fetchJson<Envelope<T>>({ host: HOST, path, query, rateLimitPerSecond: 8, ...opts });
+  if (res.code !== "0") throw providerError(`OKX ${path}: ${res.code} ${res.msg ?? ""}`);
+  return res.data;
+}
 
-type TickersResponse = {
-  code: string;
-  data: Array<{
-    instId: string;
-    last: string;
-    open24h: string;
-    high24h: string;
-    low24h: string;
-    vol24h: string;
-    volCcy24h: string;
-    ts: string;
-  }>;
-};
+/** A category this does not know is never taken for a coin. */
+function market(symbol: string, category: string | undefined): ContractMarket {
+  if (!category || category === "1") return marketOf(symbol);
+  return category === "3" ? "stock" : category === "4" ? "commodity" : "other";
+}
 
-type CandlesResponse = {
-  code: string;
-  msg?: string;
-  data: string[][];
-};
+const contractSize = new Map<string, number>();
 
 async function listInstruments(): Promise<InstrumentInfo[]> {
-  const res = await fetchJson<InstrumentsResponse>({
-    host: HOST,
-    path: "/api/v5/public/instruments",
-    query: { instType: "SWAP" },
-    rateLimitPerSecond: 6,
-  });
-  if (res.code !== "0") throw new Error(`OKX instruments error: ${res.code}`);
-  const out: InstrumentInfo[] = [];
-  for (const it of res.data) {
-    if (it.settleCcy !== "USDT") continue; // linear USDT perpetuals only
-    if (it.state !== "live") continue; // exclude suspended / non-tradable
+  const rows = await call<RawInstrument>("/api/v5/public/instruments", { instType: "SWAP" });
+  return rows.flatMap((it) => {
     const symbol = fromOkxInstId(it.instId);
-    if (!symbol) continue;
-    const tickSz = Number(it.tickSz);
-    out.push({
-      symbol,
-      providerSymbol: it.instId,
-      baseCoin: it.baseCcy,
-      quoteCoin: "USDT",
-      tickSize: tickSz > 0 ? tickSz : 0.0001,
-      pricePrecision: (it.tickSz.split(".")[1] ?? "").length,
-      status: it.state === "live" ? "Trading" : it.state,
-      listedAt: it.listTime ? Number(it.listTime) : null,
-      provider: "OKX",
-    });
-  }
-  return out;
+    if (!symbol || it.settleCcy !== "USDT" || it.state !== "live") return [];
+    contractSize.set(symbol, Number(it.ctVal) * (Number(it.ctMult) || 1));
+    return [{
+      symbol, providerSymbol: it.instId, baseCoin: symbol.replace(/USDT$/, ""), quoteCoin: "USDT", tickSize: Number(it.tickSz), pricePrecision: decimalsIn(it.tickSz),
+      status: "Trading", listedAt: finite(it.listTime), market: market(symbol, it.instCategory), provider: "OKX",
+    }];
+  });
 }
+
+/** Prices and spreads come in one answer. Asked for together, it is downloaded once. */
+let asking: Promise<RawTicker[]> | null = null;
+const allTickers = () => (asking ??= call<RawTicker>("/api/v5/market/tickers", { instType: "SWAP" }).finally(() => (asking = null)));
 
 async function listTickers(): Promise<Ticker[]> {
-  const res = await fetchJson<TickersResponse>({
-    host: HOST,
-    path: "/api/v5/market/tickers",
-    query: { instType: "SWAP" },
-    rateLimitPerSecond: 6,
-  });
-  if (res.code !== "0") throw new Error(`OKX tickers error: ${res.code}`);
-  const out: Ticker[] = [];
-  for (const t of res.data) {
+  return (await allTickers()).flatMap((t) => {
     const symbol = fromOkxInstId(t.instId);
-    if (!symbol) continue;
-    const last = Number(t.last);
-    const open = Number(t.open24h);
-    const volCcy24h = Number(t.volCcy24h); // base-asset volume for linear swaps
-    const turnover = Number.isFinite(last) && Number.isFinite(volCcy24h) ? last * volCcy24h : 0;
-    out.push({
-      symbol,
-      lastPrice: last,
-      volume24h: volCcy24h,
-      turnover24h: turnover,
-      priceChangePct24h: open > 0 ? ((last - open) / open) * 100 : 0,
-      high24h: Number(t.high24h),
-      low24h: Number(t.low24h),
-      ts: Number(t.ts) || Date.now(),
-    });
-  }
-  return out;
+    if (!symbol) return [];
+    const [last, open, volume] = [Number(t.last), Number(t.open24h), Number(t.volCcy24h)];
+    return [{
+      symbol, lastPrice: last, volume24h: volume, turnover24h: last * volume || 0, priceChangePct24h: open > 0 ? ((last - open) / open) * 100 : 0,
+      high24h: Number(t.high24h), low24h: Number(t.low24h), ts: Number(t.ts) || Date.now(),
+    }];
+  });
 }
 
-async function getKlines(args: {
-  symbol: string;
-  tf: Timeframe;
-  startMs?: number;
-  endMs?: number;
-  limit: number;
-}): Promise<Candle[]> {
-  const instId = toOkxInstId(args.symbol);
-  const collected: Candle[] = [];
-  // OKX pages backwards using `after` (records newer than ts) / `before`.
-  let after: number | undefined = args.endMs;
-  for (let page = 0; page < Math.ceil(args.limit / OKX_LIMIT); page++) {
-    const remaining = args.limit - collected.length;
-    if (remaining <= 0) break;
-    const res = await fetchJson<CandlesResponse>({
-      host: HOST,
-      path: "/api/v5/market/candles",
-      query: { instId, bar: BAR[args.tf], limit: Math.min(remaining, OKX_LIMIT), after },
-      rateLimitPerSecond: 6,
-    });
-    if (res.code !== "0") throw new Error(`OKX candles error: ${res.code} ${res.msg ?? ""}`);
-    const rows = res.data;
-    if (!rows.length) break;
-    const step = TF_MS[args.tf];
-    for (const r of rows) {
-      const openTimeMs = Number(r[0]);
-      collected.push({
-        openTimeMs,
-        closeTimeMs: openTimeMs + step - 1,
-        open: Number(r[1]),
-        high: Number(r[2]),
-        low: Number(r[3]),
-        close: Number(r[4]),
-        volume: Number(r[5]),
-        turnover: r[6] !== undefined ? Number(r[6]) : Number(r[5]) * Number(r[4]),
-      });
-    }
-    const oldest = Math.min(...rows.map((r) => Number(r[0])));
-    if (args.startMs !== undefined && oldest <= args.startMs) break;
-    after = oldest; // fetch older bars next
-    if (rows.length < OKX_LIMIT) break;
-  }
-  const filtered = args.startMs !== undefined ? collected.filter((c) => c.openTimeMs >= args.startMs!) : collected;
-  filtered.sort((a, b) => a.openTimeMs - b.openTimeMs);
-  return validateCandles(filtered.slice(0, args.limit), args.tf);
+async function listSpreads(): Promise<Map<string, number>> {
+  return new Map(
+    (await allTickers()).flatMap((t): Array<[string, number]> => {
+      const symbol = fromOkxInstId(t.instId);
+      const spread = spreadPct(Number(t.bidPx), Number(t.askPx));
+      return symbol && spread !== null ? [[symbol, spread]] : [];
+    }),
+  );
+}
+
+/** [open time, open, high, low, close, contracts, coins, USDT, closed] */
+const candle = (r: string[], step: number): Candle => {
+  const openTimeMs = Number(r[0]);
+  return { openTimeMs, closeTimeMs: openTimeMs + step - 1, open: Number(r[1]), high: Number(r[2]), low: Number(r[3]), close: Number(r[4]), volume: Number(r[6]), turnover: Number(r[7]) };
+};
+
+async function getKlines(args: KlineArgs): Promise<Candle[]> {
+  const step = TF_MS[args.tf];
+  const recent = (end: number | undefined) => end === undefined || (Date.now() - end) / step < RECENT_BARS - 300;
+  return readBack(
+    args,
+    (end) => (recent(end) ? 300 : 100),
+    async (end, limit) => {
+      // `after` returns what is older than the given time.
+      const rows = await call<string[]>(recent(end) ? "/api/v5/market/candles" : "/api/v5/market/history-candles", { instId: toOkxInstId(args.symbol), bar: BAR[args.tf], limit, after: end === undefined ? undefined : end + 1 });
+      return rows.map((r) => candle(r, step));
+    },
+  );
+}
+
+async function getFundingRate(symbol: string): Promise<number | null> {
+  return finite((await call<{ fundingRate: string }>("/api/v5/public/funding-rate", { instId: toOkxInstId(symbol) }))[0]?.fundingRate);
+}
+
+async function getFlow(symbol: string): Promise<MarketFlow> {
+  const instId = toOkxInstId(symbol);
+  if (!contractSize.has(symbol)) await listInstruments();
+  const size = contractSize.get(symbol);
+  if (!size) throw providerError(`OKX does not list ${symbol}`);
+  const [books, tickers, funding, interest] = await Promise.all([
+    call<{ bids: string[][]; asks: string[][]; ts: string }>("/api/v5/market/books", { instId, sz: 400 }),
+    call<RawTicker>("/api/v5/market/ticker", { instId }),
+    getFundingRate(symbol).catch(() => null),
+    call<{ oiUsd?: string }>("/api/v5/public/open-interest", { instType: "SWAP", instId }).catch(() => []),
+  ]);
+  const side = (rows: string[][] | undefined) => (rows ?? []).map(([p, q]): [number, number] => [Number(p), Number(q) * size]).filter(([p, q]) => p > 0 && q > 0);
+  const t = tickers[0];
+  return {
+    exchange: "OKX", instrument: "USDT_PERPETUAL", symbol, ...readBook(side(books[0]?.bids), side(books[0]?.asks)),
+    fundingRate: funding, turnover24h: t ? finite(Number(t.last) * Number(t.volCcy24h)) : null, openInterestUsd: finite(interest[0]?.oiUsd),
+    exchangeTimeMs: finite(books[0]?.ts), receivedAtMs: Date.now(),
+  };
+}
+
+/** Asks for market data itself, so a block on it is noticed. */
+export async function probeOkx(): Promise<void> {
+  if (!(await call("/api/v5/market/candles", { instId: "BTC-USDT-SWAP", bar: "15m", limit: 1 }, { retries: 0, timeoutMs: 8000 })).length) throw providerError("no candles");
 }
 
 export const okxProvider: MarketProvider = {
-  id: "OKX",
-  label: "OKX V5 (USDT linear perpetual swaps)",
-  exchange: "OKX",
-  reachable: true,
-  listInstruments,
-  listTickers,
-  getKlines,
+  id: "OKX", label: "OKX V5 (USDT linear perpetual swaps)", exchange: "OKX", reachable: true,
+  listInstruments, listTickers, getKlines, getFundingRate, listSpreads, getFlow,
 };

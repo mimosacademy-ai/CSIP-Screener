@@ -115,7 +115,7 @@ export async function GET() {
       universeSize: settings.universeSize,
       preferredTimeframe: settings.preferredTimeframe,
       minScore: settings.minScore,
-      provider: settings.exchange,
+      provider: reg.primary.id,
     },
     generatedAt: new Date().toISOString(),
   });
