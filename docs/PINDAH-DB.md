@@ -11,6 +11,15 @@ Panduan ini menggantikan langkah 2 dan 3 dalam bahagian Q `docs/FASA-13.md`. Ia 
 2. Buka `confluence-db` di Render dan catat tarikh tamatnya.
 3. Deploy versi yang mengandungi panduan ini. Versi lama tidak menyimpan bacaan indikator dalam backup, dan boleh memilih versi strategi yang salah selepas pemulihan.
 
+## DB baharu di Aiven (pilihan yang dipakai)
+
+1. Daftar di <https://aiven.io/free-postgresql-database>. Kad tidak diperlukan; jangan tambah kad.
+2. Cipta servis **PostgreSQL** dengan pelan **Free**. Jika wilayah boleh dipilih, pilih yang paling dekat dengan Singapura, tempat pelayan Render.
+3. Tunggu status **Running**, kemudian salin **Service URI**. Jangan hantar dalam chat.
+4. Dalam alamat itu, tukar `?sslmode=require` kepada `?sslmode=no-verify`.
+
+Cipta servis ini hanya apabila anda bersedia membuat pertukaran: Aiven boleh mematikan servis percuma yang tidak digunakan dalam beberapa jam pertama. Ia boleh dihidupkan semula. Had percuma: 1 GB storan dan 20 sambungan. Aplikasi menggunakan paling banyak 5 sambungan bagi setiap salinan.
+
 ## Pertukaran
 
 1. Di Render, buka servis web, kemudian **Environment**. Salin nilai `DATABASE_URL` lama ke tempat selamat. Jangan hantar dalam chat.
