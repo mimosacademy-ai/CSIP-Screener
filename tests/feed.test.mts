@@ -72,6 +72,7 @@ class Fake {
 globalThis.WebSocket = Fake as never;
 let binance: "UP" | "BANNED" | "BROKEN" | "BLOCKED" = "UP";
 const down = new Set<string>();
+let lostAnswers = 0;
 const asked: string[] = [];
 globalThis.fetch = (async (u: string) => {
   const url = String(u);
@@ -84,6 +85,10 @@ globalThis.fetch = (async (u: string) => {
     return new Response("[]");
   }
   if ([...down].some((host) => url.includes(host))) return new Response("{}", { status: 403 });
+  if (url.includes("okx.com") && lostAnswers > 0) {
+    lostAnswers--;
+    throw new TypeError("fetch failed");
+  }
   if (url.includes("okx.com")) return new Response(url.includes("tickers") ? '{"code":"0","data":[{"instId":"BTC-USDT-SWAP","last":"50020"}]}' : '{"code":"0","data":[["1","1","1","1","1","1","1","1","0"]]}');
   if (url.includes("bitget.com")) return new Response(url.includes("tickers") ? '{"code":"00000","data":[{"symbol":"BTCUSDT","lastPr":"50030"}]}' : '{"code":"00000","data":[["1","1","1","1","1","1","1"]]}');
   if (url.includes("gateio.ws")) return new Response(url.includes("tickers") ? '[{"contract":"BTC_USDT","last":"50040"}]' : '[{"t":1}]');
@@ -147,6 +152,9 @@ console.log("Moving on without being asked");
   for (const host of ["api.bybit.com", "okx.com", "bitget.com", "gateio.ws"]) {
     down.add(host);
     used.push((await later()).active.id);
+    if (used.at(-1) !== "OKX") continue;
+    lostAnswers = 1;
+    check("one lost answer does not change the replacement", (await later()).active.id === "OKX" && lostAnswers === 0);
   }
   check("each one that fails brings in the next", used.join() === "BYBIT,OKX,BITGET,GATE,PIONEX", used);
   down.clear();

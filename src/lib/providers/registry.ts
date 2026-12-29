@@ -12,6 +12,7 @@
  */
 import { binancePaused, binanceRetryAt, binanceProvider, getBinanceHealth, probeBinance, setBinanceWsHealth, binanceTurnoverSource } from "./binance";
 import { log, recordHealth } from "@/lib/health";
+import { sleep } from "./http";
 import { bitgetProvider, probeBitget } from "./bitget";
 import { bybitProvider, probeBybit } from "./bybit";
 import { gateProvider, probeGate } from "./gate";
@@ -64,6 +65,7 @@ function clearCandleCaches() {
 type Probe = { status: "CONNECTED" | "DEGRADED" | "DISCONNECTED"; detail: string };
 
 /** Exchanges that stopped giving live prices, and when. They are left alone for a while, even if their other data can be read. */
+const SILENT = "It gave no live price for a minute";
 const NO_PRICES_MS = 5 * 60_000;
 const noPrices = () => (globalForRegistry.__noPrices ??= new Map());
 export function reportNoPrices(id: string) {
@@ -75,7 +77,7 @@ export function reportNoPrices(id: string) {
 const ANSWERS: Record<string, () => Promise<void>> = { OKX: probeOkx, BITGET: probeBitget, GATE: probeGate };
 
 async function probe(id: string, force = false): Promise<Probe> {
-  if (Date.now() - (noPrices().get(id) ?? 0) < NO_PRICES_MS) return { status: "DISCONNECTED", detail: "It gave no live price for a minute" };
+  if (Date.now() - (noPrices().get(id) ?? 0) < NO_PRICES_MS) return { status: "DISCONNECTED", detail: SILENT };
   if (ANSWERS[id]) {
     return ANSWERS[id]().then(
       (): Probe => ({ status: "CONNECTED", detail: "Public REST reachable" }),
@@ -153,7 +155,12 @@ async function build(): Promise<RegistryState> {
       reports.push(report(p, "STANDBY", "Not needed right now"));
       continue;
     }
-    const r = await probe(p.id);
+    let r = await probe(p.id);
+    // One lost answer is no reason to leave the replacement in use for another market.
+    if (r.status === "DISCONNECTED" && p.id === current && r.detail !== SILENT && !isRefusal(r.detail)) {
+      await sleep(2000);
+      r = await probe(p.id);
+    }
     if (r.status === "DISCONNECTED") {
       reports.push(report(p, "DISCONNECTED", r.detail));
       continue;
