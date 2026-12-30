@@ -97,7 +97,7 @@ function Market({ m }: { m: Data["market"] }) {
         {m.suitability.map((x) => (
           <li key={x.tf}>
             <strong>{x.tf}:</strong>{" "}
-            {!x.tested ? "Whether the rules suit this market has not been researched yet." : !x.running || !x.running.trades ? "The rules made no trade in this kind of market in the tested history." : `In this kind of market the rules made ${r3(x.running.expectancy)} per trade over ${x.running.trades} tested trades.`}
+            {!x.tested ? "Whether the rules suit this market has not been researched yet." : !x.running || !x.running.trades ? "The rules made no trade in this kind of market in the tested history." : `In this kind of market the rules made ${r3(x.running.expectancy)} per trade over ${x.running.trades} tested trades${x.running.trades < 30 ? ", too few to say anything" : ""}.`}
           </li>
         ))}
       </ul>

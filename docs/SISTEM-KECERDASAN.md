@@ -33,7 +33,7 @@ Peranan ialah kod sedia ada yang bernama, bukan proses atau panggilan LLM. Senar
 - 60% sejarah untuk mencari, 20% untuk memilih, 20% terakhir dibuka sekali bagi satu calon sahaja.
 - Calon mesti lulus lapan semakan, termasuk 100 trade dalam bahagian terakhir, pembetulan bagi bilangan percubaan, masa masuk rawak dan kos 50% lebih tinggi.
 - Satu kerja ialah satu pair. Hasil disimpan, jadi restart kehilangan paling banyak satu pair. Lease menghalang dua proses membuat kerja yang sama.
-- Had: `research` dalam tetapan (pair, rehat antara kerja, kerja sehari, duty, cooldown). Ia berhenti apabila event loop lewat 400 ms atau memori melepasi 430 MB.
+- Had: `research` dalam tetapan (pair, rehat antara kerja, kerja sehari, duty, cooldown). Ia berhenti apabila event loop lewat 400 ms atau memori melepasi 380 MB.
 - Soalan yang sama tidak ditanya dua kali. Eksperimen yang gagal kekal dalam rekod.
 
 ## Kelulusan

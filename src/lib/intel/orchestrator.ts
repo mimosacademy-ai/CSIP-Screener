@@ -129,7 +129,7 @@ export const orchestra = () => ({ counts: { ...s.counts }, waiting: s.queue.leng
 
 /* ------------------------------ load of the server ------------------------------ */
 
-export const LOAD = { lagMs: 400, memoryMb: 430 } as const;
+export const LOAD = { lagMs: 400, memoryMb: 380 } as const;
 type Load = { lagMs: number; memoryMb: number; overloaded: boolean; since: number | null; lastBeat: number | null };
 const gl = globalThis as typeof globalThis & { __load?: Load };
 const load: Load = (gl.__load ??= { lagMs: 0, memoryMb: 0, overloaded: false, since: null, lastBeat: null });
