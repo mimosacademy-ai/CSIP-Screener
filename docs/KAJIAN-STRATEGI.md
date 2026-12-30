@@ -96,7 +96,7 @@ Had: data funding, buku pesanan dan bantahan agen tidak ada dalam sejarah. Pasan
 
 Soalan: adakah sepuluh strategi masuk dengan skor berwajaran memberi lebih banyak isyarat tanpa hasil setiap dagangan yang lebih teruk daripada peraturan ketat (v6)?
 
-**Lebih banyak: ya, kira-kira 45 kali ganda. Untung: tidak.** Purata rugi setiap dagangan lebih kecil daripada peraturan ketat dalam ketiga-tiga tempoh, tetapi bukti "tidak lebih teruk" tidak lulus syarat yang ditulis sebelum ujian. Jumlah rugi jauh lebih besar jika semua isyarat diambil, kerana bilangannya jauh lebih banyak.
+**Lebih banyak: ya, kira-kira 46 kali ganda. Untung: tidak.** Purata rugi setiap dagangan lebih kecil daripada peraturan ketat dalam ketiga-tiga tempoh, tetapi bukti "tidak lebih teruk" tidak lulus syarat yang ditulis sebelum ujian. Jumlah rugi jauh lebih besar jika semua isyarat diambil, kerana bilangannya jauh lebih banyak.
 
 Data: 50 pasangan (25 OKX, 25 Bitget), candle 15m, 1 Julai 2023 hingga 28 Disember 2026. Kos 0.19% setiap dagangan. Nilai dipilih pada CAL (1 Januari 2025 hingga 23 Mei 2026) sahaja. OLD (1 Julai 2023 hingga 31 Disember 2024) belum pernah digunakan. NEW (24 Mei hingga 28 Disember 2026) pernah dilihat oleh kajian lain, bukan oleh enjin ini. Peraturan ujian ditulis sebelum keputusan dilihat, dan OLD serta NEW dilihat sekali sahaja.
 

@@ -197,7 +197,7 @@ A cost filter, a sideways-market filter, entry after a retest and four other ent
 rules on 1h and 4h were tested on later data they were not chosen on. None passed.
 The method and numbers are in [docs/KAJIAN-STRATEGI.md](docs/KAJIAN-STRATEGI.md).
 
-The graded opportunities give about 45 times as many ideas and lose money too. On 99,298 trades of 50 pairs from periods
+The graded opportunities give about 46 times as many ideas and lose money too. On 99,298 trades of 50 pairs from periods
 not used to set them, after costs, they averaged -0.079R (strict rules, same periods: -0.126R). A averaged -0.037R,
 B -0.074R and C -0.089R. The smaller loss comes with lower costs per trade; whether it is really better than the strict
 rules did not pass the test set beforehand. Taking all of them loses far more in total, because there are far more.
