@@ -138,6 +138,9 @@ export function sanitizeSettingsPatch(input: unknown): { patch: SettingsPatch; r
       tpR: numArray(o.tpR, b.tpR),
       trailAtr: num(o.trailAtr, 0, 20, b.trailAtr),
       maxHoldBars: Math.round(num(o.maxHoldBars, 4, 1000, b.maxHoldBars)),
+      rsiLow: num(o.rsiLow, 10, 45, b.rsiLow),
+      // These come from an approved configuration only.
+      skip: b.skip, needs: b.needs,
     };
   }
   if (allow("maxSpreadPct")) patch.maxSpreadPct = num(src.maxSpreadPct, 0.005, 1, d.maxSpreadPct);

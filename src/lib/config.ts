@@ -46,8 +46,10 @@ export const isSignalTimeframe = (v: unknown): v is SignalTimeframe => (SIGNAL_T
 
 export type Direction = "LONG" | "SHORT";
 /** What can start an opportunity. The rules are in engine/opportunity.ts. */
-export const OPPORTUNITY_STRATEGIES = ["TREND", "BREAKOUT", "PULLBACK", "EARLY_REVERSAL", "STRUCTURE_SHIFT", "EMA_TREND", "MACD_SHIFT", "RSI_RECOVERY", "SR_REACTION", "VOLATILITY"] as const;
+export const OPPORTUNITY_STRATEGIES = ["TREND", "BREAKOUT", "PULLBACK", "EARLY_REVERSAL", "STRUCTURE_SHIFT", "EMA_TREND", "MACD_SHIFT", "RSI_RECOVERY", "SR_REACTION", "VOLATILITY", "RETEST", "RANGE_FADE"] as const;
 export type OpportunityStrategy = (typeof OPPORTUNITY_STRATEGIES)[number];
+/** Known to the research lab only. They start nothing until a configuration that uses them is approved. */
+export const LAB_ONLY: readonly OpportunityStrategy[] = ["RETEST", "RANGE_FADE"];
 /** Raise to give stored settings the new defaults listed in settings.ts, once. */
 export const SETTINGS_REVISION = 4;
 
@@ -114,6 +116,9 @@ export const DEFAULT_SETTINGS = {
 
   /** ATR */
   atrPeriod: 14,
+
+  /** Periods of the plain indicators in indicators/features.ts. */
+  featurePeriods: { emaFast: 20, emaMid: 50, emaSlow: 200, rsi: 14 },
 
   /** Ultimate SMC Targets PRO parameters (mirrored from the Pine inputs) */
   smc: {
@@ -184,7 +189,7 @@ export const DEFAULT_SETTINGS = {
     weights: { htf: 20, structure: 25, momentum: 20, timing: 20, risk: 15 },
     /** Lowest score of each grade, on the scale all timeframes share (opportunity.ts, fairScore). Below C nothing is shown. */
     grades: { A: 85, B: 70, C: 55 },
-    strategies: Object.fromEntries(OPPORTUNITY_STRATEGIES.map((k) => [k, true])) as Record<OpportunityStrategy, boolean>,
+    strategies: Object.fromEntries(OPPORTUNITY_STRATEGIES.map((k) => [k, !LAB_ONLY.includes(k)])) as Record<OpportunityStrategy, boolean>,
     /** BREAK: enter once price trades beyond the signal candle. CLOSE: enter around its close. */
     entry: "BREAK" as "BREAK" | "CLOSE",
     entryToleranceAtr: 0.25,
@@ -204,6 +209,15 @@ export const DEFAULT_SETTINGS = {
     tpR: [1, 2, 3] as [number, number, number],
     trailAtr: 3,
     maxHoldBars: 96,
+    /** RSI has to come back over this level, or under 100 minus it, for RSI_RECOVERY. */
+    rsiLow: 30,
+    /**
+     * Set by an approved configuration of the research lab only (lib/lab), never on the settings page.
+     * `skip` names what may not start: STRATEGY|REGIME|WITH or AGAINST the trend, with * for any.
+     */
+    skip: [] as string[],
+    /** Lowest value from 0 to 1 a part must have, and how far from the fast EMA in ATR an entry may be. 0 asks for nothing. */
+    needs: { htf: 0, structure: 0, momentum: 0, maxStretch: 0 },
   },
 
   /** Paper account and the risk manager's hard limits. Nothing here places an order. */

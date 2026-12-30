@@ -15,8 +15,9 @@ import { asiSide } from "@/lib/indicators/asi";
 import { type CandleLike, isNum } from "@/lib/indicators/core";
 import { buildSeries, emaSideAt, ENTRY_FRAME, HTF_CONTEXT, type HtfSide, type StrategySeries } from "./confluence";
 import { type FunnelStep, htfLookup, type ReplayResult, type ReplayTrade } from "./replay";
+import { type MarketRegime, regimePath } from "@/lib/intel/regime";
 import { regimeOf } from "./regime";
-import { readFeatures } from "@/lib/indicators/features";
+import { FEATURES, featureSeries, readFeatures } from "@/lib/indicators/features";
 import { grossRiskReward, levelProblem, netRiskReward, newTrade, roundTripCostPct, stepTrade, type PriceBar, type TradePlan, type TradeState } from "./trade";
 
 export type OpportunityKind = "TREND_FOLLOWING" | "PULLBACK" | "MOMENTUM_BREAKOUT" | "EARLY_REVERSAL" | "COUNTER_TREND";
@@ -53,8 +54,10 @@ export type Opportunity = {
 
 const SQUEEZE_BARS = 100;
 /** Order matters: when several fire on one candle the first one names the opportunity. */
-const ORDER: OpportunityStrategy[] = ["STRUCTURE_SHIFT", "BREAKOUT", "VOLATILITY", "PULLBACK", "SR_REACTION", "TREND", "EARLY_REVERSAL", "EMA_TREND", "MACD_SHIFT", "RSI_RECOVERY"];
-const REVERSALS: OpportunityStrategy[] = ["STRUCTURE_SHIFT", "SR_REACTION", "EARLY_REVERSAL", "RSI_RECOVERY"];
+const ORDER: OpportunityStrategy[] = ["RETEST", "RANGE_FADE", "STRUCTURE_SHIFT", "BREAKOUT", "VOLATILITY", "PULLBACK", "SR_REACTION", "TREND", "EARLY_REVERSAL", "EMA_TREND", "MACD_SHIFT", "RSI_RECOVERY"];
+const REVERSALS: OpportunityStrategy[] = ["STRUCTURE_SHIFT", "SR_REACTION", "EARLY_REVERSAL", "RSI_RECOVERY", "RANGE_FADE"];
+/** A broken level is worth a retest for this many candles. */
+const RETEST_BARS = 12;
 
 type At = { s: StrategySeries; i: number; sign: 1 | -1; o: AppSettings["opportunities"] };
 
@@ -107,8 +110,27 @@ const DETECT: Record<OpportunityStrategy, (a: At) => boolean> = {
   },
   // From the far side of zero, so it marks the end of a move against, not the middle of a move along.
   MACD_SHIFT: ({ s, i, sign }) => crossed(sign, s.macd.hist[i - 1], s.macd.hist[i]) && sign * s.macd.macd[i] < 0 && sign * (s.vmc.wt1[i] - s.vmc.wt2[i]) > 0,
-  RSI_RECOVERY: ({ s, i, sign }) => crossed(sign, s.features.rsi[i - 1], s.features.rsi[i], sign > 0 ? 30 : 70),
+  RSI_RECOVERY: ({ s, i, sign, o }) => crossed(sign, s.features.rsi[i - 1], s.features.rsi[i], sign > 0 ? o.rsiLow : 100 - o.rsiLow),
   SR_REACTION: ({ s, i, sign }) => (sign > 0 ? s.smc.bullSweep : s.smc.bearSweep)[i],
+  // The level broke lately, price came back to it, never closed far behind it, and now turns away again.
+  RETEST: ({ s, i, sign, o }) => {
+    const c = s.candles, atr = s.atr[i];
+    if (!(sign * (c[i].close - c[i].open) > 0 && sign * (c[i].close - c[i - 1].close) > 0)) return false;
+    for (let k = i - 2; k >= Math.max(o.breakoutBars + 1, i - RETEST_BARS); k--) {
+      const level = extreme(c, k, o.breakoutBars, sign);
+      if (!(sign * (c[k].close - level) > 0 && sign * (c[k - 1].close - level) <= 0)) continue;
+      const near = (b: CandleLike) => sign * ((sign > 0 ? b.low : b.high) - level) <= 0.25 * atr;
+      const held = c.slice(k + 1, i).every((b) => sign * (b.close - level) > -0.5 * atr);
+      return held && sign * (c[i].close - level) > 0 && (near(c[i]) || near(c[i - 1]));
+    }
+    return false;
+  },
+  // Closed outside the band, now back inside, with no slope to speak of: the middle is the nearer end.
+  RANGE_FADE: ({ s, i, sign }) => {
+    const band = sign > 0 ? s.features.bbLower : s.features.bbUpper;
+    const slope = (s.features.ema50[i] - s.features.ema50[i - FEATURES.slopeBars]) / s.atr[i];
+    return isNum(band[i - 1]) && Math.abs(slope) < 0.5 && crossed(sign, s.candles[i - 1].close - band[i - 1], s.candles[i].close - band[i]);
+  },
 };
 
 /** The strategies that fire on closed candle i, in one direction. */
@@ -117,6 +139,18 @@ export function detect(s: StrategySeries, i: number, direction: Direction, cfg: 
   const a: At = { s, i, sign: direction === "LONG" ? 1 : -1, o: cfg.opportunities };
   return ORDER.filter((id) => cfg.opportunities.strategies[id] && DETECT[id](a));
 }
+
+/** With or against the trend of the market it starts in. In a market without a trend it is neither. */
+export function sideOf(regime: MarketRegime, direction: Direction): "WITH" | "AGAINST" | "NONE" {
+  const trend = regime.endsWith("BULL") ? 1 : regime.endsWith("BEAR") ? -1 : 0;
+  return trend === 0 ? "NONE" : (direction === "LONG" ? 1 : -1) === trend ? "WITH" : "AGAINST";
+}
+/** Does an approved configuration keep this strategy from starting here? */
+export const skipped = (skip: readonly string[], strategy: OpportunityStrategy, regime: MarketRegime, direction: Direction) =>
+  skip.some((rule) => {
+    const [a, b, c] = rule.split("|");
+    return (a === "*" || a === strategy) && (b === "*" || b === regime) && (c === "*" || c === sideOf(regime, direction));
+  });
 
 /** Weighted mean of checks. Null means the reading does not exist. */
 type Check = [name: string, weight: number, got: boolean | number | null];
@@ -248,6 +282,10 @@ export function assess(s: StrategySeries, i: number, direction: Direction, strat
   const score = fairScore(w.score, tf);
   const grade = gradeOf(score, w.parts, cfg);
   if (!grade) return "Score";
+  const part = (key: PartKey) => w.parts.find((p) => p.key === key)?.value ?? 0;
+  const { needs } = o;
+  if (part("htf") < needs.htf || part("structure") < needs.structure || part("momentum") < needs.momentum) return "Score";
+  if (needs.maxStretch > 0 && !((sign * (bar.close - s.features.ema20[i])) / atr <= needs.maxStretch)) return "Score";
   const confirmedMs = bar.closeTimeMs + 1;
   const plan: TradePlan = {
     direction, entry: trigger, stop, tp, confirmedMs,
@@ -264,9 +302,27 @@ export function assess(s: StrategySeries, i: number, direction: Direction, strat
   };
 }
 
-export type FollowedOpportunity = Opportunity & { index: number; state: TradeState };
-export type OpportunityInput = { tf: Timeframe; candles: CandleLike[]; htf: Partial<Record<Timeframe, CandleLike[]>>; settings: AppSettings; fromMs?: number; series?: StrategySeries };
-export type OpportunityRun = { list: FollowedOpportunity[]; refused: Record<Refusal | "Cooldown", number>; fired: number; watching: Opportunity[] };
+export type FollowedOpportunity = Opportunity & { index: number; state: TradeState; regime: MarketRegime; readings: Readings };
+export type OpportunityInput = { tf: Timeframe; candles: CandleLike[]; htf: Partial<Record<Timeframe, CandleLike[]>>; settings: AppSettings; fromMs?: number; series?: StrategySeries; /** Readings of the frames around it, when they are computed already. */ lookups?: Partial<Record<Timeframe, ReturnType<typeof htfLookup>>>; regimes?: MarketRegime[] };
+export type OpportunityRun = { list: FollowedOpportunity[]; refused: Record<Refusal | "Cooldown", number>; fired: number; /** Kept from starting by the configuration. */ unsuited: number; watching: Array<Opportunity & { regime: MarketRegime }> };
+
+const round = (v: number | null | undefined) => (v == null || !Number.isFinite(v) ? null : Number(v.toPrecision(5)));
+/** The indicator values of the signal candle, kept with the signal so that its result can be explained later without computing anything again. */
+export function readingsAt(s: StrategySeries, i: number) {
+  const f = readFeatures(s.features, s.candles, i);
+  return {
+    close: round(s.candles[i].close), ema: [round(f.ema20), round(f.ema50), round(f.ema200)], slope: round(f.slopeAtr), rsi: round(f.rsi), macd: [round(s.macd.macd[i]), round(s.macd.hist[i])], wt: [round(s.vmc.wt1[i]), round(s.vmc.wt2[i])],
+    atr: round(s.atr[i]), atrRank: round(f.atrRank), volume: round(f.relVolume), stretch: round(f.stretchAtr), range: round(f.rangePos), swing: f.swing, trend: s.smc.marketTrend[i],
+  };
+}
+export type Readings = ReturnType<typeof readingsAt>;
+
+/** Always by the standard periods, so that a regime means the same under every configuration. */
+export function regimesOf(series: StrategySeries, s: AppSettings): MarketRegime[] {
+  const p = s.featurePeriods;
+  const standard = p.emaFast === FEATURES.emaFast && p.emaMid === FEATURES.emaMid && p.emaSlow === FEATURES.emaSlow;
+  return regimePath(standard ? series : { candles: series.candles, features: featureSeries(series.candles, series.smc) }).path;
+}
 
 export const barOf = (b: CandleLike): PriceBar => ({ openMs: b.openTimeMs, closeMs: b.closeTimeMs, open: b.open, high: b.high, low: b.low, close: b.close });
 
@@ -275,12 +331,12 @@ export const barOf = (b: CandleLike): PriceBar => ({ openMs: b.openTimeMs, close
  * backtest both come from here. A bar uses its own and earlier candles only, higher timeframes count once they have
  * closed, and an entry is possible from the next candle on.
  */
-export function findOpportunities({ tf, candles, htf, settings: s, fromMs = 0, series = buildSeries(candles, s) }: OpportunityInput): OpportunityRun {
+export function findOpportunities({ tf, candles, htf, settings: s, fromMs = 0, series = buildSeries(candles, s), lookups = {}, regimes = regimesOf(series, s) }: OpportunityInput): OpportunityRun {
   const o = s.opportunities;
-  const frames = HTF_CONTEXT[tf].map((t) => ({ tf: t, at: htfLookup(htf[t] ?? [], s) }));
+  const frames = HTF_CONTEXT[tf].map((t) => ({ tf: t, at: lookups[t] ?? htfLookup(htf[t] ?? [], s) }));
   // Read at the close of the signal candle, like the frames above. Without its candles the check is left out.
   const below = ENTRY_FRAME[tf];
-  const lower = below && htf[below]?.length ? { tf: below, at: htfLookup(htf[below], s) } : null;
+  const lower = below && htf[below]?.length ? { tf: below, at: lookups[below] ?? htfLookup(htf[below], s) } : null;
   // No reading at that time is the same as no finer candles: it is left out and costs nothing.
   const entryAt = (i: number): HtfSide | null => {
     const x = lower?.at(candles[i].closeTimeMs);
@@ -288,16 +344,21 @@ export function findOpportunities({ tf, candles, htf, settings: s, fromMs = 0, s
   };
   const context = (i: number): HtfSide[] => frames.map((x) => ({ tf: x.tf, ...x.at(candles[i].closeTimeMs) }));
   const cost = roundTripCostPct(s);
-  const run: OpportunityRun = { list: [], refused: { Data: 0, Volatility: 0, "Stop distance": 0, Costs: 0, Score: 0, Cooldown: 0 }, fired: 0, watching: [] };
+  const run: OpportunityRun = { list: [], refused: { Data: 0, Volatility: 0, "Stop distance": 0, Costs: 0, Score: 0, Cooldown: 0 }, fired: 0, unsuited: 0, watching: [] };
   // Longs and shorts are found apart: one never hides the other.
   const freeFrom: Record<Direction, number> = { LONG: 0, SHORT: 0 };
   for (let i = 2; i < candles.length; i++) {
     if (candles[i].openTimeMs < fromMs) continue;
     let ctx: HtfSide[] | null = null;
     for (const direction of ["LONG", "SHORT"] as const) {
-      const strategies = detect(series, i, direction, s);
-      if (!strategies.length) continue;
+      const all = detect(series, i, direction, s);
+      if (!all.length) continue;
       run.fired++;
+      const strategies = o.skip.length ? all.filter((x) => !skipped(o.skip, x, regimes[i], direction)) : all;
+      if (!strategies.length) {
+        run.unsuited++;
+        continue;
+      }
       if (i < freeFrom[direction]) {
         run.refused.Cooldown++;
         continue;
@@ -316,16 +377,16 @@ export function findOpportunities({ tf, candles, htf, settings: s, fromMs = 0, s
       }
       // While it waits or runs there is no second one on the same side; after it ends, a short pause.
       freeFrom[direction] = state.phase === "CLOSED" ? Math.max(j, i + o.cooldownCandles) : candles.length;
-      run.list.push({ ...found, index: i, state });
+      run.list.push({ ...found, index: i, state, regime: regimes[i], readings: readingsAt(series, i) });
     }
   }
   const last = candles.length - 1;
   if (last >= 2) for (const direction of ["LONG", "SHORT"] as const) {
     if (freeFrom[direction] > last) continue;
     const next = forming(series, last, direction, s);
-    if (!next) continue;
+    if (!next || skipped(o.skip, next.strategy, regimes[last], direction)) continue;
     const found = assess(series, last, direction, [next.strategy], tf, context(last), s, next.trigger, entryAt(last));
-    if (typeof found !== "string") run.watching.push(found);
+    if (typeof found !== "string") run.watching.push({ ...found, regime: regimes[last] });
   }
   return run;
 }
