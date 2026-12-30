@@ -6,7 +6,7 @@
  * the engine configuration. This validator only permits known keys, coerces
  * types, and clamps numeric ranges.
  */
-import { DEFAULT_SETTINGS, type AppSettings, type Timeframe } from "./config";
+import { DEFAULT_SETTINGS, OPPORTUNITY_STRATEGIES, type AppSettings, type Timeframe } from "./config";
 
 const TIMEFRAMES: Timeframe[] = ["5m", "15m", "1h", "4h", "1d"];
 
@@ -109,6 +109,34 @@ export function sanitizeSettingsPatch(input: unknown): { patch: SettingsPatch; r
     if (Math.abs(total - 100) > 0.01) rejected.push(`score weights must sum to 100 (got ${total.toFixed(1)})`);
     else patch.scoreWeights = scoreWeights;
   }
+  if (allow("opportunities") && typeof src.opportunities === "object" && src.opportunities !== null) {
+    const o = src.opportunities as Record<string, unknown>;
+    const b = d.opportunities;
+    const part = (v: unknown) => (typeof v === "object" && v !== null ? (v as Record<string, unknown>) : {});
+    const w = part(o.weights), c = part(o.grades), on = part(o.strategies);
+    const weights = Object.fromEntries(Object.entries(b.weights).map(([k, v]) => [k, num(w[k], 0, 100, v)])) as typeof b.weights;
+    const grades = { A: Math.round(num(c.A, 0, 100, b.grades.A)), B: Math.round(num(c.B, 0, 100, b.grades.B)), C: Math.round(num(c.C, 0, 100, b.grades.C)) };
+    const minStopAtr = num(o.minStopAtr, 0.5, 10, b.minStopAtr);
+    const total = Object.values(weights).reduce((a, v) => a + v, 0);
+    if (Math.abs(total - 100) > 0.01) rejected.push(`opportunity weights must sum to 100 (got ${total.toFixed(1)})`);
+    else if (!(grades.A > grades.B && grades.B > grades.C)) rejected.push("the grades must go down from A to C");
+    else patch.opportunities = {
+      weights, grades, minStopAtr,
+      strategies: Object.fromEntries(OPPORTUNITY_STRATEGIES.map((k) => [k, bool(on[k], b.strategies[k])])) as typeof b.strategies,
+      entry: o.entry === "CLOSE" || o.entry === "BREAK" ? o.entry : b.entry,
+      entryToleranceAtr: num(o.entryToleranceAtr, 0.05, 2, b.entryToleranceAtr),
+      validityCandles: Math.round(num(o.validityCandles, 1, 50, b.validityCandles)),
+      cooldownCandles: Math.round(num(o.cooldownCandles, 0, 100, b.cooldownCandles)),
+      stopLookback: Math.round(num(o.stopLookback, 2, 50, b.stopLookback)),
+      stopBufferAtr: num(o.stopBufferAtr, 0, 3, b.stopBufferAtr),
+      maxStopAtr: Math.max(minStopAtr, num(o.maxStopAtr, 1, 20, b.maxStopAtr)),
+      // Without a ceiling on costs a tight stop turns every trade into a fee.
+      maxCostShare: num(o.maxCostShare, 0.02, 0.3, b.maxCostShare),
+      tpR: numArray(o.tpR, b.tpR),
+      trailAtr: num(o.trailAtr, 0, 20, b.trailAtr),
+      maxHoldBars: Math.round(num(o.maxHoldBars, 4, 1000, b.maxHoldBars)),
+    };
+  }
   if (allow("maxSpreadPct")) patch.maxSpreadPct = num(src.maxSpreadPct, 0.005, 1, d.maxSpreadPct);
   if (allow("risk") && typeof src.risk === "object" && src.risk !== null) {
     const r = src.risk as Record<string, unknown>;
@@ -204,7 +232,7 @@ export function sanitizeSettingsPatch(input: unknown): { patch: SettingsPatch; r
     "scanConcurrency", "universeRefreshSeconds", "tickIntervalSeconds", "preferredTimeframe", "signalTimeframes",
     "emaPeriod", "atrPeriod", "minScore", "minRiskReward", "slAtrBuffer", "tpR", "maxAtrPctOfPrice", "minAtrPctOfPrice",
     "maxStopAtrMultiple", "minStopAtrMultiple", "maxHoldBars", "feeRatePct", "slippagePct", "fundingReservePct", "confluence", "backtestPeriodDays", "backtestEntryTf", "backtestConcurrency",
-    "scoreWeights", "maxSpreadPct", "risk", "agents", "learning", "asi", "macd", "smc", "alerts", "markets", "maxMove24hPct", "minListingDays", "trailAtr", "maxOpenPerSide",
+    "scoreWeights", "opportunities", "maxSpreadPct", "risk", "agents", "learning", "asi", "macd", "smc", "alerts", "markets", "maxMove24hPct", "minListingDays", "trailAtr", "maxOpenPerSide",
   ]);
   for (const k of Object.keys(src)) {
     if (!known.has(k)) rejected.push(`unknown setting rejected: ${k}`);

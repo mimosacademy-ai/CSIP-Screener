@@ -2,7 +2,7 @@
 
 /** Strategy, cost and scan settings. Trade rules are saved as the Custom preset. */
 import { useEffect, useState } from "react";
-import type { AppSettings, PresetConfig, Timeframe } from "@/lib/config";
+import { type AppSettings, OPPORTUNITY_STRATEGIES, type OpportunityStrategy, type PresetConfig, type Timeframe } from "@/lib/config";
 import { MARKET_LABEL, MARKETS } from "@/lib/markets";
 import { exchangeName } from "@/lib/stream/status";
 import type { StatusResponse } from "@/lib/types";
@@ -19,6 +19,12 @@ const WEIGHTS: Array<[keyof AppSettings["scoreWeights"], string]> = [
   ["entry", "Entry quality"],
   ["risk", "Risk and execution"],
 ];
+
+const OPP_WEIGHTS: Array<[keyof AppSettings["opportunities"]["weights"], string]> = [["htf", "Higher timeframes"], ["structure", "Market structure"], ["momentum", "Momentum"], ["timing", "Entry timing"], ["risk", "Risk and volatility"]];
+const OPP_STRATEGIES: Record<OpportunityStrategy, string> = {
+  TREND: "Trend continuation", BREAKOUT: "Momentum breakout", PULLBACK: "Pullback in a trend", EARLY_REVERSAL: "Early reversal", STRUCTURE_SHIFT: "Structure shift",
+  EMA_TREND: "EMA 20 crosses 50", MACD_SHIFT: "MACD shift", RSI_RECOVERY: "RSI recovery", SR_REACTION: "Support or resistance reaction", VOLATILITY: "Volatility expansion",
+};
 
 const SOURCE: Record<string, { text: string; tone: string }> = {
   CONNECTED: { text: "In use", tone: "bull" },
@@ -115,6 +121,9 @@ export function SettingsView() {
   const setS = (patch: Partial<AppSettings>) => setSettings({ ...settings, ...patch });
   const setR = (patch: Partial<AppSettings["risk"]>) => setS({ risk: { ...settings.risk, ...patch } });
   const setA = (patch: Partial<AppSettings["agents"]>) => setS({ agents: { ...settings.agents, ...patch } });
+  const opp = settings.opportunities;
+  const setO = (patch: Partial<AppSettings["opportunities"]>) => setS({ opportunities: { ...opp, ...patch } });
+  const oppTotal = OPP_WEIGHTS.reduce((a, [k]) => a + opp.weights[k], 0);
   const setC = (patch: Partial<AppSettings["confluence"]>) => setS({ confluence: { ...settings.confluence, ...patch } });
 
   return (
@@ -224,6 +233,50 @@ export function SettingsView() {
         </div>
         <button className="btn btn-primary" disabled={busy}>
           Save settings
+        </button>
+      </form>
+
+      <form
+        className="panel p-4 sm:p-6 space-y-5"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void send("/api/settings", "PUT", { opportunities: opp }, "Opportunity settings saved.");
+        }}
+      >
+        <div>
+          <h2>Opportunities A, B and C</h2>
+          <p className="text-muted max-w-[75ch]">These decide what the graded list shows. They do not change the strict signals or the paper account. The test result on the list was measured with the values set at first; other values have not been tested.</p>
+        </div>
+        <div className="grid sm:grid-cols-2 gap-x-8 gap-y-4">
+          <div className="grid grid-cols-3 gap-2">
+            {(["A", "B", "C"] as const).map((k) => (
+              <Num key={k} label={`${k} from`} unit="points" min={0} max={100} value={opp.grades[k]} onChange={(v) => setO({ grades: { ...opp.grades, [k]: v } })} />
+            ))}
+          </div>
+          <Num label="Costs may take up to" unit="of the risk" help="0.1 is 10%. The stop is widened to meet it" min={0.02} max={0.3} step={0.01} value={opp.maxCostShare} onChange={(v) => setO({ maxCostShare: v })} />
+          <Num label="Waits for its entry" unit="candles" min={1} max={50} value={opp.validityCandles} onChange={(v) => setO({ validityCandles: v })} />
+          <Num label="Pause before the next on the same side" unit="candles" min={0} max={100} value={opp.cooldownCandles} onChange={(v) => setO({ cooldownCandles: v })} />
+        </div>
+        <fieldset>
+          <legend className="mb-2">
+            Weights <span className={oppTotal === 100 ? "text-muted" : "bear"}>add up to {oppTotal}{oppTotal === 100 ? "" : ", must be 100"}</span>
+          </legend>
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-x-4 gap-y-3">
+            {OPP_WEIGHTS.map(([k, label]) => (
+              <Num key={k} label={label} min={0} max={100} value={opp.weights[k]} onChange={(v) => setO({ weights: { ...opp.weights, [k]: v } })} />
+            ))}
+          </div>
+        </fieldset>
+        <fieldset>
+          <legend className="mb-2">Strategies that may start one</legend>
+          <div className="flex flex-wrap gap-x-6 gap-y-2">
+            {OPPORTUNITY_STRATEGIES.map((k) => (
+              <Check key={k} label={OPP_STRATEGIES[k]} checked={opp.strategies[k]} onChange={(on) => setO({ strategies: { ...opp.strategies, [k]: on } })} />
+            ))}
+          </div>
+        </fieldset>
+        <button className="btn btn-primary" disabled={busy || oppTotal !== 100}>
+          Save opportunities
         </button>
       </form>
 

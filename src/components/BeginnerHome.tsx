@@ -11,6 +11,7 @@ import { startPriceStream, stopPriceStream } from "@/lib/stream/priceStore";
 import { type Json, useApi } from "@/lib/useApi";
 import { DecisionCard, type RankedResponse } from "./DecisionCard";
 import { MarketField } from "./MarketField";
+import { Opportunities } from "./Opportunities";
 import { RecentSetups } from "./RecentSetups";
 import { LivePrice } from "./ui";
 
@@ -113,6 +114,8 @@ export function BeginnerHome() {
           </div>
         )}
       </section>
+
+      <Opportunities lang="ms" />
 
       <RecentSetups lang="ms" />
     </div>

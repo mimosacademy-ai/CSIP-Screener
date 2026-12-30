@@ -91,3 +91,39 @@ Sebelum kos, hampir semuanya berada sekitar sifar. Kadar menang yang tinggi pada
 Tapisan yang paling banyak menahan setup kita ialah jarak stop: 74% candle yang ada isyarat SMC gagal di situ. Kesan melonggarkannya tidak diuji secara berasingan.
 
 Had: data funding, buku pesanan dan bantahan agen tidak ada dalam sejarah. Pasangan dipilih daripada yang masih hidup sekarang. Data ini sudah dilihat, jadi idea seterusnya perlukan data baharu atau ujian paper.
+
+# Kajian keempat: enjin peluang dengan skor berwajaran
+
+Soalan: adakah sepuluh strategi masuk dengan skor berwajaran memberi lebih banyak isyarat tanpa hasil setiap dagangan yang lebih teruk daripada peraturan ketat (v6)?
+
+**Lebih banyak: ya, kira-kira 46 kali ganda. Untung: tidak.** Purata rugi setiap dagangan lebih kecil daripada peraturan ketat dalam ketiga-tiga tempoh, tetapi bukti "tidak lebih teruk" tidak lulus syarat yang ditulis sebelum ujian. Jumlah rugi jauh lebih besar jika semua isyarat diambil, kerana bilangannya jauh lebih banyak.
+
+Data: 50 pasangan (25 OKX, 25 Bitget), candle 15m, 1 Julai 2023 hingga 28 Disember 2026. Kos 0.19% setiap dagangan. Nilai dipilih pada CAL (1 Januari 2025 hingga 23 Mei 2026) sahaja. OLD (1 Julai 2023 hingga 31 Disember 2024) belum pernah digunakan. NEW (24 Mei hingga 28 Disember 2026) pernah dilihat oleh kajian lain, bukan oleh enjin ini. Peraturan ujian ditulis sebelum keputusan dilihat, dan OLD serta NEW dilihat sekali sahaja.
+
+| Tempoh | Enjin | Isyarat sehari bagi 150 pasangan | Long | Dagangan | Capai TP1 | Purata selepas kos | Julat 95% | Profit factor |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| OLD | Ketat v6 | 12.0 | 51% | 1,862 | 52% | -0.105R | -0.18R hingga -0.02R | 0.81 |
+| OLD | Peluang | 554.8 | 51% | 70,036 | 50% | -0.079R | -0.09R hingga -0.06R | 0.85 |
+| NEW | Ketat v6 | 10.7 | 42% | 776 | 49% | -0.177R | -0.30R hingga -0.06R | 0.70 |
+| NEW | Peluang | 493.3 | 47% | 29,262 | 51% | -0.079R | -0.10R hingga -0.06R | 0.85 |
+| CAL | Ketat v6 | 12.4 | 29% | 2,101 | 51% | -0.118R | -0.19R hingga -0.05R | 0.79 |
+| CAL | Peluang | 554.6 | 46% | 76,435 | 50% | -0.085R | -0.10R hingga -0.07R | 0.84 |
+
+| Gred, OLD dan NEW | Isyarat sehari | Dagangan | Capai TP1 | Purata selepas kos | Julat 95% | Sebelum kos |
+| --- | --- | --- | --- | --- | --- | --- |
+| A | 51 | 9,572 | 52% | -0.037R | -0.08R hingga +0.01R | +0.042R |
+| B | 166 | 30,768 | 51% | -0.074R | -0.09R hingga -0.05R | +0.011R |
+| C | 318 | 58,958 | 50% | -0.089R | -0.10R hingga -0.08R | -0.002R |
+
+- Tidak lebih teruk daripada v6 (perlu 90% sampel semula dalam OLD dan NEW): 77% dan 95%. **Tidak lulus.**
+- Untung (perlu 97.5%): **tidak lulus** bagi semua gred.
+- Gred A lebih baik daripada B dan C dalam 91% (OLD) dan 98% (NEW) sampel semula. Bezanya kecil: 0.03R dan 0.07R.
+- Dengan kos 50% lebih tinggi: v6 -0.199R, peluang -0.122R, gred A -0.077R (OLD dan NEW).
+- Kena stop sebelum TP1: v6 47% dan 50%, peluang 47% dan 47%.
+- 19% peluang tidak pernah mencapai paras masuk. Yang masuk mengambil purata 17 minit selepas candle isyarat ditutup.
+- Drawdown jika semua diambil dengan risiko sama (OLD dan NEW): v6 370R, peluang 7,860R, gred A sahaja 430R.
+- Long rugi lebih banyak daripada short dalam ketiga-tiga tempoh.
+
+Pilihan pada CAL: masuk apabila harga melepasi candle isyarat (bukan pada harga tutup), kos paling tinggi 10% daripada risiko, wajaran 20/25/20/20/15, gred 75/66/58. Tiada wajaran lain yang jelas lebih baik, jadi wajaran cadangan dikekalkan. Tiada strategi yang cukup lemah untuk dimatikan. Strategi terbaik berubah mengikut tempoh: TREND +0.002R pada CAL, -0.143R pada OLD. Jadi jangan pilih strategi berdasarkan satu tempoh.
+
+Had: data Binance tidak dapat dicapai, jadi OKX dan Bitget digunakan. Tiada sejarah buku pesanan, funding sebenar atau bantahan panel. Pasangan dipilih daripada yang masih hidup sekarang. Semua data ini kini sudah dilihat; idea seterusnya perlukan ujian paper.

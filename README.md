@@ -89,6 +89,31 @@ and order flow (15), entry (15) and risk (15). A+ starts at 90, A at 80, B at 70
 It measures how complete a setup is. It is not a probability of winning, and
 neither is agreement between agents.
 
+### Opportunities, graded A, B and C
+
+A second, wider list (`src/lib/engine/opportunity.ts`, `GET /api/v3/opportunities`) runs beside the strict signals. The
+strict rules ask for a sweep of a low, momentum below zero and a price above EMA200 on three timeframes at once, which
+seldom happens together. Here any one of ten strategies may start an opportunity, long or short: trend continuation,
+breakout, pullback, early reversal, structure shift, EMA cross, MACD shift, RSI recovery, support or resistance
+reaction, and volatility expansion. The rest of the evidence moves a score and refuses nothing.
+
+| Part | Weight | Reads |
+|---|---|---|
+| Higher timeframes | 20 | side of EMA200 and structure on 1h, 4h and 1D |
+| Market structure | 25 | 15m structure, swings, sweep, fair value gap, EMA200 |
+| Momentum | 20 | MACD, WaveTrend, RSI, ASI |
+| Entry timing | 20 | distance from EMA20, candle close, volume |
+| Risk and volatility | 15 | costs against the risk, stop distance, volatility |
+
+A starts at 75 and needs the higher timeframes and structure behind it, B at 66, C at 58. Five things still refuse one:
+incomplete or old candles, volatility outside the band, a stop beyond 5 ATR, costs above 10% of the risk, and a score
+below C. Entry is a stop order past the signal candle, valid for four candles. Each is WATCHING (forming), READY
+(confirmed, price not there yet), TRIGGERED, EXPIRED, INVALIDATED or CLOSED, with its supporting, conflicting and missing
+evidence. Everything is in Settings.
+
+The list is recomputed from the last 24 hours of closed candles and kept in memory. The panel does not judge it, and
+nothing on it is published, paper traded or sent.
+
 ## Data
 
 When an exchange refuses for too many requests, nothing more is sent to it until the
@@ -172,6 +197,11 @@ A cost filter, a sideways-market filter, entry after a retest and four other ent
 rules on 1h and 4h were tested on later data they were not chosen on. None passed.
 The method and numbers are in [docs/KAJIAN-STRATEGI.md](docs/KAJIAN-STRATEGI.md).
 
+The graded opportunities give about 46 times as many ideas and lose money too. On 99,298 trades of 50 pairs from periods
+not used to set them, after costs, they averaged -0.079R (strict rules, same periods: -0.126R). A averaged -0.037R,
+B -0.074R and C -0.089R. The smaller loss comes with lower costs per trade; whether it is really better than the strict
+rules did not pass the test set beforehand. Taking all of them loses far more in total, because there are far more.
+
 So the app is a learning tool. Every signal and signal alert says it is unproven, with
 the numbers from `src/lib/evidence.ts`. The home page opens in a simple view in Malay;
 "Penuh" shows the full dashboard, and "Belajar" explains the terms.
@@ -186,6 +216,7 @@ crypto only. M15 had the weakest result of the three timeframes there too.
 |---|---|
 | `src/lib/indicators/` | the two Pine scripts and the confirmations. `adapters.ts` is the list; a new indicator is one more entry there |
 | `src/lib/engine/confluence.ts`, `score.ts` | the rules and the score, shared by scanner and backtest |
+| `src/lib/engine/opportunity.ts`, `opportunityFeed.ts` | the ten strategies, their score and grades, and where each opportunity stands now |
 | `src/lib/engine/lifecycle.ts`, `trade.ts`, `paper.ts` | states of a signal, exits and costs, the paper account |
 | `src/lib/engine/v3scanner.ts`, `scheduler.ts` | the live scanner and its timing |
 | `src/lib/engine/replay.ts`, `chance.ts` | the backtest, and its comparison with random entry times |
@@ -202,6 +233,7 @@ database in `.env`.
 | Command | Checks |
 |---|---|
 | `npm test` | strategy, lifecycle, indicators, agents |
+| `npm run test:opportunity` | the ten strategies on both sides, no look ahead, limits, grades, states, and that bad data gives nothing. Part of `npm test` |
 | `npm run test:data` | request limits, what each contract follows, and the plain-language decision |
 | `npm run test:e2e` | a setup from panel to paper trade to review, vetoes, versions, lost data, reconnection, backup. Runs only on a database whose name ends in `_test`, and empties it |
 | `npm run test:coverage` | 150 pairs: choice, socket, reconnection, exchange change, three levels, what the page shows. On recorded data, part of `npm test` |
