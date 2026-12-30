@@ -3,7 +3,7 @@
  * only from the stored snapshot and the answers given then; what happened later is kept
  * apart in the evaluation.
  */
-import { and, asc, desc, eq, inArray, isNull } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, ne, or } from "drizzle-orm";
 import { z } from "zod";
 import { askClaude, inventedNumbers } from "@/lib/agents/claude";
 import { working } from "@/lib/agents/panel";
@@ -13,6 +13,7 @@ import { db } from "@/db";
 import { agentAssessments, agentDebates, improvementProposals, lifecycleEvents, marketSnapshots, paperTrades, riskDecisions, signalCandidates, signals, strategyVersions, tradeReviews } from "@/db/schema";
 import { type AppSettings, type Timeframe, TF_MS } from "@/lib/config";
 import { buildSeries } from "@/lib/engine/confluence";
+import { OVER_LIMIT } from "@/lib/engine/paper";
 import { getEffectiveSettings } from "@/lib/engine/presets";
 import { regimeOf, type Regime } from "@/lib/engine/regime";
 import { log, recordHealth } from "@/lib/health";
@@ -215,7 +216,10 @@ export async function reviewEnded(): Promise<number> {
       .from(signalCandidates)
       .innerJoin(signals, eq(signals.signalId, signalCandidates.signalId))
       .leftJoin(tradeReviews, eq(tradeReviews.signalId, signalCandidates.signalId))
-      .where(and(inArray(signalCandidates.state, ["CLOSED", "EXPIRED", "INVALIDATED", "CANCELLED"]), isNull(tradeReviews.id)))
+      .leftJoin(paperTrades, eq(paperTrades.signalId, signalCandidates.signalId))
+      .where(and(inArray(signalCandidates.state, ["CLOSED", "EXPIRED", "INVALIDATED", "CANCELLED"]), isNull(tradeReviews.id),
+        // Without a paper trade there is no result to learn from, and it must not count as an entry that never filled.
+        or(isNull(paperTrades.status), ne(paperTrades.status, OVER_LIMIT))))
       .orderBy(desc(signalCandidates.updatedAt))
       .limit(10);
     if (!waiting.length) return 0;

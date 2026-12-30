@@ -137,9 +137,19 @@ console.log("Risk veto");
   veto("Depth", snapshot(1, { flow: { ...snapshot().flow!, depthUsd: 10 } }));
   veto("Setup still valid at the live price", snapshot(1, { price: { last: 98, exchange: "TEST", ageMs: 1 } }));
   const pos = (symbol: string, direction = "SHORT") => ({ symbol, tf: "15m", direction, riskPct: 0.5 });
-  veto("Daily loss limit", snapshot(), { ...account, dayPnl: -200 });
-  veto("Positions at once", snapshot(), { ...account, open: ["A", "B", "C", "D"].map((x) => pos(x)) });
-  veto("Total risk", snapshot(), { ...account, open: [{ ...pos("A"), riskPct: 1.8 }] });
+  /** The paper account's limits stop its own position. The signal is still shown, because they say nothing about the setup. */
+  const full = (name: string, acc: typeof account) => {
+    const r = decideRisk(snapshot(), acc, s);
+    const final = decide(snapshot(), panel(snapshot()), r, s);
+    check(`${name}: the paper account does not trade it`, !r.allowed && r.overLimit && r.checks.some((c) => !c.pass && c.name === name), r.checks.filter((c) => !c.pass));
+    check(`${name}: a setup the panel approves is still shown, with the reason`, final.decision === "APPROVED" && final.reasons.some((x) => /paper account's limits/.test(x)), final);
+    const poor = setup({ netRr: 1.2 });
+    const weak = decideRisk(poor, acc, s);
+    check(`${name}: together with a fault of the setup it is refused`, !weak.overLimit && decide(poor, panel(snapshot()), weak, s).decision === "REJECTED", weak.checks.filter((c) => !c.pass));
+  };
+  full("Daily loss limit", { ...account, dayPnl: -200 });
+  full("Positions at once", { ...account, open: ["A", "B", "C", "D"].map((x) => pos(x)) });
+  full("Total risk", { ...account, open: [{ ...pos("A"), riskPct: 1.8 }] });
   veto("One position per pair", snapshot(), { ...account, open: [pos("TESTUSDT")] });
   check("a setting cannot raise the risk above 0.5%", decideRisk(snapshot(), account, { ...s, risk: { ...s.risk, riskPerTradePct: 5 } }).riskPct === 0.5);
 }

@@ -15,6 +15,17 @@ export type CardState = {
   note: string;
 };
 
+/** The five states of a signal's validity, and how a finished trade ended. */
+export const LIFECYCLE = ["ACTIVE", "WAITING FOR ENTRY", "TRIGGERED", "INVALIDATED", "EXPIRED", "TARGET HIT", "STOP LOSS HIT"] as const;
+export type Lifecycle = (typeof LIFECYCLE)[number];
+const FILLED = ["ACTIVE", "TRIGGERED", "TP1_HIT", "TP2_HIT"];
+/** ACTIVE: price is in the zone and the entry may be taken now. TRIGGERED: the entry was filled and the trade runs. */
+export function lifecycleOf(entryStatus: string | null, s: Pick<CardState, "status" | "enter" | "open">): Lifecycle {
+  if (s.open) return FILLED.includes(entryStatus ?? "") ? "TRIGGERED" : s.enter ? "ACTIVE" : "WAITING FOR ENTRY";
+  if (s.status === "TARGET HIT" || s.status === "STOP LOSS HIT" || s.status === "INVALIDATED") return s.status;
+  return "EXPIRED";
+}
+
 export type CardInput = Pick<RankedRow, "direction" | "entryStatus" | "zoneLow" | "zoneHigh" | "firstStop" | "stop" | "tp1" | "tp2" | "tp3" | "trail" | "expiresAt">;
 
 /** `price` is null when there is no live price from the signal's own exchange. */

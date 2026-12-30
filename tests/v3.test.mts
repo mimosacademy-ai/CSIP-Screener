@@ -264,9 +264,9 @@ section("7. Regression (V2 features still intact)");
   check("Binance futures comes first and Bybit second", EXCHANGES[0] === "BINANCE" && EXCHANGES[1] === "BYBIT", EXCHANGES);
   check("six-indicator parameters preserved", settings.macd.fast === 12 && settings.macd.slow === 26 && settings.macd.signal === 9 && settings.atrPeriod === 14 && settings.emaPeriod === 200 && settings.asi.period === 10);
   check("SL buffer and TP multiples preserved", settings.slAtrBuffer === 0.5 && settings.tpR.join(",") === "1,2,3" || settings.slAtrBuffer === 0.5);
-  check("30 pairs by default", settings.universeSize === 30);
+  check("150 pairs by default", settings.universeSize === 150 && settings.maxPairsPerScan === 150);
   check("scan interval preserved at 300s", settings.scanIntervalSeconds === 300);
-  check("universe refresh is 30 minutes (spec default)", settings.universeRefreshSeconds === 1800, String(settings.universeRefreshSeconds));
+  check("the pair list is chosen again every 15 minutes", settings.universeRefreshSeconds === 900, String(settings.universeRefreshSeconds));
 
   const uni = await refreshUniverse(settings);
   check("The pair list still refreshes", uni.rows.length > 0, `${uni.rows.length} rows`);

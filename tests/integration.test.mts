@@ -55,7 +55,10 @@ check("a repeat read makes no exchange request", again.apiCalls === 0, again.api
   const older = again.candles[0].openTimeMs - TF_MS["1h"];
   held.candles = [{ ...again.candles[0], openTimeMs: older }, ...again.candles.slice(0, -1).map((c, i) => (i === 100 ? { ...c, volume: -1 } : c))];
   const next = await getCandles(symbol, "1h", 499);
-  check("a new candle is added to the ones in memory", next.apiCalls === 1 && next.gaps === 0 && !next.stale && next.candles.length === 499 && next.candles.some((c) => c.volume === -1) && next.candles.at(-1)!.openTimeMs === again.candles.at(-1)!.openTimeMs, [next.apiCalls, next.candles.length]);
+  // Where an hour is its four quarters, it is put together from the ones in memory without a request, and equals the exchange's own.
+  const [mine, theirs] = [next.candles.at(-1)!, again.candles.at(-1)!];
+  check("a new candle equals the one of the exchange", mine.open === theirs.open && mine.high === theirs.high && mine.low === theirs.low && mine.close === theirs.close && Math.abs(mine.volume - theirs.volume) <= 1e-6 * theirs.volume, [mine, theirs, next.source]);
+  check("a new candle is added to the ones in memory", next.apiCalls <= 1 && next.gaps === 0 && !next.stale && next.candles.length === 499 && next.candles.some((c) => c.volume === -1) && next.candles.at(-1)!.openTimeMs === again.candles.at(-1)!.openTimeMs, [next.apiCalls, next.candles.length]);
   held.candles = again.candles.filter((_, i) => i !== 200);
   cache.forEach((v) => { if (v.candles.some((c) => c.volume === -1)) v.candles = again.candles.filter((_, i) => i !== 200 && i !== 498); });
   const healed = await getCandles(symbol, "1h", 499);

@@ -193,7 +193,8 @@ export function SettingsView() {
         onSubmit={(e) => {
           e.preventDefault();
           const { confluence, universeSize, minTurnover24hUsd, feeRatePct, slippagePct, fundingReservePct, maxStopAtrMultiple, maxHoldBars, trailAtr, maxOpenPerSide, markets, maxMove24hPct, minListingDays } = settings;
-          void send("/api/settings", "PUT", { confluence, universeSize, minTurnover24hUsd, feeRatePct, slippagePct, fundingReservePct, maxStopAtrMultiple, maxHoldBars, trailAtr, maxOpenPerSide, markets, maxMove24hPct, minListingDays }, "Settings saved.");
+          // Every listed pair is scanned, so the two numbers move together.
+          void send("/api/settings", "PUT", { confluence, universeSize, maxPairsPerScan: universeSize, minTurnover24hUsd, feeRatePct, slippagePct, fundingReservePct, maxStopAtrMultiple, maxHoldBars, trailAtr, maxOpenPerSide, markets, maxMove24hPct, minListingDays }, "Settings saved.");
         }}
       >
         <h2>Signals, market and costs</h2>
@@ -204,7 +205,7 @@ export function SettingsView() {
           <Num label="Widest stop allowed" unit="ATR" min={0.5} max={20} step={0.1} value={settings.maxStopAtrMultiple} onChange={(v) => setS({ maxStopAtrMultiple: v })} />
           <Num label="Close a trade after" unit="candles" min={1} max={1000} value={settings.maxHoldBars} onChange={(v) => setS({ maxHoldBars: v })} />
           <Num label="Trailing stop after TP1" unit="ATR" help="0 sells the second half at TP2 and TP3 instead" min={0} max={20} step={0.5} value={settings.trailAtr} onChange={(v) => setS({ trailAtr: v })} />
-          <Num label="Most signals open in one direction" help="Coins move together, so five shorts are close to one large bet. 0 for no limit" min={0} max={100} value={settings.maxOpenPerSide} onChange={(v) => setS({ maxOpenPerSide: v })} />
+          <Num label="Most paper positions in one direction" help="Coins move together, so five shorts are close to one large bet. Signals past it are still shown, marked as over the limit. 0 for no limit" min={0} max={100} value={settings.maxOpenPerSide} onChange={(v) => setS({ maxOpenPerSide: v })} />
           <fieldset>
             <legend className="mb-1">Markets to scan</legend>
             <div className="flex flex-wrap gap-x-6 gap-y-2">
@@ -213,9 +214,9 @@ export function SettingsView() {
               ))}
             </div>
           </fieldset>
-          <Num label="Leave out pairs that moved more than" unit="% in 24 hours" help="After a jump this large price often snaps back. 0 for no limit" min={0} max={1000} value={settings.maxMove24hPct} onChange={(v) => setS({ maxMove24hPct: v })} />
-          <Num label="Leave out pairs listed in the last" unit="days" help="Pionex does not give the date. 0 for no limit" min={0} max={365} value={settings.minListingDays} onChange={(v) => setS({ minListingDays: v })} />
-          <Num label="Most pairs to scan" min={1} max={300} value={settings.universeSize} onChange={(v) => setS({ universeSize: v })} />
+          <Num label="No signals for pairs that moved more than" unit="% in 24 hours" help="After a jump this large price often snaps back. They are still analysed. 0 for no limit" min={0} max={1000} value={settings.maxMove24hPct} onChange={(v) => setS({ maxMove24hPct: v })} />
+          <Num label="No signals for pairs listed in the last" unit="days" help="They are still analysed. Pionex does not give the date. 0 for no limit" min={0} max={365} value={settings.minListingDays} onChange={(v) => setS({ minListingDays: v })} />
+          <Num label="Pairs to scan, most traded first" min={10} max={300} value={settings.universeSize} onChange={(v) => setS({ universeSize: v })} />
           <Num label="Minimum 24h volume" unit="USDT" min={0} max={1e10} step={100000} value={settings.minTurnover24hUsd} onChange={(v) => setS({ minTurnover24hUsd: v })} />
           <Num label="Fee per side" unit="%" help="An estimate. Check your own fee tier" min={0} max={1} step={0.005} value={settings.feeRatePct} onChange={(v) => setS({ feeRatePct: v })} />
           <Num label="Slippage per side" unit="%" min={0} max={1} step={0.005} value={settings.slippagePct} onChange={(v) => setS({ slippagePct: v })} />

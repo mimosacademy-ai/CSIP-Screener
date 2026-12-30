@@ -1,7 +1,8 @@
 "use client";
 
 /**
- * Home page. The market, the ranked signals, then the board: every pair and timeframe
+ * Home page. The market and how much of it is watched, the confirmed signals, the setups that may
+ * become one, the watchlist, then the board: every pair and timeframe
  * with one cell per condition, so it is plain what each setup still lacks.
  */
 import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
@@ -9,11 +10,15 @@ import dynamic from "next/dynamic";
 import Link from "next/link";
 import { startPriceStream, stopPriceStream } from "@/lib/stream/priceStore";
 import { GATE_COLUMNS, OLD_MS } from "@/lib/gates";
+import type { Coverage, CoverageBrief } from "@/lib/coverage";
+import { type Json, useApi } from "@/lib/useApi";
 import type { BoardResponse, BoardRow } from "@/lib/types";
 import { whileVisible } from "@/lib/visible";
+import { CoveragePanel } from "./CoveragePanel";
 import { Dossier } from "./Dossier";
 import { MarketOverview } from "./MarketOverview";
 import { RankedSignals } from "./RankedSignals";
+import { SetupLists } from "./SetupLists";
 import { SignalCards } from "./SignalCards";
 import { GateList, LivePrice, utc } from "./ui";
 
@@ -61,9 +66,13 @@ export function DashboardV3() {
   const [search, setSearch] = useState("");
   const [expanded, setExpanded] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
+  // The counts are small and asked for often. The lists change with a scan, and their previews once a minute.
+  const coverage = useApi<Json<CoverageBrief>>("/api/v3/coverage?brief=1", 15_000);
+  const setups = useApi<Json<Coverage>>("/api/v3/coverage", 60_000);
+  const { reload: reloadSetups } = setups;
 
   const loadBoard = useCallback(async () => {
-    const r = await getJson<BoardResponse>("/api/v3/board?limit=450");
+    const r = await getJson<BoardResponse>("/api/v3/board");
     if (!r) return;
     setBoard(r);
     const newest = Math.max(0, ...r.rows.map((x) => Date.parse(x.checkedAt)));
@@ -91,9 +100,12 @@ export function DashboardV3() {
   const finished = progress && !progress.scanning ? progress.jobId : null;
   useEffect(() => {
     if (finished === null) return;
-    const t = setTimeout(() => void loadBoard(), 0);
+    const t = setTimeout(() => {
+      void loadBoard();
+      void reloadSetups();
+    }, 0);
     return () => clearTimeout(t);
-  }, [finished, loadBoard]);
+  }, [finished, loadBoard, reloadSetups]);
 
   const stopped = progress !== null && !progress.scanning && progress.status === "FAILED";
 
@@ -166,13 +178,15 @@ export function DashboardV3() {
       )}
 
       <MarketOverview />
+      <CoveragePanel data={coverage.data} error={coverage.error} at={coverage.at} />
       <SignalCards onOpen={setSelected} scan={progress} />
+      <SetupLists data={setups.data} error={setups.error} at={setups.at} />
 
       <section>
         <div className="flex flex-wrap items-end gap-3 mb-2">
           <div className="flex-1 basis-72">
             <h2>Setup board</h2>
-            <p className="text-muted">A filled cell is a condition that is met. Closest setups first; select a row for the readings.</p>
+            <p className="text-muted">Every analysed pair. A filled cell is a condition that is met. Closest setups first; select a row for the readings.</p>
           </div>
           <div className="filters">
             <select aria-label="Timeframe" value={tf} onChange={(e) => setTf(e.target.value)}>
@@ -192,10 +206,10 @@ export function DashboardV3() {
         {!board ? (
           <p className="text-muted">Loading…</p>
         ) : board.total === 0 ? (
-          <p className="text-muted">No scan has finished yet. The first one takes about 20 seconds; choose Scan now to start it.</p>
+          <p className="text-muted">No scan has finished yet. The first one takes about three minutes, because the candle history of every pair is read once.</p>
         ) : oldSince ? (
           <p className="text-muted max-w-[80ch]">
-            {stopped ? "The scan failed. Choose Scan now to try again." : "The server sleeps when nobody has this page open, and it has just woken up. New results appear here when the first scan finishes, usually within a minute."} The last results are from {utc(oldSince)} UTC and are not shown, because they may no longer hold.
+            {stopped ? "The scan failed. Choose Scan now to try again." : "The server sleeps when nobody has this page open, and it has just woken up. New results appear here when the first scan finishes, usually within a few minutes."} The last results are from {utc(oldSince)} UTC and are not shown, because they may no longer hold.
           </p>
         ) : (
           <Board rows={rows} expanded={expanded} onToggle={setExpanded} />

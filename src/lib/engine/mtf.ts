@@ -45,6 +45,11 @@ export type MtfResult = {
     summary: string;
   };
   provider: string;
+  /** Where the candles of each frame came from. */
+  sources: Partial<Record<Timeframe, string>>;
+  /** Frames that could not be read, and why. */
+  failures?: string[];
+  _cached?: boolean;
 };
 
 export const EXCHANGE_CHANGED = "The exchange changed during the scan";
@@ -57,16 +62,21 @@ export async function analyzeMultiTimeframe(
   const tfs = settings.mtfTimeframes;
   const rows: MtfMatrixRow[] = [];
   const analyses: Record<string, FrameAnalysis> = {};
+  const sources: MtfResult["sources"] = {};
   let provider = "";
   let allCached = true;
   let maxFailures = 0;
   const failures: string[] = [];
 
+  const read = (tf: Timeframe) => getCandles(symbol, tf, settings.candlesPerTimeframe[tf], { refreshFromApi: opts.refresh, maxBars: opts.maxBars });
+  // First, because the newest candles of the higher frames can be put together from it.
+  const quarters = tfs.includes("15m") ? await read("15m").then((r) => ({ r }), (err: Error) => ({ err })) : null;
+
   for (const tf of tfs) {
-    const limit = settings.candlesPerTimeframe[tf];
     let res;
     try {
-      res = await getCandles(symbol, tf, limit, { refreshFromApi: opts.refresh, maxBars: opts.maxBars });
+      if (tf === "15m" && quarters && "err" in quarters) throw quarters.err;
+      res = tf === "15m" && quarters && "r" in quarters ? quarters.r : await read(tf);
     } catch (err) {
       failures.push(`${tf}: ${(err as Error).message}`);
       maxFailures++;
@@ -74,6 +84,7 @@ export async function analyzeMultiTimeframe(
     }
     if (provider && provider !== res.provider) throw new Error(EXCHANGE_CHANGED);
     provider = res.provider;
+    sources[tf] = res.source;
     if (res.apiCalls === 0) allCached = allCached && true;
     else allCached = false;
     if (res.candles.length < 60) {
@@ -182,7 +193,8 @@ export async function analyzeMultiTimeframe(
       summary: `${bullishVotes}/${evaluated} bullish, ${bearishVotes}/${evaluated} bearish, ${neutralVotes}/${evaluated} neutral (1D: ${htf?.direction ?? "NO_DATA"}, 4H: ${h4?.direction ?? "NO_DATA"})`,
     },
     provider,
+    sources,
     ...(failures.length ? { failures } : {}),
     _cached: allCached && rows.length > 0,
-  } as MtfResult & { failures?: string[]; _cached?: boolean };
+  };
 }

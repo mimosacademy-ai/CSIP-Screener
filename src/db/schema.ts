@@ -618,7 +618,7 @@ export const paperTrades = pgTable(
     direction: text("direction").notNull(),
     tf: text("tf").notNull(),
     regime: text("regime"),
-    /** PLANNED, OPEN, CLOSED or NOT_FILLED. */
+    /** PLANNED, OPEN, CLOSED, NOT_FILLED, or OVER_LIMIT when the account was full and did not take the signal. */
     status: text("status").notNull(),
     equityBefore: doublePrecision("equity_before").notNull(),
     riskPct: doublePrecision("risk_pct").notNull(),

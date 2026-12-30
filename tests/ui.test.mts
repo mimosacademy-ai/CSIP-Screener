@@ -103,6 +103,13 @@ const controls = WIDTHS.map(async (width) => {
   await page.waitForTimeout(1500);
   await shape(page, `${width} full cards`, problems);
   check(`${width}: every full card says it is unproven`, await page.evaluate(() => [...document.querySelectorAll(".signal-card")].every((c) => c.textContent?.includes("Unproven"))));
+  const text = (await page.textContent("main")) ?? "";
+  check(`${width}: coverage, confirmed, developing and watchlist are four sections`, await page.evaluate(() => ["Market coverage", "Confirmed signals", "Developing setups", "Market watchlist"].every((x) => document.querySelectorAll(`section[aria-label="${x}"]`).length === 1)));
+  check(`${width}: subscribed, monitored and analysed pairs are told apart`, ["Target", "Discovered", "Subscribed", "Monitored now", "Analysed", "Data freshness", "WebSocket", "Data provider"].every((x) => text.includes(x)));
+  check(`${width}: a developing setup is never shown as confirmed`, await page.evaluate(() => [...document.querySelectorAll('section[aria-label="Developing setups"] tbody tr')].every((r) => r.textContent?.includes("Not yet confirmed"))));
+  await page.fill('input[aria-label="Find a setup"]', "NOSUCHPAIR");
+  check(`${width}: what a filter hides is counted`, await page.evaluate(() => { const s = document.querySelector('section[aria-label="Developing setups"]')!; return s.querySelectorAll("tbody tr").length === 0 && (/hidden by the filters/.test(s.textContent ?? "") || !/\d/.test(s.querySelector("h2 span")?.textContent ?? "") || s.querySelector("h2 span")?.textContent?.trim() === "0"); }));
+  await page.fill('input[aria-label="Find a setup"]', "");
   if (await page.isVisible(".board tr.clickable")) {
     await page.click(".board tr.clickable");
     check(`${width}: a board row opens`, await page.isVisible('.board tr[data-open] + tr'));

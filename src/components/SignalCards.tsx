@@ -2,7 +2,7 @@
 
 /** Every published signal as a card, best score first, moving with the live price. */
 import { useEffect, useMemo, useState } from "react";
-import { type CardState, CARD_STATUSES, cardState, decimalsOf, distancePct, exact, FRAME, STRENGTH } from "@/lib/card";
+import { type CardState, cardState, decimalsOf, distancePct, exact, FRAME, LIFECYCLE, lifecycleOf, STRENGTH } from "@/lib/card";
 import { evidenceEn } from "@/lib/evidence";
 import type { RankedRow } from "@/lib/queries";
 import { type StreamMeta, stateAt, usePrices, useStreamMeta } from "@/lib/stream/priceStore";
@@ -18,9 +18,9 @@ const LIVE_MS = 60_000;
 const CAUGHT_UP_MS = 5 * 60_000;
 /** Checks of the data and the trade, which are not readings of an indicator. */
 const NOT_INDICATORS = ["Data", "Stop distance", "Reward after costs", "Minimum score"];
-const SHOWN = 12;
-const shown = (status: string) => words(status).replace(" / ", ", ");
-const STATUS_TONE: Record<string, string> = { "WAITING FOR TRIGGER": "pending", "ACTIVE / ENTRY VALID": "bull", "TARGET HIT": "bull", "STOP LOSS HIT": "bear", INVALIDATED: "bear" };
+/** Cards drawn at once. The button below them shows the rest. */
+const SHOWN = 24;
+const STATUS_TONE: Record<string, string> = { "WAITING FOR ENTRY": "pending", ACTIVE: "bull", "TARGET HIT": "bull", "STOP LOSS HIT": "bear", INVALIDATED: "bear" };
 
 const time = (v: number | string | null) => (v === null ? "–" : new Date(v).toLocaleString("en-GB", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit", second: "2-digit", timeZoneName: "short" }));
 
@@ -30,7 +30,7 @@ type Scan = { scanning: boolean; status: string; completedAt: string | null } | 
 
 export function SignalCards({ onOpen, scan }: { onOpen: (r: { signalId: string; published: boolean }) => void; scan: Scan }) {
   const { data, error, at, reload } = useApi<RankedResponse>("/api/ranked?status=RECENT", 15_000);
-  const [f, setF] = useState({ pair: "", tf: "", side: "", quality: "", status: "OPEN" });
+  const [f, setF] = useState({ pair: "", tf: "", side: "", quality: "", status: "OPEN", age: "" });
   const [all, setAll] = useState(false);
   // The server's clock and the browser's differ, so the first render must not show either.
   const [now, setNow] = useState(0);
@@ -74,9 +74,10 @@ export function SignalCards({ onOpen, scan }: { onOpen: (r: { signalId: string; 
       (!f.tf || row.timeframe === f.tf) &&
       (!f.side || row.direction === f.side) &&
       row.score >= Number(f.quality) &&
-      (f.status === "ALL" || (f.status === "OPEN" ? state.open : state.status === f.status)),
+      (!f.age || now - Date.parse(row.at) <= Number(f.age) * 3_600_000) &&
+      (f.status === "ALL" || (f.status === "OPEN" ? state.open : lifecycleOf(row.entryStatus, state) === f.status)),
   );
-  const narrowed = Boolean(f.pair || f.tf || f.side || f.quality || f.status !== "OPEN");
+  const narrowed = Boolean(f.pair || f.tf || f.side || f.quality || f.age || f.status !== "OPEN");
   const pick = (key: keyof typeof f, label: string, options: Array<readonly [string, string]>) => (
     <select aria-label={label} value={f[key]} onChange={(e) => setF({ ...f, [key]: e.target.value })}>
       {options.map(([v, t]) => (
@@ -88,16 +89,20 @@ export function SignalCards({ onOpen, scan }: { onOpen: (r: { signalId: string; 
   );
 
   return (
-    <section aria-label="Trading signals">
+    <section aria-label="Confirmed signals">
       <SourceLine meta={meta} now={now} />
       <div className="flex flex-wrap items-end gap-2 mb-3 mt-4">
-        <h2 className="flex-1 basis-40">Trading signals{open > 0 && <span className="text-muted font-normal"> {open} open</span>}</h2>
+        <div className="flex-1 basis-72">
+          <h2>Confirmed signals{open > 0 && <span className="text-muted font-normal"> {open} open</span>}</h2>
+          <p className="text-muted">Every condition held on a closed candle and the panel approved it. Highest score first.{narrowed && cards.length > rows.length ? ` ${cards.length - rows.length} hidden by the filters.` : ""}</p>
+        </div>
         <div className="filters">
           <input aria-label="Trading pair" placeholder="Trading pair" value={f.pair} onChange={(e) => setF({ ...f, pair: e.target.value })} className="w-32" />
           {pick("tf", "Timeframe", [["", "All timeframes"], ["15m", "M15"], ["1h", "H1"], ["4h", "H4"]])}
           {pick("side", "Direction", [["", "Long and short"], ["LONG", "Long"], ["SHORT", "Short"]])}
           {pick("quality", "Signal quality", [["", "Any quality"], ["70", "70 and above"], ["80", "80 and above"], ["90", "90 and above"]])}
-          {pick("status", "Signal status", [["OPEN", "Open signals"], ["ALL", "Open and last 24 hours"], ...CARD_STATUSES.map((s) => [s, shown(s)] as const)])}
+          {pick("status", "Signal status", [["OPEN", "Open signals"], ["ALL", "Open and last 24 hours"], ...LIFECYCLE.map((s) => [s, words(s)] as const)])}
+          {pick("age", "Signal age", [["", "Any age"], ["1", "Last hour"], ["4", "Last 4 hours"], ["12", "Last 12 hours"]])}
         </div>
       </div>
       {!data ? (
@@ -184,11 +189,10 @@ function SignalCard({ row: r, quote, state, now, meta, onOpen }: Shown & { now: 
   const readings = r.indicators.filter((i) => !NOT_INDICATORS.includes(i.name));
   const met = readings.filter((i) => i.pass);
   const left = r.expiresAt ? Date.parse(r.expiresAt) - now : 0;
-  const waiting = state.status === "WAITING FOR TRIGGER" || state.enter;
+  const label = lifecycleOf(r.entryStatus, state);
+  const waiting = label === "WAITING FOR ENTRY" || state.enter;
   // The page's own state describes the exchange in use, which may not be this signal's.
   const feed = !quote.live ? (stateAt(meta, now) === "RECONNECTING" ? "RECONNECTING" : quote.at === null ? "DISCONNECTED" : "STALE DATA") : r.exchange === meta.primary || !meta.failover ? "LIVE" : "BACKUP ACTIVE";
-  // A trade that runs is active, but only the zone and the window make an entry valid.
-  const label = state.status === "ACTIVE / ENTRY VALID" && !state.enter ? "ACTIVE" : state.status;
   return (
     <article className={`signal-card ${long ? "long" : "short"} ${state.open ? "" : "ended"}`} aria-label={`${r.symbol} ${r.direction} ${FRAME[r.timeframe] ?? r.timeframe}, ${label}`}>
       <header className="flex items-start justify-between gap-3">
@@ -203,12 +207,14 @@ function SignalCard({ row: r, quote, state, now, meta, onOpen }: Shown & { now: 
       </header>
 
       <div>
-        <span className={`badge badge-${label === "ACTIVE" ? "neutral" : (STATUS_TONE[label] ?? "neutral")} font-semibold`}>{shown(label)}</span>
+        <span className={`badge badge-${STATUS_TONE[label] ?? "neutral"} font-semibold`}>{words(label)}</span>
         <p className="text-note text-muted mt-1">
           {state.note}
           {waiting && left > 0 && ` Entry window closes in ${ago(left)}.`}
         </p>
       </div>
+
+      {r.overLimit && <p className="text-note text-muted">The practice account was full, so no paper position follows this signal.</p>}
 
       <p className="unproven">{evidenceEn(r.timeframe, r.strategyVersion)}</p>
 

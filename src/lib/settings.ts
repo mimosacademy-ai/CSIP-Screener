@@ -22,9 +22,28 @@ function deepMerge<T>(base: T, patch: unknown): T {
   return out as T;
 }
 
+/** Revision 3 follows 150 pairs. Only a coverage below that is raised; every other stored setting stays as it was. */
+export function widen(old: AppSettings): AppSettings {
+  const d = DEFAULT_SETTINGS;
+  const universeSize = Math.max(old.universeSize, d.universeSize);
+  return {
+    ...old,
+    universeSize,
+    // Pairs that are listed but not scanned would be shown without ever being analysed.
+    maxPairsPerScan: Math.max(old.maxPairsPerScan, universeSize),
+    universeRefreshSeconds: Math.min(old.universeRefreshSeconds, d.universeRefreshSeconds),
+  };
+}
+
+async function upgradeCoverage(old: AppSettings): Promise<AppSettings> {
+  const value = { ...widen(old), revision: SETTINGS_REVISION };
+  await db.update(appSettings).set({ value, updatedAt: new Date() }).where(eq(appSettings.key, SETTINGS_KEY));
+  return value;
+}
+
 /**
  * Moves an installation from before the agent panel to its market and mode: Binance
- * first with failover, 30 pairs, M15. Runs once; later choices made on the settings
+ * first with failover, 150 pairs, M15. Runs once; later choices made on the settings
  * page are kept. A Custom preset stays selected.
  */
 async function upgrade(old: AppSettings): Promise<AppSettings> {
@@ -55,7 +74,9 @@ export async function getSettings(): Promise<AppSettings> {
   if (rows.length > 0) {
     const stored = rows[0].value as Record<string, unknown>;
     value = deepMerge(DEFAULT_SETTINGS, stored);
-    if (Number(stored.revision ?? 1) < SETTINGS_REVISION) value = await upgrade(value);
+    const revision = Number(stored.revision ?? 1);
+    if (revision < 2) value = await upgrade(value);
+    else if (revision < SETTINGS_REVISION) value = await upgradeCoverage(value);
   }
   g.__settings = { value, at: Date.now() };
   return value;

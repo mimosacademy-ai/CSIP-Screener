@@ -41,30 +41,31 @@ export const ENTRY_TIMEFRAMES: Timeframe[] = ["5m", "15m", "1h", "4h"];
 
 export type Direction = "LONG" | "SHORT";
 /** Raise to give stored settings the new defaults listed in settings.ts, once. */
-export const SETTINGS_REVISION = 2;
+export const SETTINGS_REVISION = 3;
 
 /** Where market data comes from, first choice first. The app moves between them by itself; see providers/registry.ts. */
 export const EXCHANGES = ["BINANCE", "BYBIT", "OKX", "BITGET", "GATE", "PIONEX"] as const;
 
 export const DEFAULT_SETTINGS = {
-  universeSize: 30,
+  /** The most traded pairs that are followed and analysed. */
+  universeSize: 150,
   minTurnover24hUsd: 1_000_000,
-  /** Pairs with a wider bid-ask spread are left out, and no signal is approved above it. */
+  /** Pairs with a wider bid-ask spread are analysed but get no signal, and no signal is approved above it. */
   maxSpreadPct: 0.08,
   /** What to scan. Tokenised shares and commodities follow other markets, so they start off. */
   markets: { crypto: true, stock: false, commodity: false } as Record<Market, boolean>,
-  /** Pairs that moved further than this in 24 hours, either way, are left out. 0 for no limit. */
+  /** Pairs that moved further than this in 24 hours, either way, are analysed but get no signal. 0 for no limit. */
   maxMove24hPct: 30,
-  /** Pairs listed more recently than this are left out, where the exchange gives the date. 0 for no limit. */
+  /** Pairs listed more recently than this are analysed but get no signal, where the exchange gives the date. 0 for no limit. */
   minListingDays: 30,
 
   /** Screening engine */
   /** Primary full scan: every 5 minutes. */
   scanIntervalSeconds: 300,
-  maxPairsPerScan: 30,
+  maxPairsPerScan: 150,
   scanConcurrency: 6,
-  /** Universe refresh: every 30 minutes, independent of the scan schedule. */
-  universeRefreshSeconds: 1800,
+  /** The list of pairs is chosen again every 15 minutes. Prices and volumes in it are read with every scan. */
+  universeRefreshSeconds: 900,
   tickIntervalSeconds: 15,
   candlesPerTimeframe: {
     "1d": 499,
@@ -186,7 +187,7 @@ export const DEFAULT_SETTINGS = {
     maxDebateRounds: 2,
     callTimeoutMs: 45_000,
     dailyBudgetUsd: 2,
-    /** Candidates examined in full per scan. */
+    /** Incomplete setups shown to the panel per scan. A setup that meets every condition is always examined. */
     maxCandidates: 8,
   },
 

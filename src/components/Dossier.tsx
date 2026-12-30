@@ -4,6 +4,7 @@
 import Link from "next/link";
 import { useState } from "react";
 import type { dossier } from "@/lib/queries";
+import { onlyOverLimit, type RiskCheck } from "@/lib/agents/risk";
 import type { Evidence } from "@/lib/agents/types";
 import type { Evaluation } from "@/lib/learning/review";
 import { type Json, send, useApi } from "@/lib/useApi";
@@ -170,9 +171,9 @@ export function Dossier({ signalId, onBack, embedded = false }: { signalId: stri
               <tbody>
                 {(
                   [
-                    ["Status", words(paper.outcome ?? paper.status)],
+                    ["Status", paper.status === "OVER_LIMIT" ? "Not taken: the account had reached its limits" : words(paper.outcome ?? paper.status)],
                     ["Planned entry and stop", `${price(paper.plannedEntry)} and ${price(paper.plannedStop)}`],
-                    ["Assumed fill", paper.fillPrice === null ? "Never filled" : `${price(paper.fillPrice)} at ${utc(paper.openedAt)}`],
+                    ["Assumed fill", paper.status === "OVER_LIMIT" ? "–" : paper.fillPrice === null ? "Never filled" : `${price(paper.fillPrice)} at ${utc(paper.openedAt)}`],
                     ["Exit", paper.exitPrice === null ? "–" : `${price(paper.exitPrice)} at ${utc(paper.closedAt)}`],
                     ["Costs", paper.fees === null ? "–" : `${((paper.fees ?? 0) + (paper.slippage ?? 0) + (paper.funding ?? 0)).toFixed(2)} USDT`],
                     ["Net result", paper.netPnl === null ? "–" : `${signed(paper.netPnl, 2, " USDT")} (${signed(paper.realizedR, 2, "R")})`],
@@ -190,7 +191,7 @@ export function Dossier({ signalId, onBack, embedded = false }: { signalId: stri
         )}
         </div>
         <div className="panel overflow-x-auto" tabIndex={0}>
-          <h2 className="panel-title">Risk manager {risk ? (risk.allowed ? "allowed it" : "vetoed it") : ""}</h2>
+          <h2 className="panel-title">Risk manager {risk ? (risk.allowed ? "allowed it" : onlyOverLimit(risk.checks as RiskCheck[]) ? "found the paper account full" : "vetoed it") : ""}</h2>
           {risk ? <GateList gates={(risk.checks as Check[]).map((x) => ({ name: x.name, pass: x.pass, reason: x.detail }))} direction={c.direction} /> : <p className="text-muted px-4 pb-4">Not checked yet.</p>}
         </div>
       </div>
