@@ -54,6 +54,13 @@ export function BeginnerHome() {
               Belajar cara membaca isyarat
             </Link>
           </div>
+          <p className="mt-6 max-w-[56ch]">
+            Berdagang sendiri di bursa?{" "}
+            <Link className="link" href="/trade">
+              Buka Ruang trade
+            </Link>{" "}
+            untuk merancang dengan harga masa nyata dan belajar pada setiap langkah.
+          </p>
         </div>
         <MarketField />
       </div>

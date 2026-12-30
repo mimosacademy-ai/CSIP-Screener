@@ -922,3 +922,142 @@ summary {
     animation: none !important;
   }
 }
+
+/* Trade page: price and chart first, then the plan with its lessons beside it. */
+.trade {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-8);
+}
+.trade-price > p:first-child {
+  font-size: var(--text-hero);
+  line-height: 1.08;
+  font-weight: 700;
+  font-stretch: 84%;
+  font-variant-numeric: tabular-nums;
+}
+.live-chart {
+  width: 100%;
+  height: clamp(280px, 48vh, 460px);
+}
+.desk {
+  display: grid;
+  gap: var(--space-8);
+  margin-top: var(--space-6);
+  padding-top: var(--space-6);
+  border-top: 1px solid var(--rule);
+}
+.desk > * {
+  min-width: 0;
+}
+@media (min-width: 1000px) {
+  .desk {
+    grid-template-columns: minmax(0, 7fr) minmax(0, 6fr);
+    gap: var(--space-12);
+  }
+}
+.btn.side-long[aria-pressed="true"],
+.btn.side-short[aria-pressed="true"] {
+  background: var(--bull);
+  border-color: var(--bull);
+  color: var(--on-signal);
+  font-weight: 640;
+}
+.btn.side-short[aria-pressed="true"] {
+  background: var(--bear);
+  border-color: var(--bear);
+}
+.plan-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  align-items: end;
+  gap: var(--space-3) var(--space-4);
+  margin-top: var(--space-4);
+}
+.plan-fields input {
+  width: 100%;
+}
+.plan-result {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: var(--space-4);
+  margin-top: var(--space-5);
+  font-variant-numeric: tabular-nums;
+}
+.plan-result dt {
+  color: var(--muted);
+}
+.plan-result .text-title {
+  font-weight: 640;
+  font-stretch: 88%;
+}
+.plan-result dd:last-child {
+  font-size: var(--text-note);
+}
+.checks {
+  margin-top: var(--space-3);
+  border-top: 1px solid var(--border);
+}
+.checks li {
+  border-bottom: 1px solid var(--rule);
+}
+.checks summary {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr) 16px;
+  gap: var(--space-2);
+  padding: var(--space-3) 0;
+  list-style: none;
+}
+.checks summary::-webkit-details-marker {
+  display: none;
+}
+.checks summary > :first-child {
+  font-weight: 700;
+}
+.checks .turn {
+  align-self: start;
+  text-align: center;
+  color: var(--muted);
+  transition: transform var(--fast) var(--ease);
+}
+.checks details[open] .turn {
+  transform: rotate(180deg);
+}
+.checks details > p {
+  max-width: 64ch;
+  padding: 0 0 var(--space-4) 28px;
+}
+.own-trades {
+  display: grid;
+  gap: var(--space-4);
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr));
+}
+.own-trade {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+.own-result {
+  font-size: var(--text-display);
+  line-height: 1.15;
+  font-weight: 680;
+  font-stretch: 85%;
+  font-variant-numeric: tabular-nums;
+}
+.own-result small {
+  display: block;
+  color: var(--muted);
+  font-size: var(--text-note);
+  font-weight: 400;
+  font-stretch: 100%;
+}
+.own-levels {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--space-2) var(--space-4);
+  font-variant-numeric: tabular-nums;
+}
+.own-levels dt {
+  color: var(--muted);
+  font-size: var(--text-note);
+}

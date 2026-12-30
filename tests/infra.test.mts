@@ -159,7 +159,7 @@ console.log("Background tabs");
 console.log("Coverage");
 console.log("Old prices are counted only for the pairs in use");
 {
-  const { livePrices, priceHubStats, setDesiredSymbols } = await import("../src/lib/stream/priceHub");
+  const { livePrices, priceHubStats, setDesiredSymbols, watchPairs, wantedPrices } = await import("../src/lib/stream/priceHub");
   const put = (symbol: string, age: number) => livePrices().set(symbol, { symbol, price: 1, prevPrice: 1, direction: "FLAT", updatedAt: Date.now() - age, provider: "TEST" });
   put("AAAUSDT", 0); put("BBBUSDT", 0);
   for (let i = 0; i < 900; i++) put(`X${i}USDT`, 600_000);
@@ -168,8 +168,17 @@ console.log("Old prices are counted only for the pairs in use");
   check("pairs nobody follows are left out", live.symbols === 2 && live.staleSymbols === 0 && live.desired === 3, live);
   put("BBBUSDT", 60_000);
   check("one that is followed still shows as old", priceHubStats().staleSymbols === 1);
-  livePrices().clear();
+  put("OLDUSDT", 0);
+  const [one, two] = [watchPairs(["OLDUSDT"]), watchPairs(["OLDUSDT"])];
+  setDesiredSymbols(["AAAUSDT"]);
+  one(); one();
+  check("a pair an open page needs stays after a new scan and while one page remains", wantedPrices().has("OLDUSDT") && priceHubStats().desired === 2);
+  two();
+  check("and ends with the last page", !wantedPrices().has("OLDUSDT") && priceHubStats().desired === 1);
+  watchPairs(["OLDUSDT"]);
   setDesiredSymbols([]);
+  check("an empty list still means every pair", priceHubStats().desired === 0);
+  livePrices().clear();
 }
 
 console.log("The database address");

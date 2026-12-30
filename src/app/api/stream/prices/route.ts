@@ -1,7 +1,10 @@
+import { inArray } from "drizzle-orm";
+import { db } from "@/db";
+import { instruments } from "@/db/schema";
 import { getRegistry, getBinanceHealth, binanceTurnoverSource, probeBinance } from "@/lib/providers/registry";
 import { getSettings } from "@/lib/settings";
 import { binanceFutureSymbols } from "@/lib/providers/binance";
-import { priceHubStats, startPriceHub, wantedPrices } from "@/lib/stream/priceHub";
+import { priceHubStats, startPriceHub, wantedPrices, watchPairs } from "@/lib/stream/priceHub";
 import { eventStream, nothingSent, priceFrame } from "@/lib/stream/feed";
 import { streamedSymbols } from "@/lib/engine/scheduler";
 
@@ -10,14 +13,21 @@ export const runtime = "nodejs";
 export const maxDuration = 300;
 
 /** Prices reach the page at most this often. Signals are followed on the server and do not wait for it. */
-const EVERY_MS = 2_000;
+const EVERY_MS = 1_000;
+/** Pairs one page may ask for beside the scanned ones. */
+const MAX_ALSO = 20;
 
 /** Live prices as server-sent events: a full set first, then the changes. The hub shares one exchange socket between all pages. */
 export async function GET(req: Request) {
   const settings = await getSettings();
   startPriceHub(await streamedSymbols(settings.universeSize));
 
+  // Pairs of the visitor's own open trades. Only known ones: some exchanges refuse a whole request over one wrong name.
+  const asked = (new URL(req.url).searchParams.get("also") ?? "").split(",").filter(Boolean).slice(0, MAX_ALSO);
+  const known = asked.length ? await db.select({ symbol: instruments.symbol }).from(instruments).where(inArray(instruments.symbol, asked)) : [];
+
   return eventStream(req.signal, (send) => {
+    const unwatch = watchPairs(known.map((r) => r.symbol));
     const sent = nothingSent();
     let meta = "";
     const push = () => {
@@ -29,7 +39,10 @@ export async function GET(req: Request) {
     };
     push();
     const timer = setInterval(push, EVERY_MS);
-    return () => clearInterval(timer);
+    return () => {
+      clearInterval(timer);
+      unwatch();
+    };
   });
 }
 

@@ -17,7 +17,7 @@ const TONE: Record<Verdict, string> = { "DALAM ZON": "go", TUNGGU: "wait", LANGK
 export type RankedResponse = { rows: RankedRow[]; freshness: { stale: boolean }; record: string };
 
 /** Seconds matter here: the entry window closes and prices grow old between two answers of the server. */
-function useClock() {
+export function useClock() {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), 1000);

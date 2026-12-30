@@ -1,12 +1,13 @@
 "use client";
 
-/** The five pages people come for in a line, the rest behind More. On a narrow screen both lists open from Menu. */
+/** The six pages people come for in a line, the rest behind More. On a narrow screen both lists open from Menu. */
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 
 const MAIN = [
   ["/", "Signals"],
+  ["/trade", "Trade"],
   ["/screener", "Screener"],
   ["/belajar", "Belajar"],
   ["/performance", "Performance"],
