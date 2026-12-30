@@ -1,105 +1,239 @@
 "use client";
 
-import Link from "next/link";
-import type { performance } from "@/lib/queries";
+/** How every signal of the system did, traded or not. The paper account has its own place on the Intelligence page. */
+import { useState } from "react";
+import { FRAME } from "@/lib/card";
+import { type OpportunityStrategy, SIGNAL_TIMEFRAMES } from "@/lib/config";
+import type { SignalResults } from "@/lib/engine/signalResults";
+import { OPPORTUNITY_EVIDENCE } from "@/lib/evidence";
 import { type Json, useApi } from "@/lib/useApi";
 import { EquityCurve } from "./EquityCurve";
-import { Figure, signed, tone, words } from "./ui";
+import { useMode } from "./mode";
+import { OUTCOME, STRATEGY } from "./Opportunities";
+import type { Lang } from "./RecentSetups";
+import { price, Side, signed, tone, utc } from "./ui";
 
-type Performance = Json<Awaited<ReturnType<typeof performance>>>;
-const MIN_SAMPLE = 30;
-const pct = (v: number | null) => (v === null ? "–" : `${(v * 100).toFixed(0)}%`);
-const minutes = (m: number | null) => (m === null ? "–" : m < 120 ? `${Math.round(m)} min` : `${(m / 60).toFixed(1)} h`);
+type Data = Json<SignalResults>;
+type Group = Data["byPair"][number];
+const DAY = 86_400_000;
+const pct = (v: number | null, d = 0) => (v === null ? "–" : `${(v * 100).toFixed(d)}%`);
+const count = (n: number) => n.toLocaleString("en-US");
+
+const TEXT = {
+  ms: {
+    title: "Prestasi semua signal", head: (w: string, n: string) => `Win rate ${w} daripada ${n} signal yang selesai`, none: "Belum ada signal yang selesai dalam pilihan ini",
+    intro: "Dikira daripada setiap signal M15, H1 dan H4 yang dihasilkan sistem, sama ada anda ambil atau tidak. Akaun paper tidak termasuk.",
+    loading: "Memuatkan…", frames: "Timeframe", all: "SEMUA", period: "Tempoh", periods: { 7: "7 hari", 30: "30 hari", 0: "Semua masa" } as Record<number, string>,
+    lose: (r: string) => `Setakat ini rugi: purata ${r} setiap signal selepas kos. Win rate sahaja tidak menunjukkan untung.`, gain: (r: string) => `Setakat ini untung: purata ${r} setiap signal selepas kos.`, flat: "Setakat ini pulang modal selepas kos.",
+    few: (n: number, min: number) => `Baru ${n} signal selesai. Di bawah ${min}, keputusan masih banyak bergantung pada nasib.`,
+    win: "Win rate", likely: (a: string, b: string) => `anggaran julat ${a} hingga ${b}`, avg: "Purata setiap signal", afterCosts: "selepas kos", pf: "Profit factor", pfNote: "lebih 1 bermakna untung", even: "Win rate untuk pulang modal", evenNote: "pada saiz untung dan rugi sekarang",
+    found: "Signal dihasilkan", wl: "Menang / kalah", tp1: "Capai TP1", tp1Note: "daripada yang selesai", running: "Masih berjalan", runningNote: "menunggu masuk atau belum tamat", unfilled: "Tidak sempat masuk", unfilledNote: "tidak dikira menang atau kalah", fall: "Kejatuhan terdalam", fallNote: "jumlah R, dikira setiap hari",
+    curve: "Jumlah keputusan terkumpul", curveNote: "Jika setiap signal dirisikokan jumlah yang sama. 1R ialah jumlah yang dirisikokan pada satu signal.", day: (d: string, n: number, r: string) => `${d}: ${n} selesai, ${r}`,
+    by: { tf: "Mengikut timeframe", grade: "Mengikut gred", side: "Mengikut arah", strategy: "Mengikut strategi", pair: "Mengikut pair" }, group: "Kumpulan", ended: "Selesai", average: "Purata", total: "Jumlah", pairNote: "12 pair dengan paling banyak signal selesai.",
+    strict: "Disahkan (strategi ketat)", grade: (g: string) => `Gred ${g}`, gradeHead: "Gred",
+    recent: "Keputusan terkini", closed: "Tamat (UTC)", pair: "Pair", side: "Arah", entry: "Masuk", stop: "Stop loss", how: "Cara tamat", result: "Keputusan",
+    tests: "Ujian sejarah, 1 Januari hingga 28 Disember 2026, 50 pair, selepas kos:", per: (n: string) => `${n} dagangan`, testsEnd: "Diasingkan daripada angka live di atas.",
+    since: (d: string) => `Rekod bermula ${d} UTC.`, how1: "Menang bermakna untung selepas yuran, slippage dan funding yang dianggarkan. Jika satu candle menyentuh stop loss dan sasaran, stop loss dikira dahulu. Keputusan yang sudah tamat tidak diubah lagi.",
+    late: (n: string) => `${n} signal direkod lewat lebih satu candle kerana server tidur atau baru dikemas kini. Peraturannya sama, tetapi signal itu mungkin tidak sempat dilihat pada masanya.`, early: (n: string) => `${n} signal masih berjalan dan belum dikira. Stop loss biasanya kena lebih cepat daripada sasaran, jadi angka awal boleh kelihatan lebih teruk daripada keputusan akhir.`, unknown: (n: string) => `${n} signal tidak diketahui keputusannya kerana candle tidak dapat dibaca. Ia tidak dikira.`,
+  },
+  en: {
+    title: "Performance of all signals", head: (w: string, n: string) => `Win rate ${w} over ${n} ended signals`, none: "No signal has ended in this selection yet",
+    intro: "Counted from every M15, H1 and H4 signal the system gave, whether or not you took it. The paper account is not part of it.",
+    loading: "Loading…", frames: "Timeframe", all: "ALL", period: "Period", periods: { 7: "7 days", 30: "30 days", 0: "All time" } as Record<number, string>,
+    lose: (r: string) => `Losing so far: ${r} per signal on average after costs. A win rate alone does not show a profit.`, gain: (r: string) => `Profitable so far: ${r} per signal on average after costs.`, flat: "Breaking even so far, after costs.",
+    few: (n: number, min: number) => `Only ${n} ended so far. Under ${min}, results are mostly luck.`,
+    win: "Win rate", likely: (a: string, b: string) => `likely ${a} to ${b}`, avg: "Average per signal", afterCosts: "after costs", pf: "Profit factor", pfNote: "above 1 makes money", even: "Win rate to break even", evenNote: "at the present size of wins and losses",
+    found: "Signals given", wl: "Won / lost", tp1: "Reached TP1", tp1Note: "of those that ended", running: "Still running", runningNote: "waiting to enter or not ended", unfilled: "Never entered", unfilledNote: "neither a win nor a loss", fall: "Deepest fall", fallNote: "total R, day by day",
+    curve: "Running total", curveNote: "If every signal risked the same amount. 1R is the amount risked on one signal.", day: (d: string, n: number, r: string) => `${d}: ${n} ended, ${r}`,
+    by: { tf: "By timeframe", grade: "By grade", side: "By direction", strategy: "By strategy", pair: "By pair" }, group: "Group", ended: "Ended", average: "Average", total: "Total", pairNote: "The 12 pairs with the most ended signals.",
+    strict: "Confirmed (strict strategy)", grade: (g: string) => `Grade ${g}`, gradeHead: "Grade",
+    recent: "Latest results", closed: "Ended (UTC)", pair: "Pair", side: "Side", entry: "Entry", stop: "Stop loss", how: "How it ended", result: "Result",
+    tests: "Tests on history, 1 January to 28 December 2026, 50 pairs, after costs:", per: (n: string) => `${n} trades`, testsEnd: "Kept apart from the live figures above.",
+    since: (d: string) => `Recorded since ${d} UTC.`, how1: "A win made money after estimated fees, slippage and funding. When one candle touches both the stop and a target, the stop counts first. A result that has ended is never changed.",
+    late: (n: string) => `${n} signals were recorded more than one candle late, because the server slept or had just been updated. The rules are the same, but they may not have been visible in time.`, early: (n: string) => `${n} signals are still running and not counted. A stop is usually hit sooner than the targets, so early figures can look worse than the final ones.`, unknown: (n: string) => `The result of ${n} signals is not known because their candles could not be read. They are not counted.`,
+  },
+} as const;
 
 export function PerformanceView() {
-  const { data, error } = useApi<Performance>("/api/performance", 30_000);
-  if (!data) return <div className="page text-muted">{error ?? "Loading…"}</div>;
-  const p = data.paper;
-  const idle = p.notTraded.filter((x) => x.status === "NOT_FILLED").reduce((a, x) => a + x.n, 0);
+  const [mode] = useMode();
+  const [tf, setTf] = useState("");
+  const [days, setDays] = useState(0);
+  const { data, error } = useApi<Data>(`/api/performance?tf=${tf}&days=${days}`, 60_000);
+  return <Performance data={data} error={error} lang={mode === "PENUH" ? "en" : "ms"} tf={tf} days={days} onTf={setTf} onDays={setDays} />;
+}
+
+export function Performance({ data, error, lang, tf, days, onTf, onDays }: { data: Data | null; error: string | null; lang: Lang; tf: string; days: number; onTf: (v: string) => void; onDays: (v: number) => void }) {
+  const t = TEXT[lang];
+  const s = data?.total;
   return (
-    <div className="page space-y-8">
+    <div className="page space-y-8" lang={lang}>
       <div>
-        <h1>{p.trades ? `Paper account ${signed(p.netPnl, 2, " USDT")} over ${p.trades} trade${p.trades === 1 ? "" : "s"}` : "No paper trade has closed yet"}</h1>
-        <p className="text-muted max-w-[90ch]">{data.note}</p>
+        <h1>{!s ? t.title : s.ended ? t.head(pct(s.winRate), count(s.ended)) : t.none}</h1>
+        {s && s.ended > 0 && <Verdict s={s} lang={lang} min={data.minEnded} />}
+        <p className="text-muted max-w-[80ch]">{t.intro}</p>
       </div>
-      <section className="panel p-4 space-y-4">
-        <h2>Paper trading</h2>
-        {p.trades > 0 && p.trades < MIN_SAMPLE && <p className="pending">Only {p.trades} closed so far. Under {MIN_SAMPLE} trades the results are mostly luck, good or bad.</p>}
-        <dl className="grid grid-cols-2 md:grid-cols-4 gap-x-8 gap-y-4">
-          <Figure k="Account" v={`${p.equity.toLocaleString("en-US", { maximumFractionDigits: 0 })} USDT`} note={`started at ${p.startEquity.toLocaleString("en-US")}, ${p.open} open or waiting`} />
-          <Figure k="Average per trade" v={signed(p.averageR, 2, "R")} cls={tone(p.averageR)} note={`${signed(p.expectancyUsd, 2, " USDT")} after costs`} />
-          <Figure k="Win rate" v={pct(p.winRate)} note={p.winRateRange ? `likely ${pct(p.winRateRange[0])} to ${pct(p.winRateRange[1])}` : undefined} />
-          <Figure k="Profit factor" v={p.profitFactor === null ? "–" : p.profitFactor.toFixed(2)} note="above 1 makes money" />
-          <Figure k="Deepest drawdown" v={`${p.maxDrawdownPct.toFixed(1)}%`} note="of the account at its peak" />
-          <Figure k="Average time in a trade" v={minutes(p.averageMinutes)} />
-          <Figure k="Costs" v={`${p.costs.toFixed(2)} USDT`} note="fees, slippage and funding" />
-          <Figure k="Never filled" v={String(idle)} note="not counted as trades" />
-        </dl>
-        {data.curve.length > 1 && <EquityCurve trades={data.curve.map((c) => ({ entryMs: Date.parse(c.at), exitMs: Date.parse(c.at), r: c.r, symbol: c.symbol, direction: c.direction as "LONG" | "SHORT" }))} />}
-      </section>
-
-      {p.trades > 0 && (
-        <div className="grid grid-cols-1 xl:grid-cols-2 gap-3 items-start">
-          <Breakdown title="By pair" rows={data.byPair} />
-          <Breakdown title="By market" rows={data.byRegime} format={words} />
-          <Breakdown title="By strategy version" rows={data.byVersion} />
-          <Breakdown title="By rating" rows={data.byRating} />
+      <div className="flex flex-wrap gap-3">
+        <div className="frames" role="group" aria-label={t.frames}>
+          {["", ...SIGNAL_TIMEFRAMES].map((v) => (
+            <button key={v || "ALL"} aria-pressed={tf === v} onClick={() => onTf(v)}>
+              {v ? FRAME[v] : t.all}
+            </button>
+          ))}
         </div>
-      )}
-
-      <section className="grid grid-cols-1 xl:grid-cols-2 gap-3 items-start">
-        <div className="panel p-4">
-          <h2 className="mb-2">Chance of winning by rating</h2>
-          {data.calibration.length === 0 && <p className="text-muted">A rating needs 100 closed trades before its win rate is shown as a chance. Until then the score only measures how complete a setup is.</p>}
-          <ul className="space-y-1">
-            {data.calibration.map((c) => (
-              <li key={c.rating}>
-                {c.rating}: {c.probability === null ? <span className="text-muted">not enough data, {c.needed} more trades needed</span> : `${pct(c.probability)} of ${c.trades} trades won`}
-              </li>
-            ))}
-          </ul>
+        <div className="frames" role="group" aria-label={t.period}>
+          {[7, 30, 0].map((d) => (
+            <button key={d} aria-pressed={days === d} onClick={() => onDays(d)}>
+              {t.periods[d]}
+            </button>
+          ))}
         </div>
-        <div className="panel p-4 space-y-2">
-          <h2>Backtests and live trading</h2>
-          <p className="text-muted">
-            Backtests replay old candles and are kept apart from the paper account.{" "}
-            <Link className="link" href="/backtest">
-              Open backtests
-            </Link>
-          </p>
-          <p className="text-muted">{data.live.note}</p>
-        </div>
-      </section>
+      </div>
+      {error && <p className="bear">{error}</p>}
+      {!data || !s ? !error && <p className="text-muted">{t.loading}</p> : <Results data={data} s={s} lang={lang} />}
     </div>
   );
 }
 
-function Breakdown({ title, rows, format = (v) => v }: { title: string; rows: Performance["byPair"]; format?: (v: string) => string }) {
+function Verdict({ s, lang, min }: { s: Data["total"]; lang: Lang; min: number }) {
+  const t = TEXT[lang];
+  const r = s.averageR as number;
+  const flat = Math.abs(r) < 0.005;
+  return (
+    <>
+      <p className={flat ? "" : r > 0 ? "bull" : "bear"}>{flat ? t.flat : r > 0 ? t.gain(signed(r, 2, "R")) : t.lose(signed(r, 2, "R"))}</p>
+      {s.running > s.ended * 0.2 && <p className="pending max-w-[80ch]">{t.early(count(s.running))}</p>}
+      {s.ended < min && <p className="pending">{t.few(s.ended, min)}</p>}
+    </>
+  );
+}
+
+function Results({ data, s, lang }: { data: Data; s: Data["total"]; lang: Lang }) {
+  const t = TEXT[lang];
+  const tiles: Array<[string, string, string?, string?]> = [
+    [t.win, pct(s.winRate, 1), s.range ? t.likely(pct(s.range[0]), pct(s.range[1])) : undefined],
+    [t.avg, signed(s.averageR, 2, "R"), t.afterCosts, tone(s.averageR)],
+    [t.pf, s.profitFactor?.toFixed(2) ?? "–", t.pfNote],
+    [t.even, pct(s.breakEven, 1), t.evenNote],
+    [t.tp1, pct(s.tp1Rate), t.tp1Note],
+    [t.found, count(s.found)],
+    [t.wl, `${count(s.wins)} / ${count(s.ended - s.wins)}`],
+    [t.running, count(s.running), t.runningNote],
+    [t.unfilled, count(s.unfilled), t.unfilledNote],
+    [t.fall, s.ended ? `${data.deepestFall.toFixed(1)}R` : "–", t.fallNote],
+  ];
+  const grade = (k: string) => (k === "STRICT" ? t.strict : t.grade(k));
+  return (
+    <>
+      <dl className="tiles">
+        {tiles.map(([k, v, note, cls]) => (
+          <div key={k}>
+            <dt>{k}</dt>
+            <dd className={cls}>{v}</dd>
+            {note && <dd className="note">{note}</dd>}
+          </div>
+        ))}
+      </dl>
+      {data.daily.length > 1 && (
+        <section className="panel p-4">
+          <h2>{t.curve}</h2>
+          <p className="text-muted mb-2">{t.curveNote}</p>
+          <EquityCurve
+            label={`${t.curve}: ${signed(s.sumR, 1, "R")}`}
+            trades={data.daily.map((d) => {
+              const at = Date.parse(d.day);
+              return { entryMs: at, exitMs: at + DAY - 1, r: d.r, symbol: "", direction: "LONG" as const, note: t.day(d.day, d.n, signed(d.r, 1, "R")) };
+            })}
+          />
+        </section>
+      )}
+      {s.found > 0 && (
+        <div className="grid grid-cols-1 xl:grid-cols-2 gap-3 items-start">
+          <Breakdown title={t.by.tf} rows={data.byTimeframe} lang={lang} format={(k) => FRAME[k] ?? k} />
+          <Breakdown title={t.by.grade} rows={data.byGrade} lang={lang} format={grade} />
+          <Breakdown title={t.by.strategy} rows={data.byStrategy} lang={lang} format={(k) => (k === "STRICT" ? t.strict : (STRATEGY[lang][k as OpportunityStrategy] ?? k))} />
+          {data.byPair.length > 0 && <Breakdown title={t.by.pair} rows={data.byPair} lang={lang} format={(k) => k.replace("USDT", "")} note={t.pairNote} />}
+          <Breakdown title={t.by.side} rows={data.byDirection} lang={lang} format={(k) => (k === "LONG" ? "Long" : "Short")} />
+        </div>
+      )}
+      {data.recent.length > 0 && (
+        <section className="panel overflow-x-auto" tabIndex={0}>
+          <h2 className="panel-title">{t.recent}</h2>
+          <table className="grid-table">
+            <thead>
+              <tr>
+                <th>{t.closed}</th>
+                <th>{t.pair}</th>
+                <th>{t.side}</th>
+                <th>{t.gradeHead}</th>
+                <th className="num">{t.entry}</th>
+                <th className="num">{t.stop}</th>
+                <th>{t.how}</th>
+                <th className="num">{t.result}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {data.recent.map((r) => (
+                <tr key={r.id}>
+                  <td>{utc(r.endedAt)}</td>
+                  <td>
+                    <span className="font-semibold">{r.symbol.replace("USDT", "")}</span> <span className="text-muted">{FRAME[r.tf] ?? r.tf}</span>
+                  </td>
+                  <td>
+                    <Side d={r.direction} />
+                  </td>
+                  <td>{grade(r.grade)}</td>
+                  <td className="num">{price(r.entry)}</td>
+                  <td className="num">{price(r.stop)}</td>
+                  <td>{OUTCOME[lang][r.status] ?? r.status}</td>
+                  <td className={`num ${tone(r.r)}`}>{signed(r.r, 2, "R")}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </section>
+      )}
+      <div className="text-note text-muted max-w-[100ch] space-y-1">
+        <p>
+          {t.tests} {SIGNAL_TIMEFRAMES.map((f) => `${FRAME[f]} ${signed(OPPORTUNITY_EVIDENCE[f].averageR, 3, "R")} (${t.per(count(OPPORTUNITY_EVIDENCE[f].trades))})`).join(", ")}. {t.testsEnd}
+        </p>
+        <p>
+          {data.since !== null && t.since(utc(data.since))} {t.how1}
+        </p>
+        {s.late > 0 && <p>{t.late(count(s.late))}</p>}
+        {s.unknown > 0 && <p>{t.unknown(count(s.unknown))}</p>}
+      </div>
+    </>
+  );
+}
+
+function Breakdown({ title, rows, lang, format, note }: { title: string; rows: Group[]; lang: Lang; format: (v: string) => string; note?: string }) {
+  const t = TEXT[lang];
   return (
     <div className="panel overflow-x-auto" tabIndex={0}>
       <h2 className="panel-title">{title}</h2>
       <table className="grid-table">
         <thead>
           <tr>
-            <th>Group</th>
-            <th className="num">Trades</th>
-            <th className="num">Win rate</th>
-            <th className="num">Average</th>
-            <th className="num">Net</th>
+            <th>{t.group}</th>
+            <th className="num">{t.ended}</th>
+            <th className="num">{t.win}</th>
+            <th className="num">{t.average}</th>
+            <th className="num">{t.total}</th>
           </tr>
         </thead>
         <tbody>
           {rows.map((r) => (
             <tr key={r.key}>
               <td>{format(r.key)}</td>
-              <td className="num">{r.trades}</td>
+              <td className="num">{count(r.ended)}</td>
               <td className="num">{pct(r.winRate)}</td>
               <td className={`num ${tone(r.averageR)}`}>{signed(r.averageR, 2, "R")}</td>
-              <td className={`num ${tone(r.netPnl)}`}>{signed(r.netPnl, 2, " USDT")}</td>
+              <td className={`num ${tone(r.ended ? r.sumR : null)}`}>{r.ended ? signed(r.sumR, 1, "R") : "–"}</td>
             </tr>
           ))}
         </tbody>
       </table>
+      {note && <p className="text-note text-muted p-3">{note}</p>}
     </div>
   );
 }

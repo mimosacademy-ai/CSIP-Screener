@@ -4,13 +4,13 @@ import { useMemo, useState } from "react";
 import type { ReplayTrade } from "@/lib/engine/replay";
 import { signed, utc } from "./ui";
 
-type Point = Pick<ReplayTrade, "entryMs" | "exitMs" | "r" | "symbol" | "direction">;
+type Point = Pick<ReplayTrade, "entryMs" | "exitMs" | "r" | "symbol" | "direction"> & { /** Said on hover in place of the trade. */ note?: string };
 const W = 900;
 const H = 260;
 const PAD = { l: 48, r: 64, t: 14, b: 26 };
 
 /** Running total in R, one step per closed trade, placed by exit time. */
-export function EquityCurve({ trades }: { trades: Point[] }) {
+export function EquityCurve({ trades, label }: { trades: Point[]; label?: string }) {
   const [hover, setHover] = useState<number | null>(null);
   const model = useMemo(() => {
     const pts = [...trades]
@@ -47,7 +47,7 @@ export function EquityCurve({ trades }: { trades: Point[] }) {
   };
   return (
     <div className="relative overflow-x-auto" tabIndex={0}>
-      <svg viewBox={`0 0 ${W} ${H}`} className="w-full min-w-[640px] h-auto" role="img" aria-label={`Running total over ${pts.length} trades, ending at ${signed(last.y, 1, "R")}`} onPointerMove={move} onPointerLeave={() => setHover(null)}>
+      <svg viewBox={`0 0 ${W} ${H}`} className="w-full min-w-[640px] h-auto" role="img" aria-label={label ?? `Running total over ${pts.length} trades, ending at ${signed(last.y, 1, "R")}`} onPointerMove={move} onPointerLeave={() => setHover(null)}>
         {ticks.map((t) => (
           <g key={t}>
             <line x1={PAD.l} x2={W - PAD.r} y1={y(t)} y2={y(t)} stroke={Math.abs(t) < 1e-9 ? "var(--faint)" : "var(--border)"} />
@@ -72,11 +72,11 @@ export function EquityCurve({ trades }: { trades: Point[] }) {
       </svg>
       {p && (
         <div className="absolute top-2 pointer-events-none panel-2 px-3 py-2 text-note" style={x(p.t) > W / 2 ? { left: "6%" } : { right: "8%" }}>
-          <div className="font-semibold">{signed(p.y, 1, "R")} in total</div>
+          <div className="font-semibold">{signed(p.y, 1, "R")}{p.trade.note ? "" : " in total"}</div>
           <div className="text-muted">
-            {p.trade.symbol.replace("USDT", "")} {p.trade.direction.toLowerCase()} closed {signed(p.trade.r, 2, "R")}
+            {p.trade.note ?? `${p.trade.symbol.replace("USDT", "")} ${p.trade.direction.toLowerCase()} closed ${signed(p.trade.r, 2, "R")}`}
           </div>
-          <div className="text-muted">{utc(p.t)} UTC</div>
+          {!p.trade.note && <div className="text-muted">{utc(p.t)} UTC</div>}
         </div>
       )}
     </div>

@@ -1,9 +1,9 @@
 /** Copies of the signal records: a JSON file that can be restored, and a CSV to read. */
-import { asc, eq, getTableColumns, getTableName, sql } from "drizzle-orm";
+import { asc, desc, eq, getTableColumns, getTableName, sql } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 import { db } from "@/db";
 import {
-  agentAssessments, agentDebates, improvementProposals, lifecycleEvents, marketSnapshots, modelInvocations, paperTrades, riskDecisions, signalCandidates, signalIndicatorSnapshots, signals, strategyEvents, strategyVersions, tradeReviews, tradingPresets,
+  agentAssessments, agentDebates, improvementProposals, lifecycleEvents, marketSnapshots, modelInvocations, paperTrades, riskDecisions, signalCandidates, signalIndicatorSnapshots, signalLedger, signals, strategyEvents, strategyVersions, tradeReviews, tradingPresets,
   researchExperiments, validationRuns,
 } from "@/db/schema";
 import { resetVersionCache } from "@/lib/learning/versions";
@@ -15,8 +15,11 @@ export type Backup = { app: "confluence"; format: 1; createdAt: string; settings
 
 /** The panel's records, parents before children. */
 const RECORDS = {
-  signalIndicatorSnapshots, strategyVersions, strategyEvents, signalCandidates, marketSnapshots, agentAssessments, agentDebates, riskDecisions, lifecycleEvents, paperTrades, tradeReviews, improvementProposals, validationRuns, modelInvocations, researchExperiments,
+  signalIndicatorSnapshots, strategyVersions, strategyEvents, signalCandidates, marketSnapshots, agentAssessments, agentDebates, riskDecisions, lifecycleEvents, paperTrades, tradeReviews, improvementProposals, validationRuns, modelInvocations, researchExperiments, signalLedger,
 } satisfies Record<string, PgTable>;
+
+/** About a month. The whole file is built in memory, and a free server has little of it. */
+const LEDGER_ROWS = 20_000;
 
 export async function exportBackup(): Promise<Backup> {
   const rows = await db.select().from(signals).orderBy(asc(signals.detectedAt));
@@ -28,7 +31,7 @@ export async function exportBackup(): Promise<Backup> {
     settings: await getSettings(),
     customPreset: custom?.configuration ?? null,
     signals: rows.map(({ id: _id, ...r }) => r),
-    records: Object.fromEntries(await Promise.all(Object.entries(RECORDS).map(async ([name, table]) => [name, await db.select().from(table as PgTable)] as const))),
+    records: Object.fromEntries(await Promise.all(Object.entries(RECORDS).map(async ([name, table]) => [name, await (table === signalLedger ? db.select().from(signalLedger).orderBy(desc(signalLedger.confirmedAt)).limit(LEDGER_ROWS) : db.select().from(table as PgTable))] as const))),
   };
 }
 

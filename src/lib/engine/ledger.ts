@@ -1,0 +1,96 @@
+/**
+ * The permanent record of every graded signal and how it ended. The board itself lives in memory and forgets a signal
+ * after a day or two; this is what a win rate can be counted from.
+ *
+ * Written after every closed candle. A row that has ended is never changed again.
+ */
+import { and, eq, isNull, sql } from "drizzle-orm";
+import { db } from "@/db";
+import { signalLedger } from "@/db/schema";
+import { type Direction, TF_MS, type Timeframe } from "@/lib/config";
+import { log } from "@/lib/health";
+import type { CandleLike } from "@/lib/indicators/core";
+import { getCandles } from "./candles";
+import type { Grade } from "./opportunity";
+import { stepTrade, type TradePlan, type TradeState } from "./trade";
+
+/** `inWindow` is false for one too old to be on the board: it may finish a row but never starts one. */
+export type Found = { symbol: string; exchange: string; tf: Timeframe; direction: Direction; grade: Grade; score: number; strategy: string; plan: TradePlan; state: TradeState; readTo: number; inWindow: boolean };
+type Context = { exchange: string; costPct: number; version: string; limits: Record<Timeframe, number>; now: number };
+type Row = typeof signalLedger.$inferInsert;
+
+export const ledgerId = (f: Pick<Found, "symbol" | "tf" | "direction" | "plan">) => `${f.symbol}-${f.tf}-${f.direction}-${f.plan.confirmedMs}`;
+const BATCH = 200;
+/** Signals of pairs that left the list, followed to their end this many at a time. */
+const LEFT_PER_ROUND = 20;
+const RETRY_MS = 6 * 3_600_000;
+
+const g = globalThis as typeof globalThis & { __ledger?: { done: Set<string>; tried: Map<string, number> } };
+const memory = () => (g.__ledger ??= { done: new Set(), tried: new Map() });
+
+const outcome = (st: TradeState) => ({ state: st, status: st.status as string, tpHit: st.tpHit, r: st.r, closedAt: st.phase === "CLOSED" && st.closedMs !== null ? new Date(st.closedMs) : null });
+const same = (a: TradeState, b: TradeState) => a.phase === b.phase && a.status === b.status && a.tpHit === b.tpHit && a.fill === b.fill && a.mfe === b.mfe && a.mae === b.mae;
+
+/** Moves a signal on with candles it has not seen. Null when they do not reach back to where it stands. */
+export function follow(plan: TradePlan, state: TradeState, readTo: number, candles: CandleLike[], costPct: number): { state: TradeState; readTo: number } | null {
+  if (!candles.length || candles[0].openTimeMs > readTo) return null;
+  let st = state;
+  let to = readTo;
+  for (const c of candles) {
+    if (c.openTimeMs < readTo) continue;
+    st = stepTrade(plan, st, { openMs: c.openTimeMs, closeMs: c.closeTimeMs, open: c.open, high: c.high, low: c.low, close: c.close }, costPct);
+    to = c.closeTimeMs + 1;
+  }
+  return { state: st, readTo: to };
+}
+
+async function write(rows: Row[]) {
+  for (let i = 0; i < rows.length; i += BATCH) {
+    await db.insert(signalLedger).values(rows.slice(i, i + BATCH)).onConflictDoUpdate({
+      target: signalLedger.id,
+      set: { state: sql`excluded.state`, status: sql`excluded.status`, tpHit: sql`excluded.tp_hit`, r: sql`excluded.r`, closedAt: sql`excluded.closed_at`, readTo: sql`excluded.read_to` },
+      // An ended signal stays as it ended, and one is never followed with the prices of another exchange.
+      setWhere: sql`${signalLedger.closedAt} is null and ${signalLedger.exchange} = excluded.exchange`,
+    });
+  }
+}
+
+/** Stores what the scan found. A fault here is logged and costs the board nothing: the next candle writes it again. */
+export async function recordFound(found: Found[], ctx: Context): Promise<void> {
+  if (!found.length) return;
+  try {
+    const { done, tried } = memory();
+    const open = new Map((await db.select().from(signalLedger).where(and(isNull(signalLedger.closedAt), eq(signalLedger.exchange, ctx.exchange)))).map((r) => [r.id, r]));
+    const seen = new Set<string>();
+    const rows: Row[] = [];
+    for (const f of found) {
+      const id = ledgerId(f);
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const known = open.get(id);
+      if (done.has(id) || (!known && !f.inWindow) || (known && same(known.state as TradeState, f.state))) continue;
+      rows.push({
+        id, exchange: f.exchange, symbol: f.symbol, tf: f.tf, direction: f.direction, grade: f.grade, score: Math.round(f.score), strategy: f.strategy, strategyVersion: ctx.version,
+        confirmedAt: new Date(f.plan.confirmedMs), plan: f.plan, readTo: f.readTo, costPct: ctx.costPct, late: ctx.now - f.plan.confirmedMs > TF_MS[f.tf], ...outcome(f.state),
+      });
+    }
+    await write(rows);
+    for (const r of rows) if (r.closedAt) done.add(r.id);
+    for (const id of done) if (!seen.has(id)) done.delete(id);
+
+    // A pair that left the most traded ones, or is on hold, is not read any more. Leaving its signals open would hide how they ended.
+    const left = [...open.values()].filter((r) => !seen.has(r.id) && r.readTo + TF_MS[r.tf as Timeframe] <= ctx.now && ctx.now - (tried.get(r.id) ?? 0) > RETRY_MS).sort((a, b) => a.readTo - b.readTo);
+    for (const r of left.slice(0, LEFT_PER_ROUND)) {
+      const tf = r.tf as Timeframe;
+      tried.set(r.id, ctx.now);
+      const c = await getCandles(r.symbol, tf, ctx.limits[tf]).catch(() => null);
+      if (!c || c.provider !== r.exchange || c.gaps > 0) continue;
+      const next = follow(r.plan as TradePlan, r.state as TradeState, r.readTo, c.candles, r.costPct);
+      if (!next) continue;
+      await db.update(signalLedger).set({ ...outcome(next.state), readTo: next.readTo }).where(and(eq(signalLedger.id, r.id), isNull(signalLedger.closedAt)));
+    }
+    for (const id of tried.keys()) if (!open.has(id)) tried.delete(id);
+  } catch (err) {
+    log("warn", "signal-ledger", { error: (err as Error).message });
+  }
+}
