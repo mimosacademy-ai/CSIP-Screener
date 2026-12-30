@@ -1,4 +1,4 @@
-# Confluence
+# Screener Cripto
 
 Scans the most traded USDT perpetual futures on M15 for long and short setups
 where two indicators agree, **Ultimate SMC** and **VuManChu Cipher B**, confirmed
@@ -104,9 +104,17 @@ Binance USDT-M futures come first, then Bybit, OKX, Bitget, Gate and Pionex. The
 nothing to choose: when an exchange fails, or gives no live price for a minute, the next
 one takes over and the dashboard names it. A replacement that works is kept, and Binance
 returns after five minutes without a fault. Live prices arrive over WebSocket and the page
-says how good they are: LIVE, RECONNECTING, BACKUP ACTIVE, STALE DATA or DISCONNECTED. Candles of two exchanges are never
+says how good they are: live, reconnecting, backup active, stale data or disconnected. Candles of two exchanges are never
 mixed, and Binance Spot is never used in place of Futures. While data is stale
 or has gaps, no signal is shown as valid to enter.
+
+## The look
+
+Colours, type sizes, spacing and motion are tokens at the top of `src/app/globals.css`; charts read the
+same colours. `npm run test:ui` opens every page in a real browser at 375, 768 and 1280 px and checks for
+console errors, sideways scroll, outside requests, menus and labels. See the top of `tests/ui.test.mts`.
+Search engines and link previews see the pages only while `APP_PASSWORD` is not set. `SITE_URL` sets the
+address they are given; on Render its own address is used.
 
 ## Changing the strategy
 

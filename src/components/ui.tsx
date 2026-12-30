@@ -50,7 +50,7 @@ export function BtcBadge({ v }: { v: string | null | undefined }) {
 
 export function GateList({ gates, direction }: { gates: Gate[]; direction: string }) {
   return (
-    <ul className="px-3.5 pb-3">
+    <ul className="px-4 pb-3">
       {gates.map((g) => (
         <li key={g.name} className="grid grid-cols-[18px_150px_1fr] gap-x-2 py-1 items-baseline">
           <span aria-label={g.pass ? "Met" : "Not met"} className={g.pass ? (direction === "LONG" ? "bull" : "bear") : "text-muted"}>
@@ -100,10 +100,10 @@ export function Figure({ k, v, note, cls = "" }: { k: string; v: string; note?: 
     <div>
       <dt className="text-muted">{k}</dt>
       <dd>
-        <span className={`text-[20px] font-semibold ${cls}`} style={{ fontStretch: "88%" }}>
+        <span className={`text-lead font-semibold ${cls}`} style={{ fontStretch: "88%" }}>
           {v}
         </span>
-        {note && <span className="block text-[13px] text-muted">{note}</span>}
+        {note && <span className="block text-note text-muted">{note}</span>}
       </dd>
     </div>
   );
@@ -118,6 +118,6 @@ const FEED: Record<FeedState, [string, string]> = {
 };
 export const FeedBadge = ({ state }: { state: FeedState }) => (
   <span className={`badge badge-${FEED[state][0]}`} title={FEED[state][1]}>
-    <span aria-hidden>●</span> {state}
+    <span aria-hidden>●</span> {words(state)}
   </span>
 );

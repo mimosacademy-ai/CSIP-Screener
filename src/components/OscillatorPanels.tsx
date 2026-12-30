@@ -31,8 +31,8 @@ export function OscillatorPanel({
   zeroLine = 0,
   bands,
   signalTime,
-  colorA = "#7db4e6",
-  colorB = "#d6b25e",
+  colorA = "var(--accent)",
+  colorB = "var(--pending)",
   histogram,
   signalValue,
   legend,
@@ -49,7 +49,7 @@ export function OscillatorPanel({
   legend?: string;
 }) {
   const model = useMemo(() => buildPath(series, zeroLine), [series, zeroLine]);
-  if (!model) return <div className="p-3 text-muted text-[13px]">{title}: no data</div>;
+  if (!model) return <div className="p-3 text-muted text-note">{title}: no data</div>;
   const { x, y } = model;
   const path = series
     .map((v, i) => (Number.isFinite(v.value) ? `${i === 0 ? "M" : "L"}${x(i).toFixed(1)},${y(v.value).toFixed(1)}` : ""))
@@ -62,22 +62,22 @@ export function OscillatorPanel({
   return (
     <div className="panel-2 p-2">
       <div className="flex items-baseline gap-3 mb-1">
-        <span className="text-[13px] text-muted">{title}</span>
+        <span className="text-note text-muted">{title}</span>
         {signalValue !== null && signalValue !== undefined && Number.isFinite(signalValue) && (
-          <span className="text-[13px]">At the signal: {signalValue.toPrecision(6)}</span>
+          <span className="text-note">At the signal: {signalValue.toPrecision(6)}</span>
         )}
-        {legend && <span className="text-[12px] text-muted ml-auto">{legend}</span>}
+        {legend && <span className="text-note text-muted ml-auto">{legend}</span>}
       </div>
       <svg viewBox={`0 0 ${W} ${H}`} style={{ width: "100%", height: "auto", display: "block" }}>
         {bands?.map((b, i) => (
           <g key={`b${i}`}>
-            <line x1={0} x2={W - 44} y1={y(b.value)} y2={y(b.value)} stroke="#2c3846" strokeDasharray="3 3" strokeWidth={0.8} />
-            <text x={W - 42} y={y(b.value) + 3} fill="#9fb0c0" fontSize={9}>
+            <line x1={0} x2={W - 44} y1={y(b.value)} y2={y(b.value)} stroke="var(--border)" strokeDasharray="3 3" strokeWidth={0.8} />
+            <text x={W - 42} y={y(b.value) + 3} fill="var(--muted)" fontSize={9}>
               {b.label}
             </text>
           </g>
         ))}
-        <line x1={0} x2={W - 44} y1={zeroY} y2={zeroY} stroke="#506274" strokeWidth={0.8} />
+        <line x1={0} x2={W - 44} y1={zeroY} y2={zeroY} stroke="var(--faint)" strokeWidth={0.8} />
         {histogram?.map((h, i) => {
           const yy = y(zeroLine);
           const hv = y(h.value);
@@ -89,19 +89,19 @@ export function OscillatorPanel({
               y={Math.min(yy, hv)}
               width={Math.max(1, (W - 46) / histogram.length)}
               height={Math.max(0.5, hgt)}
-              fill={h.value >= 0 ? "rgba(47,181,160,0.55)" : "rgba(232,112,92,0.55)"}
-              opacity={Math.abs(h.value) / histMax > 0.66 ? 1 : 0.55}
+              fill={h.value >= 0 ? "var(--bull)" : "var(--bear)"}
+              opacity={Math.abs(h.value) / histMax > 0.66 ? 0.6 : 0.35}
             />
           );
         })}
         <path d={path} fill="none" stroke={colorA} strokeWidth={1.4} />
-        <text x={W - 42} y={zeroY + 3} fill="#9fb0c0" fontSize={9}>
+        <text x={W - 42} y={zeroY + 3} fill="var(--muted)" fontSize={9}>
           {zeroLine}
         </text>
         {signalIdx >= 0 && (
           <g>
-            <line x1={x(signalIdx)} x2={x(signalIdx)} y1={0} y2={H - 16} stroke="#d6b25e" strokeWidth={1} strokeDasharray="3 2" />
-            <text x={x(signalIdx) + 3} y={H - 4} fill="#d6b25e" fontSize={9}>
+            <line x1={x(signalIdx)} x2={x(signalIdx)} y1={0} y2={H - 16} stroke="var(--pending)" strokeWidth={1} strokeDasharray="3 2" />
+            <text x={x(signalIdx) + 3} y={H - 4} fill="var(--pending)" fontSize={9}>
               Signal
             </text>
           </g>
@@ -140,7 +140,7 @@ export function WaveTrendPanel({
     const y = (v: number) => (1 - (v - min) / (max - min)) * (H - 22) + 6;
     return { x, y };
   }, [wt1, wt2, obLevel, osLevel]);
-  if (!model) return <div className="p-3 text-muted text-[13px]">WaveTrend: no data</div>;
+  if (!model) return <div className="p-3 text-muted text-note">WaveTrend: no data</div>;
   const { x, y } = model;
   const p1 = wt1.map((v, i) => (Number.isFinite(v.value) ? `${i === 0 ? "M" : "L"}${x(i).toFixed(1)},${y(v.value).toFixed(1)}` : "")).filter(Boolean).join(" ");
   const p2 = wt2.map((v, i) => (Number.isFinite(v.value) ? `${i === 0 ? "M" : "L"}${x(i).toFixed(1)},${y(v.value).toFixed(1)}` : "")).filter(Boolean).join(" ");
@@ -149,31 +149,31 @@ export function WaveTrendPanel({
   return (
     <div className="panel-2 p-2">
       <div className="flex items-baseline gap-3 mb-1">
-        <span className="text-[13px] text-muted">WaveTrend (WT1 / WT2)</span>
-        <span className="text-[13px]">WT1 {wt1Val?.toFixed(2) ?? "—"}, WT2 {wt2Val?.toFixed(2) ?? "—"}</span>
-        <span className="text-[12px] text-muted ml-auto">Overbought {obLevel}, oversold {osLevel}</span>
+        <span className="text-note text-muted">WaveTrend (WT1 / WT2)</span>
+        <span className="text-note">WT1 {wt1Val?.toFixed(2) ?? "—"}, WT2 {wt2Val?.toFixed(2) ?? "—"}</span>
+        <span className="text-note text-muted ml-auto">Overbought {obLevel}, oversold {osLevel}</span>
       </div>
       <svg viewBox={`0 0 ${W} ${H}`} style={{ width: "100%", height: "auto", display: "block" }}>
-        <rect x={0} y={y(obLevel)} width={W - 44} height={Math.max(0, y(osLevel) - y(obLevel))} fill="rgba(125,180,230,0.06)" />
-        <line x1={0} x2={W - 44} y1={y(0)} y2={y(0)} stroke="#506274" strokeWidth={0.8} />
-        <line x1={0} x2={W - 44} y1={y(obLevel)} y2={y(obLevel)} stroke="#2c3846" strokeDasharray="3 3" />
-        <line x1={0} x2={W - 44} y1={y(osLevel)} y2={y(osLevel)} stroke="#2c3846" strokeDasharray="3 3" />
-        <path d={p1} fill="none" stroke="#7db4e6" strokeWidth={1.5} />
-        <path d={p2} fill="none" stroke="#d6b25e" strokeWidth={1.2} opacity={0.9} />
-        <text x={W - 42} y={y(obLevel) + 3} fill="#9fb0c0" fontSize={9}>
+        <rect x={0} y={y(obLevel)} width={W - 44} height={Math.max(0, y(osLevel) - y(obLevel))} fill="var(--accent)" fillOpacity={0.08} />
+        <line x1={0} x2={W - 44} y1={y(0)} y2={y(0)} stroke="var(--faint)" strokeWidth={0.8} />
+        <line x1={0} x2={W - 44} y1={y(obLevel)} y2={y(obLevel)} stroke="var(--border)" strokeDasharray="3 3" />
+        <line x1={0} x2={W - 44} y1={y(osLevel)} y2={y(osLevel)} stroke="var(--border)" strokeDasharray="3 3" />
+        <path d={p1} fill="none" stroke="var(--accent)" strokeWidth={1.5} />
+        <path d={p2} fill="none" stroke="var(--pending)" strokeWidth={1.2} opacity={0.9} />
+        <text x={W - 42} y={y(obLevel) + 3} fill="var(--muted)" fontSize={9}>
           {obLevel}
         </text>
-        <text x={W - 42} y={y(osLevel) + 3} fill="#9fb0c0" fontSize={9}>
+        <text x={W - 42} y={y(osLevel) + 3} fill="var(--muted)" fontSize={9}>
           {osLevel}
         </text>
-        <text x={W - 42} y={y(0) + 3} fill="#9fb0c0" fontSize={9}>
+        <text x={W - 42} y={y(0) + 3} fill="var(--muted)" fontSize={9}>
           0
         </text>
         {signalIdx >= 0 && (
           <g>
-            <line x1={x(signalIdx)} x2={x(signalIdx)} y1={0} y2={H - 16} stroke="#d6b25e" strokeWidth={1} strokeDasharray="3 2" />
-            <circle cx={x(signalIdx)} cy={y(wt1[signalIdx]?.value ?? 0)} r={3} fill="#d6b25e" />
-            <text x={x(signalIdx) + 3} y={H - 4} fill="#d6b25e" fontSize={9}>
+            <line x1={x(signalIdx)} x2={x(signalIdx)} y1={0} y2={H - 16} stroke="var(--pending)" strokeWidth={1} strokeDasharray="3 2" />
+            <circle cx={x(signalIdx)} cy={y(wt1[signalIdx]?.value ?? 0)} r={3} fill="var(--pending)" />
+            <text x={x(signalIdx) + 3} y={H - 4} fill="var(--pending)" fontSize={9}>
               Signal
             </text>
           </g>

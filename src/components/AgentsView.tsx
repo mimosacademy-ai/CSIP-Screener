@@ -34,7 +34,7 @@ export function AgentsView() {
         </p>
       </div>
 
-      <section className="panel overflow-x-auto">
+      <section className="panel overflow-x-auto" tabIndex={0}>
         <table className="grid-table stack-table">
           <thead>
             <tr>
@@ -137,7 +137,7 @@ export function AgentsView() {
           ) : (
             <p className="text-muted">None.</p>
           )}
-          <Link className="text-[var(--accent)] hover:underline inline-block mt-3" href="/learning">
+          <Link className="link inline-block mt-3" href="/learning">
             Open the Learning Lab
           </Link>
         </section>

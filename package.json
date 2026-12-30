@@ -16,6 +16,7 @@
     "test:infra": "tsx tests/infra.test.mts",
     "test:feed": "tsx tests/feed.test.mts",
     "test:sources": "tsx tests/sources.test.mts",
+    "test:ui": "tsx tests/ui.test.mts",
     "test:e2e": "tsx tests/e2e.test.mts",
     "test:scanner": "tsx tests/v3.test.mts",
     "test:integration": "tsx tests/integration.test.mts"

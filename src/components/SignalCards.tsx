@@ -9,7 +9,8 @@ import { type StreamMeta, stateAt, usePrices, useStreamMeta } from "@/lib/stream
 import { exchangeName, sourceLabel } from "@/lib/stream/status";
 import { useApi } from "@/lib/useApi";
 import type { RankedResponse } from "./DecisionCard";
-import { ago, FeedBadge, signed } from "./ui";
+import { PriceRail } from "./PriceRail";
+import { ago, FeedBadge, signed, words } from "./ui";
 
 /** The same limit the server uses to call a price live. */
 const LIVE_MS = 60_000;
@@ -18,6 +19,7 @@ const CAUGHT_UP_MS = 5 * 60_000;
 /** Checks of the data and the trade, which are not readings of an indicator. */
 const NOT_INDICATORS = ["Data", "Stop distance", "Reward after costs", "Minimum score"];
 const SHOWN = 12;
+const shown = (status: string) => words(status).replace(" / ", ", ");
 const STATUS_TONE: Record<string, string> = { "WAITING FOR TRIGGER": "pending", "ACTIVE / ENTRY VALID": "bull", "TARGET HIT": "bull", "STOP LOSS HIT": "bear", INVALIDATED: "bear" };
 
 const time = (v: number | string | null) => (v === null ? "–" : new Date(v).toLocaleString("en-GB", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit", second: "2-digit", timeZoneName: "short" }));
@@ -90,11 +92,13 @@ export function SignalCards({ onOpen, scan }: { onOpen: (r: { signalId: string; 
       <SourceLine meta={meta} now={now} />
       <div className="flex flex-wrap items-end gap-2 mb-3 mt-4">
         <h2 className="flex-1 basis-40">Trading signals{open > 0 && <span className="text-muted font-normal"> {open} open</span>}</h2>
-        <input aria-label="Trading pair" placeholder="Trading pair" value={f.pair} onChange={(e) => setF({ ...f, pair: e.target.value })} className="w-32" />
-        {pick("tf", "Timeframe", [["", "All timeframes"], ["15m", "M15"], ["1h", "H1"], ["4h", "H4"]])}
-        {pick("side", "Direction", [["", "Long and short"], ["LONG", "LONG"], ["SHORT", "SHORT"]])}
-        {pick("quality", "Signal quality", [["", "Any quality"], ["70", "70 and above"], ["80", "80 and above"], ["90", "90 and above"]])}
-        {pick("status", "Signal status", [["OPEN", "Open signals"], ["ALL", "Open and last 24 hours"], ...CARD_STATUSES.map((s) => [s, s] as const)])}
+        <div className="filters">
+          <input aria-label="Trading pair" placeholder="Trading pair" value={f.pair} onChange={(e) => setF({ ...f, pair: e.target.value })} className="w-32" />
+          {pick("tf", "Timeframe", [["", "All timeframes"], ["15m", "M15"], ["1h", "H1"], ["4h", "H4"]])}
+          {pick("side", "Direction", [["", "Long and short"], ["LONG", "Long"], ["SHORT", "Short"]])}
+          {pick("quality", "Signal quality", [["", "Any quality"], ["70", "70 and above"], ["80", "80 and above"], ["90", "90 and above"]])}
+          {pick("status", "Signal status", [["OPEN", "Open signals"], ["ALL", "Open and last 24 hours"], ...CARD_STATUSES.map((s) => [s, shown(s)] as const)])}
+        </div>
       </div>
       {!data ? (
         <p className="text-muted">{error ? `Signals could not be read. ${error}` : "Loading signals…"}</p>
@@ -154,7 +158,7 @@ function SourceLine({ meta, now }: { meta: StreamMeta; now: number }) {
   const known = meta.primary !== null;
   const t = meta.trouble;
   return (
-    <div className="panel px-4 py-3 flex flex-wrap items-center gap-x-4 gap-y-1" role="status">
+    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 mb-6" role="status">
       <strong className="font-semibold">{known ? sourceLabel(meta.provider, meta.failover) : "Connecting to market data"}</strong>
       <FeedBadge state={state} />
       <span className="text-muted">{meta.lastMessageAt ? `Last market update ${ago(now - meta.lastMessageAt)} ago` : "No price received yet"}</span>
@@ -190,17 +194,17 @@ function SignalCard({ row: r, quote, state, now, meta, onOpen }: Shown & { now: 
       <header className="flex items-start justify-between gap-3">
         <div>
           <h3>{r.symbol}</h3>
-          <p className="text-[13px] text-muted">USDT Perpetual Futures, {exchangeName(r.exchange)}</p>
+          <p className="text-note text-muted">USDT Perpetual Futures, {exchangeName(r.exchange)}</p>
         </div>
         <div className="flex items-center gap-2">
           <span className="badge badge-neutral">{FRAME[r.timeframe] ?? r.timeframe}</span>
-          <span className={`side ${long ? "long" : "short"}`}>{long ? "▲ LONG" : "▼ SHORT"}</span>
+          <span className={`side ${long ? "long" : "short"}`}>{long ? "▲ Long" : "▼ Short"}</span>
         </div>
       </header>
 
       <div>
-        <span className={`badge badge-${label === "ACTIVE" ? "neutral" : (STATUS_TONE[label] ?? "neutral")} font-semibold`}>{label}</span>
-        <p className="text-[13px] text-muted mt-1">
+        <span className={`badge badge-${label === "ACTIVE" ? "neutral" : (STATUS_TONE[label] ?? "neutral")} font-semibold`}>{shown(label)}</span>
+        <p className="text-note text-muted mt-1">
           {state.note}
           {waiting && left > 0 && ` Entry window closes in ${ago(left)}.`}
         </p>
@@ -215,17 +219,18 @@ function SignalCard({ row: r, quote, state, now, meta, onOpen }: Shown & { now: 
             Quality {r.score}/100, rating {r.rating === "NONE" ? "below B" : r.rating}, {STRENGTH[r.rating] ?? "unrated"}
           </p>
           <div className="meter" role="img" aria-label={`Signal quality ${r.score} of 100`}>
-            <span style={{ width: `${Math.min(100, Math.max(0, r.score))}%` }} />
+            <span style={{ transform: `scaleX(${Math.min(100, Math.max(0, r.score)) / 100})` }} />
           </div>
         </div>
       </div>
       {readings.length > 0 && (
-        <p className="text-[13px] text-muted">
+        <p className="text-note text-muted">
           Confluence: {met.length} of {readings.length} agree ({met.map((i) => i.name).join(", ")})
           {r.consensus ? `. Panel: ${r.consensus.for.length} for, ${r.consensus.against.length} against` : ""}.
         </p>
       )}
 
+      <PriceRail stop={r.firstStop} zoneLow={r.zoneLow} zoneHigh={r.zoneHigh} tp1={r.tp1} price={quote.price} live={quote.live} names={{ stop: "Stop", entry: "Entry zone", target: "TP1" }} />
       <dl className="levels">
         <Level k="Trigger price" v={exact(r.entry, d)} note={r.zoneLow === null ? undefined : `zone ${exact(r.zoneLow, d)} to ${exact(r.zoneHigh, d)}`} strong />
         <Level k="Current price" v={exact(quote.price, d)} note={quote.price === null ? "no price" : quote.live ? undefined : "out of date"} cls={quote.live ? "" : "text-muted"} strong />
@@ -236,10 +241,10 @@ function SignalCard({ row: r, quote, state, now, meta, onOpen }: Shown & { now: 
         )}
         <Level k="Reward after costs" v={r.netRr === null ? "–" : `1:${r.netRr.toFixed(2)}`} note="at the last target" />
       </dl>
-      {r.trail !== null && r.trail > 0 && <p className="text-[13px] text-muted">Half closes at TP1. The rest follows price with a trailing stop, so TP2 and TP3 are reference levels.</p>}
+      {r.trail !== null && r.trail > 0 && <p className="text-note text-muted">Half closes at TP1. The rest follows price with a trailing stop, so TP2 and TP3 are reference levels.</p>}
 
       <footer>
-        <dl className="text-[13px] text-muted grid grid-cols-[auto_1fr] gap-x-3">
+        <dl className="text-note text-muted grid grid-cols-[auto_1fr] gap-x-3">
           <dt>Market update</dt>
           <dd className="text-right">{quote.at === null ? "None" : `${ago(now - quote.at)} ago`}</dd>
           <dt>Signal generated</dt>

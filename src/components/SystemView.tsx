@@ -57,9 +57,9 @@ export function SystemView() {
         )}
         <ul className="space-y-1">
           {exchange.reports.map((r) => (
-            <li key={r.id} className="grid grid-cols-[110px_1fr] gap-x-3">
+            <li key={r.id} className="grid grid-cols-[96px_minmax(0,1fr)] gap-x-3">
               <span>{words(r.id)}</span>
-              <span className="text-muted">
+              <span className="text-muted break-words">
                 {words(r.status)}. {r.detail}
               </span>
             </li>
@@ -80,7 +80,7 @@ export function SystemView() {
         {data.events.length === 0 && <p className="text-muted">None recorded yet.</p>}
         <ul className="space-y-1">
           {data.events.map((e) => (
-            <li key={e.id} className="grid grid-cols-[130px_1fr] md:grid-cols-[130px_110px_1fr] gap-x-3">
+            <li key={e.id} className="grid grid-cols-[136px_minmax(0,1fr)] md:grid-cols-[136px_112px_minmax(0,1fr)] gap-x-3">
               <span className="text-muted">{utc(e.at)}</span>
               <span className={e.status === "OK" ? "" : "pending"}>
                 {words(e.component)}

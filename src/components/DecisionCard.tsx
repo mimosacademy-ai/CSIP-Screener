@@ -8,6 +8,7 @@ import { decide, profitAtFirstTarget, timeLeft, type Verdict } from "@/lib/plain
 import type { RankedRow } from "@/lib/queries";
 import { useApi } from "@/lib/useApi";
 import { useAccount } from "./account";
+import { PriceRail } from "./PriceRail";
 import { price } from "./ui";
 
 const usdt = (v: number) => `${v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USDT`;
@@ -55,6 +56,7 @@ export function DecisionCard({ row, readAt, stale, record, onOpen }: { row: Rank
 
       {open && (
         <>
+          <PriceRail stop={row.stop} zoneLow={row.zoneLow} zoneHigh={row.zoneHigh} tp1={row.tp1} price={row.price} live={!stale && row.price !== null} names={{ stop: "Stop loss", entry: "Zon masuk", target: "Sasaran 1" }} />
           <ol className="steps">
             <Step k="Harga sekarang" v={row.price === null ? "Tiada" : price(row.price)} />
             <Step k="1. Masuk antara" v={`${price(row.zoneLow)} dan ${price(row.zoneHigh)}`} strong />

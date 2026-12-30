@@ -6,7 +6,8 @@ import Link from "next/link";
 import { SignalChart } from "./SignalChart";
 import { WaveTrendPanel, OscillatorPanel } from "./OscillatorPanels";
 import { BacktestStats } from "./BacktestStats";
-import { GateList, price, Side } from "./ui";
+import { exchangeName } from "@/lib/stream/status";
+import { GateList, price, Side, words } from "./ui";
 import type { AnalysisResponse } from "@/lib/types";
 
 const num = (v: number | null | undefined, d?: number) =>
@@ -75,7 +76,7 @@ export function AnalysisView({ symbol }: { symbol: string }) {
       <div className="p-6 space-y-3">
         <div className="panel p-4 bear">No analysis: {error}</div>
         <Link href="/" className="btn inline-block">
-          Back to setups
+          Back to signals
         </Link>
       </div>
     );
@@ -84,32 +85,32 @@ export function AnalysisView({ symbol }: { symbol: string }) {
   const rec = data.decision.recommended ?? data.decision.bestCandidate;
 
   return (
-    <div className="page space-y-3">
+    <div className="page space-y-4">
       <div className="panel p-3 flex flex-wrap items-center gap-4">
         <Link href="/" className="btn">
-          Back to setups
+          Back to signals
         </Link>
         <div>
-          <div className="text-lg font-semibold">{data.instrument.symbol}</div>
-          <div className="text-[13px] text-muted">
-            {data.instrument.exchange} · rank #{data.instrument.rank} · 24h turnover {(data.instrument.turnover24h / 1e6).toFixed(1)}M USDT{""}
+          <h1>{data.instrument.symbol}</h1>
+          <div className="text-note text-muted">
+            {exchangeName(data.instrument.exchange)}, rank {data.instrument.rank}, 24h turnover {(data.instrument.turnover24h / 1e6).toFixed(1)}M USDT
           </div>
         </div>
-        <div className="ml-auto flex items-center gap-5 text-right text-[13px]">
+        <div className="ml-auto flex items-center gap-5 text-right text-note">
           <div>
-            <div className="text-muted text-[12px]">Decision</div>
+            <div className="text-muted text-note">Decision</div>
             <div className={data.decision.action === "LONG" ? "bull" : data.decision.action === "SHORT" ? "bear" : "pending"}>
-              {data.decision.action} {data.decision.recommendedTf ? `· ${data.decision.recommendedTf.toUpperCase()}` : ""}
+              {words(data.decision.action)} {data.decision.recommendedTf ? `on ${data.decision.recommendedTf.toUpperCase()}` : ""}
             </div>
           </div>
           <div>
-            <div className="text-muted text-[12px]">Score</div>
+            <div className="text-muted text-note">Score</div>
             <div>
-              {data.decision.score} · {data.decision.rating}
+              {data.decision.score}, {data.decision.rating === "NONE" ? "below B" : data.decision.rating}
             </div>
           </div>
           <div>
-            <div className="text-muted text-[12px]">24h</div>
+            <div className="text-muted text-note">24h</div>
             <div className={(data.instrument.priceChangePct24h ?? 0) >= 0 ? "bull" : "bear"}>{fmtPct(data.instrument.priceChangePct24h)}</div>
           </div>
         </div>
@@ -117,14 +118,14 @@ export function AnalysisView({ symbol }: { symbol: string }) {
 
       <div className="panel">
         <div className="px-3 py-2 border-b border-[var(--border)] flex flex-wrap items-center gap-2">
-          <span className="text-[13px] text-muted">Price chart</span>
+          <span className="text-note text-muted">Price chart</span>
           {["5m", "15m", "1h", "4h", "1d"].map((t) => (
             <button key={t} className={tf === t ? "btn btn-primary" : "btn"} onClick={() => { setTf(t); void load(t); }}>
               {t.toUpperCase()}
             </button>
           ))}
-          <span className="text-[12px] text-muted">
-            {data.chart.candles.length} closed bars {data.chart.stale ? <span className="pending">· out of date</span> : ""}
+          <span className="text-note text-muted">
+            {data.chart.candles.length} closed bars {data.chart.stale ? <span className="pending">out of date</span> : ""}
           </span>
         </div>
         <SignalChart
@@ -141,25 +142,26 @@ export function AnalysisView({ symbol }: { symbol: string }) {
         />
       </div>
 
-      <div className="grid grid-cols-1 xl:grid-cols-3 gap-3">
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
+        <div className="space-y-4 min-w-0">
         <div className="panel">
-          <div className="px-3 py-2 border-b border-[var(--border)] text-[13px] text-muted">Technical indicator panel ({tf.toUpperCase()})</div>
-          <div className="p-2 space-y-1 text-[13px]">
+          <h2 className="panel-title">Indicators on {tf.toUpperCase()}</h2>
+          <div className="px-4 pb-4 space-y-2 text-dense">
             {data.mtf.rows.filter((r) => r.tf === tf).map((r) => (
               <div key={r.tf} className="space-y-1">
-                <Line k="Ultimate SMC" v={`${r.smc.lastStructure ?? "no structure yet"} · trend ${r.smc.marketTrend} · sweeps ${r.smc.bullSweepActive ? "sell-side" : r.smc.bearSweepActive ? "buy-side" : "none"}`} />
-                <Line k="VuManChu WaveTrend" v={`${r.vuManChu.direction} · WT1 ${num(r.vuManChu.wt1, 2)} WT2 ${num(r.vuManChu.wt2, 2)} · RSI ${num(r.vuManChu.rsi, 1)} · MFI ${num(r.vuManChu.rsiMFI, 1)}${r.vuManChu.divergence ? ` · ${r.vuManChu.divergence} divergence` : ""}`} />
-                <Line k={`EMA${data.settings.emaPeriod}`} v={`${r.ema200.direction} · ${fmtPct(r.ema200.distancePct)} from EMA`} />
-                <Line k="ASI(10)" v={`${r.asi.direction} · ${num(r.asi.value, 2)} · slope ${num(r.asi.slope, 2)}`} />
-                <Line k="MACD 12/26/9" v={`${r.macd.direction} · MACD ${num(r.macd.macd)} · hist ${num(r.macd.histogram)}`} />
+                <Line k="Ultimate SMC" v={`${r.smc.lastStructure ?? "no structure yet"}, trend ${r.smc.marketTrend}, sweeps ${r.smc.bullSweepActive ? "sell-side" : r.smc.bearSweepActive ? "buy-side" : "none"}`} />
+                <Line k="VuManChu WaveTrend" v={`${r.vuManChu.direction}, WT1 ${num(r.vuManChu.wt1, 2)} WT2 ${num(r.vuManChu.wt2, 2)}, RSI ${num(r.vuManChu.rsi, 1)}, MFI ${num(r.vuManChu.rsiMFI, 1)}${r.vuManChu.divergence ? `, ${r.vuManChu.divergence} divergence` : ""}`} />
+                <Line k={`EMA${data.settings.emaPeriod}`} v={`${r.ema200.direction}, ${fmtPct(r.ema200.distancePct)} from EMA`} />
+                <Line k="ASI(10)" v={`${r.asi.direction}, ${num(r.asi.value, 2)}, slope ${num(r.asi.slope, 2)}`} />
+                <Line k="MACD 12/26/9" v={`${r.macd.direction}, MACD ${num(r.macd.macd)}, hist ${num(r.macd.histogram)}`} />
                 <Line k={`ATR${data.settings.atrPeriod}`} v={`${num(r.atr.value)} (${num(r.atr.pctOfPrice, 3)}% of price)`} />
               </div>
             ))}
           </div>
         </div>
 
-        <div className="panel overflow-x-auto">
-          <div className="px-3 py-2 border-b border-[var(--border)] text-[13px] text-muted">Multi-timeframe matrix</div>
+        <div className="panel overflow-x-auto" tabIndex={0}>
+          <h2 className="panel-title">All timeframes</h2>
           <table className="grid-table">
             <thead>
               <tr>
@@ -186,17 +188,18 @@ export function AnalysisView({ symbol }: { symbol: string }) {
               ))}
             </tbody>
           </table>
-          <div className="px-3 py-2 text-[13px] text-muted">{data.mtf.alignment.summary}</div>
-          {data.mtf.failures.length > 0 && <div className="px-3 pb-2 text-[13px] pending">Data gaps: {data.mtf.failures.join(" · ")}</div>}
+          <div className="px-3 py-2 text-note text-muted">{data.mtf.alignment.summary}</div>
+          {data.mtf.failures.length > 0 && <div className="px-3 pb-2 text-note pending">Data gaps: {data.mtf.failures.join(", ")}</div>}
+        </div>
         </div>
 
         <div className="panel">
-          <div className="px-3 py-2 border-b border-[var(--border)] text-[13px] text-muted">Closest setup</div>
+          <h2 className="panel-title">Closest setup</h2>
           {!rec ? (
             <p className="p-3 text-muted">Not enough candles for a reading.</p>
           ) : (
             <>
-              <p className="p-3 pb-1">
+              <p className="px-4 pb-2">
                 <Side d={rec.direction} /> {rec.tf}, score {rec.score}
                 {rec.setup ? `. Entry ${num(rec.entryPrice)}, stop ${num(rec.stopLoss)}, targets ${num(rec.tp1)}, ${num(rec.tp2)} and ${num(rec.tp3)}.` : ". Not a trade yet: every condition below must be met."}
               </p>
@@ -208,14 +211,14 @@ export function AnalysisView({ symbol }: { symbol: string }) {
 
       <div className="panel">
         <div className="px-3 py-2 border-b border-[var(--border)] flex items-center gap-3">
-          <span className="text-[13px] text-muted">
-            Historical performance {data.backtest ? `· ${data.backtest.direction} ${data.backtest.entryTf.toUpperCase()} ${data.backtest.periodDays}d` : "· not computed"}
+          <span className="text-note text-muted">
+            Historical performance {data.backtest ? `${data.backtest.direction} ${data.backtest.entryTf.toUpperCase()} ${data.backtest.periodDays}d` : "not computed"}
           </span>
           <button className="btn ml-auto" onClick={runBt} disabled={btBusy}>
             {btBusy ? "Replaying history…" : "Run historical test"}
           </button>
         </div>
-        <div className="p-3 text-[13px]">
+        <div className="p-3 text-note">
           {btMsg && <div className="pending mb-2">{btMsg}</div>}
           {!data.backtest ? (
             <p className="text-muted">Not tested yet. Run the test to replay the strategy on this pair.</p>

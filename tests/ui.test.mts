@@ -1,0 +1,144 @@
+/**
+ * Every page in a real browser, at phone, tablet and desktop width: no console error, no sideways scroll,
+ * nothing loaded from another address, and controls that answer. The app must already be running.
+ * The two signals are made up and exist only in the test's browser; nothing is saved.
+ * Run: npm install --no-save playwright && npx playwright install chromium, then BASE_URL=http://localhost:3000 npm run test:ui
+ */
+import { createRequire } from "node:module";
+
+/** The few parts of Playwright used here. It is not a dependency, so that a deploy does not download it. */
+type Page = {
+  goto(u: string): Promise<{ status(): number } | null>;
+  on(e: string, f: (x: never) => void): void;
+  route(u: string, f: (r: { fulfill(x: { json: unknown }): Promise<void> }) => void): Promise<void>;
+  evaluate<T>(f: () => T): Promise<T>;
+  waitForTimeout(ms: number): Promise<void>;
+  click(s: string): Promise<void>;
+  isVisible(s: string): Promise<boolean>;
+  waitForSelector(s: string, o?: { state: "attached"; timeout: number }): Promise<unknown>;
+  textContent(s: string): Promise<string | null>;
+  url(): string;
+  keyboard: { press(k: string): Promise<void> };
+  screenshot(o: { path: string; fullPage: boolean }): Promise<unknown>;
+};
+type Context = { newPage(): Promise<Page>; close(): Promise<void> };
+type Browser = { newContext(o: object): Promise<Context>; close(): Promise<void> };
+const { chromium } = createRequire(import.meta.url)("playwright") as { chromium: { launch(): Promise<Browser> } };
+
+const BASE = process.env.BASE_URL ?? "http://localhost:3000";
+const SHOTS = process.env.SHOTS;
+const PAGES = ["/", "/belajar", "/agents", "/performance", "/learning", "/screener", "/backtest", "/history", "/system", "/settings", "/mcp", "/analysis/BTCUSDT"];
+const WIDTHS = [375, 768, 1280];
+const httpCredentials = process.env.APP_PASSWORD ? { username: "test", password: process.env.APP_PASSWORD } : undefined;
+
+let passed = 0;
+let failed = 0;
+function check(label: string, ok: boolean, detail: unknown = "") {
+  if (ok) passed++;
+  else failed++;
+  if (!ok) console.log(` FAIL  ${label}${detail === "" ? "" : ` -> ${JSON.stringify(detail)}`}`);
+}
+
+const signal = (symbol: string, direction: "LONG" | "SHORT", price: number) => {
+  const s = direction === "LONG" ? 1 : -1;
+  const now = Date.now();
+  return {
+    rank: 1, signalId: `UI-${symbol}`, symbol, exchange: "UITEST", instrument: "USDT_PERPETUAL", timeframe: "15m", direction, score: 86, rating: "A", adjustedScore: 86, published: true, actionable: true, state: "WAITING_ENTRY", decision: "APPROVED",
+    validity: "VALID TO ENTER", reason: "", entry: 100, zoneLow: 99.8, zoneHigh: 100.2, stop: 100 - 1.5 * s, tp1: 100 + 1.5 * s, tp2: 100 + 3 * s, tp3: 100 + 4.5 * s, trail: 1.8, netRr: 2.4, fill: null, openR: null, resultR: null, price, priceAgeMs: 500, ageMs: 60_000,
+    at: new Date(now - 60_000).toISOString(), regime: "RANGING", consensus: null, strategyVersion: "v6", btcAlignment: "WITH", entryStatus: "WAITING_FOR_ENTRY", expiresAt: new Date(now + 1_800_000).toISOString(), costPct: 0.18, firstStop: 100 - 1.5 * s, rr: [1, 2, 3],
+    indicators: ["Ultimate SMC", "VuManChu Cipher B", "EMA200", "MACD", "ASI(10)", "ATR(14)"].map((name) => ({ name, pass: name !== "MACD" })), endedAt: null, checkedAt: new Date(now).toISOString(), notes: { reasons: ["Tenaga belian sedang menguat"], cautions: ["Pasaran bergerak mendatar, tiada arah yang jelas"] },
+  };
+};
+
+const browser = await chromium.launch();
+async function open(width: number, extra: object = {}) {
+  const context = await browser.newContext({ viewport: { width, height: width < 500 ? 812 : 900 }, httpCredentials, ...extra });
+  const page = await context.newPage();
+  const problems: string[] = [];
+  page.on("console", (m: { type(): string; text(): string }) => void (["error", "warning"].includes(m.type()) && problems.push(m.text())));
+  page.on("pageerror", (e: Error) => void problems.push(e.message));
+  page.on("response", (r: { status(): number; url(): string }) => void (r.status() >= 400 && problems.push(`${r.status()} ${r.url()}`)));
+  page.on("request", (r: { url(): string }) => void (/^(https?|wss?):/.test(r.url()) && new URL(r.url()).host !== new URL(BASE).host && problems.push(`outside request: ${r.url()}`)));
+  return { page, problems, context };
+}
+/** What must hold on every page, whatever it shows. */
+async function shape(page: Page, name: string, problems: string[]) {
+  const s = await page.evaluate(() => ({
+    over: document.documentElement.scrollWidth - window.innerWidth,
+    h1: document.querySelectorAll("h1").length,
+    parts: ["header", "main", "footer", "nav"].filter((t) => !document.querySelector(t)),
+    nameless: [...document.querySelectorAll("button, a, input, select")].filter((e) => !(e.textContent?.trim() || e.getAttribute("aria-label") || e.getAttribute("title") || e.closest("label"))).length,
+  }));
+  check(`${name}: no sideways scroll`, s.over <= 0, s.over);
+  check(`${name}: one main heading`, s.h1 === 1, s.h1);
+  check(`${name}: header, main, footer and nav`, s.parts.length === 0, s.parts);
+  check(`${name}: every control has a name`, s.nameless === 0, s.nameless);
+  check(`${name}: no console error, failed or outside request`, problems.length === 0, problems.slice(0, 3));
+  if (SHOTS) await page.screenshot({ path: `${SHOTS}/${name.replace(/\W+/g, "_")}.png`, fullPage: true });
+}
+
+const everyPage = WIDTHS.map(async (width) => {
+  const { page, problems, context } = await open(width);
+  for (const path of PAGES) {
+    problems.length = 0;
+    const res = await page.goto(BASE + path);
+    check(`${width} ${path}: answers`, res?.status() === 200, res?.status());
+    await page.waitForSelector("h1");
+    await page.waitForTimeout(1200);
+    await shape(page, `${width} ${path}`, problems);
+  }
+  await context.close();
+});
+
+const controls = WIDTHS.map(async (width) => {
+  const { page, problems, context } = await open(width);
+  await page.route("**/api/ranked**", (r) => void r.fulfill({ json: { rows: [signal("SOLUSDT", "LONG", 100.1), signal("XRPUSDT", "SHORT", 101)], freshness: { stale: false }, record: "Baru 1 dagangan latihan selesai." } }));
+  await page.goto(BASE);
+  await page.waitForSelector(".decision");
+  await shape(page, `${width} beginner cards`, problems);
+  check(`${width}: every beginner card says it is unproven`, await page.evaluate(() => [...document.querySelectorAll(".decision")].every((c) => c.textContent?.includes("Belum terbukti untung"))));
+  await page.click(".modes button:last-child");
+  await page.waitForSelector(".signal-card");
+  await page.waitForTimeout(1500);
+  await shape(page, `${width} full cards`, problems);
+  check(`${width}: every full card says it is unproven`, await page.evaluate(() => [...document.querySelectorAll(".signal-card")].every((c) => c.textContent?.includes("Unproven"))));
+  if (await page.isVisible(".board tr.clickable")) {
+    await page.click(".board tr.clickable");
+    check(`${width}: a board row opens`, await page.isVisible('.board tr[data-open] + tr'));
+  }
+
+  const narrow = await page.isVisible(".nav-toggle");
+  const toggle = narrow ? ".nav-toggle" : ".nav-more > button";
+  check(`${width}: more pages start hidden`, !(await page.isVisible('a[href="/settings"]')));
+  await page.click(toggle);
+  check(`${width}: the menu opens`, await page.isVisible('a[href="/settings"]'));
+  await page.keyboard.press("Escape");
+  check(`${width}: Escape closes it`, !(await page.isVisible('a[href="/settings"]')));
+  for (const href of ["/screener", "/belajar", "/performance", "/history", "/agents", "/learning", "/backtest", "/system", "/settings", "/mcp"]) {
+    if (narrow || !(await page.isVisible(`.nav-panel a[href="${href}"]`))) await page.click(toggle);
+    await page.click(`.nav-panel a[href="${href}"]`);
+    await page.waitForSelector(`.nav-panel a[href="${href}"][aria-current="page"]`, { state: "attached", timeout: 10_000 }).catch(() => undefined);
+    check(`${width}: the menu leads to ${href}`, new URL(page.url()).pathname === href, page.url());
+  }
+  await context.close();
+});
+await Promise.all([...everyPage, ...controls]);
+
+{
+  const { page, context } = await open(1280, { reducedMotion: "reduce" });
+  await page.goto(BASE);
+  await page.waitForTimeout(800);
+  check("reduced motion stops every animation", await page.evaluate(() => [...document.querySelectorAll("*")].every((e) => { const s = getComputedStyle(e); return s.animationName === "none" && !s.transitionDuration.split(",").some((d) => parseFloat(d) > 0 && s.transitionProperty !== "none"); })));
+  const meta = await page.evaluate(() => ({
+    description: document.querySelector('meta[name="description"]')?.getAttribute("content"),
+    og: ["title", "description", "image"].filter((k) => !document.querySelector(`meta[property="og:${k}"]`)),
+    schema: JSON.parse(document.querySelector('script[type="application/ld+json"]')?.textContent ?? "{}")["@type"],
+    scripts: [...document.scripts].filter((s) => s.src && new URL(s.src).host !== location.host).length,
+  }));
+  check("description, Open Graph and Schema.org are present", Boolean(meta.description) && meta.og.length === 0 && meta.schema === "WebApplication", meta);
+  check("no script comes from another address", meta.scripts === 0);
+  await context.close();
+}
+await browser.close();
+console.log(`${passed} passed, ${failed} failed`);
+process.exit(failed ? 1 : 0);

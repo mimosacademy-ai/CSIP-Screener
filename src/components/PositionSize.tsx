@@ -44,7 +44,7 @@ function Value({ k, v, strong }: { k: string; v: string; strong?: boolean }) {
   return (
     <div>
       <dt className="text-muted mb-1">{k}</dt>
-      <dd className={strong ? "font-semibold text-[16px]" : ""}>{v}</dd>
+      <dd className={strong ? "font-semibold text-base" : ""}>{v}</dd>
     </div>
   );
 }

@@ -49,16 +49,17 @@ export function HeaderStatus() {
       )}
       {status?.scanStale.stale && !scanning && status.scanStale.lastFinishedAt && (
         <span role="status" className="badge badge-bear" title="Setups are not being checked, so an empty list does not mean there are none.">
-          Last scan {utc(status.scanStale.lastFinishedAt)} UTC
+          <span className="wide">Last scan {utc(status.scanStale.lastFinishedAt)} UTC</span>
+          <span className="narrow">Scan is late</span>
         </span>
       )}
       {status && (
         <span className="flex items-center gap-2" title={status.priceHub.trouble?.detail || status.provider.label}>
-          <span className={status.provider.failover ? "pending" : ""}>{sourceLabel(status.provider.active, status.provider.failover)}</span>
+          <span className={`wide ${status.provider.failover ? "pending" : ""}`}>{sourceLabel(status.provider.active, status.provider.failover)}</span>
           <FeedBadge state={status.priceHub.state} />
         </span>
       )}
-      <span className="text-muted">{clock}</span>
+      <span className="text-muted wide" style={{ fontVariantNumeric: "tabular-nums" }}>{clock}</span>
     </>
   );
 }

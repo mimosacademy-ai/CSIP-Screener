@@ -39,12 +39,12 @@ export function Dossier({ signalId, onBack, embedded = false }: { signalId: stri
       {!embedded && (
         <div className="flex flex-wrap items-center gap-3">
           {back}
-          <h1 className="!text-[22px]">{c.symbol.replace("USDT", "")}</h1>
+          <h1 className="!text-title">{c.symbol.replace("USDT", "")}</h1>
           <Side d={c.direction} />
           <span className="text-muted">
             {c.tf} on {words(c.exchange)} futures, score {c.score}
           </span>
-          <Link className="text-[var(--accent)] hover:underline" href={`/analysis/${c.symbol}`}>
+          <Link className="link" href={`/analysis/${c.symbol}`}>
             Open charts
           </Link>
         </div>
@@ -78,11 +78,11 @@ export function Dossier({ signalId, onBack, embedded = false }: { signalId: stri
 
       {!embedded && setup && (
         <div className="grid grid-cols-1 xl:grid-cols-2 gap-3">
-          <div className="panel overflow-x-auto">
+          <div className="panel overflow-x-auto" tabIndex={0}>
             <h2 className="panel-title">Conditions</h2>
             <GateList gates={setup.gates} direction={c.direction} />
           </div>
-          <div className="panel overflow-x-auto">
+          <div className="panel overflow-x-auto" tabIndex={0}>
             <h2 className="panel-title">Planned levels</h2>
             <table className="grid-table">
               <tbody>
@@ -106,12 +106,12 @@ export function Dossier({ signalId, onBack, embedded = false }: { signalId: stri
         </div>
       )}
 
-      <div className="panel overflow-x-auto">
+      <div className="panel overflow-x-auto" tabIndex={0}>
         <h2 className="panel-title">Independent assessments</h2>
-        {assessments.length === 0 && <p className="text-muted px-3.5 pb-4">None yet.</p>}
+        {assessments.length === 0 && <p className="text-muted px-4 pb-4">None yet.</p>}
         <ul>
           {assessments.map((a) => (
-            <li key={a.id} className="px-3.5 py-3 border-t border-[var(--border)] grid md:grid-cols-[190px_1fr] gap-x-4 gap-y-1">
+            <li key={a.id} className="px-4 py-3 border-t border-[var(--border)] grid md:grid-cols-[190px_1fr] gap-x-4 gap-y-1">
               <div>
                 <div className="font-semibold">{agentName(a.agent)}</div>
                 <div className="flex items-center gap-2 mt-1">
@@ -125,7 +125,7 @@ export function Dossier({ signalId, onBack, embedded = false }: { signalId: stri
                 {(a.evidence as Evidence[]).length > 0 && (
                   <details className="mt-1">
                     <summary className="cursor-pointer text-[var(--accent)]">Evidence</summary>
-                    <ul className="mt-1 space-y-0.5">
+                    <ul className="mt-1 space-y-1">
                       {(a.evidence as Evidence[]).map((e) => (
                         <li key={e.field + e.meaning}>
                           {e.meaning} <span className="text-muted">({e.field} is {shown(e.value)}, supports {words(e.supports).toLowerCase()})</span>
@@ -134,7 +134,7 @@ export function Dossier({ signalId, onBack, embedded = false }: { signalId: stri
                     </ul>
                   </details>
                 )}
-                <p className="text-[13px] text-muted mt-1">
+                <p className="text-note text-muted mt-1">
                   {engine(a.engine, a.fallbackReason)}, {a.durationMs} ms, prompt version {a.promptVersion}
                 </p>
               </div>
@@ -147,9 +147,9 @@ export function Dossier({ signalId, onBack, embedded = false }: { signalId: stri
         <div className="space-y-3 min-w-0">
         <div className="panel">
           <h2 className="panel-title">Debate</h2>
-          <div className="px-3.5 pb-4">{debate ? <DebateView debate={debate} /> : <p className="text-muted">No strong disagreement, so there was no debate.</p>}</div>
+          <div className="px-4 pb-4">{debate ? <DebateView debate={debate} /> : <p className="text-muted">No strong disagreement, so there was no debate.</p>}</div>
         </div>
-        <div className="panel overflow-x-auto">
+        <div className="panel overflow-x-auto" tabIndex={0}>
           <h2 className="panel-title">History</h2>
           <table className="grid-table">
             <tbody>
@@ -164,7 +164,7 @@ export function Dossier({ signalId, onBack, embedded = false }: { signalId: stri
           </table>
         </div>
         {paper && (
-          <div className="panel overflow-x-auto">
+          <div className="panel overflow-x-auto" tabIndex={0}>
             <h2 className="panel-title">Paper trade</h2>
             <table className="grid-table">
               <tbody>
@@ -185,13 +185,13 @@ export function Dossier({ signalId, onBack, embedded = false }: { signalId: stri
                 ))}
               </tbody>
             </table>
-            {paper.ambiguous && <p className="px-3.5 pb-3 pending">One candle touched both the stop and a target. The stop was counted.</p>}
+            {paper.ambiguous && <p className="px-4 pb-3 pending">One candle touched both the stop and a target. The stop was counted.</p>}
           </div>
         )}
         </div>
-        <div className="panel overflow-x-auto">
+        <div className="panel overflow-x-auto" tabIndex={0}>
           <h2 className="panel-title">Risk manager {risk ? (risk.allowed ? "allowed it" : "vetoed it") : ""}</h2>
-          {risk ? <GateList gates={(risk.checks as Check[]).map((x) => ({ name: x.name, pass: x.pass, reason: x.detail }))} direction={c.direction} /> : <p className="text-muted px-3.5 pb-4">Not checked yet.</p>}
+          {risk ? <GateList gates={(risk.checks as Check[]).map((x) => ({ name: x.name, pass: x.pass, reason: x.detail }))} direction={c.direction} /> : <p className="text-muted px-4 pb-4">Not checked yet.</p>}
         </div>
       </div>
       {review && <ReviewView review={review} />}
@@ -232,9 +232,9 @@ export function ReviewView({ review }: { review: { kind: string; evaluation: unk
   const talk = review.conference as { lesson: string; ideas: string[]; engine: string };
   const pct = (v: number | null) => (v === null ? "–" : `${Math.round(v * 100)}%`);
   return (
-    <div className="panel overflow-x-auto">
+    <div className="panel overflow-x-auto" tabIndex={0}>
       <h2 className="panel-title">Review</h2>
-      <div className="px-3.5 pb-4 space-y-3">
+      <div className="px-4 pb-4 space-y-3">
         <p className="max-w-[80ch]">{talk.lesson}</p>
         {talk.ideas.length > 0 && <p className="text-muted">Noted: {talk.ideas.join("; ")}</p>}
         {e.realizedR !== null && (

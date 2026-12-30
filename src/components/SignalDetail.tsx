@@ -193,7 +193,7 @@ export function SignalDetail({ signalId, onBack, backLabel = "Back to signals" }
   const distToTrigger = lp ? ((sig.triggerPrice - lp.price) / lp.price) * 100 : null;
 
   return (
-    <div className="space-y-3">
+    <div className="space-y-4">
       {/* ---------- signal info card ---------- */}
       <div className="panel p-3">
         <div className="flex flex-wrap items-center gap-4">
@@ -203,8 +203,8 @@ export function SignalDetail({ signalId, onBack, backLabel = "Back to signals" }
             </button>
           )}
           <div>
-            <div className="flex items-center gap-2">
-              <span className="text-lg font-semibold">{sig.symbol}</span>
+            <div className="flex flex-wrap items-center gap-2">
+              <h1>{sig.symbol}</h1>
               <Side d={sig.direction} />
               <span className="badge badge-neutral">{sig.entryTf.toUpperCase()}</span>
               <span className="badge badge-neutral">
@@ -213,23 +213,23 @@ export function SignalDetail({ signalId, onBack, backLabel = "Back to signals" }
               <StatusBadge status={sig.entryStatus ?? sig.status} />
               <BtcBadge v={sig.btcAlignment} />
             </div>
-            <div className="text-[13px] text-muted mt-1">{sig.exchange} USDT perpetual</div>
+            <div className="text-note text-muted mt-1">{sig.exchange} USDT perpetual</div>
           </div>
-          <div className="ml-auto flex items-center gap-5 text-right text-[13px]">
+          <div className="sm:ml-auto flex items-center gap-6 sm:text-right text-note">
             <div>
-              <div className="text-muted text-[12px]">Live price</div>
+              <div className="text-muted text-note">Live price</div>
               <div className={lp ? (lp.direction === "UP" ? "bull" : lp.direction === "DOWN" ? "bear" : "") : "text-muted"}>
                 {lp ? price(lp.price) : "—"}
-                {lp && <span className="text-[11px] text-muted"> {lp.direction}</span>}
+                {lp && <span className="text-note text-muted"> {lp.direction}</span>}
                 {lp?.stale && <span className="badge badge-pending">STALE</span>}
               </div>
             </div>
             <div>
-              <div className="text-muted text-[12px]">Distance to entry</div>
+              <div className="text-muted text-note">Distance to entry</div>
               <div>{distToTrigger === null ? "—" : `${distToTrigger.toFixed(2)}%`}</div>
             </div>
             <div>
-              <div className="text-muted text-[12px]">Realised</div>
+              <div className="text-muted text-note">Realised</div>
               <div className={(sig.realizedR ?? 0) > 0 ? "bull" : (sig.realizedR ?? 0) < 0 ? "bear" : "text-muted"}>
                 {sig.realizedR === null ? "—" : `${sig.realizedR.toFixed(2)}R`}
               </div>
@@ -238,8 +238,8 @@ export function SignalDetail({ signalId, onBack, backLabel = "Back to signals" }
         </div>
 
         <details className="mt-3">
-        <summary className="cursor-pointer text-[var(--accent)]">Technical details</summary>
-        <div className="grid grid-cols-2 md:grid-cols-4 xl:grid-cols-7 gap-x-5 gap-y-2 mt-3 text-[13px]">
+        <summary className="link">Technical details</summary>
+        <div className="grid grid-cols-2 md:grid-cols-4 xl:grid-cols-7 gap-x-5 gap-y-2 mt-3 text-note">
           <Info k="Published" v={when(sig.detectedAt)} />
           <Info k="Signal candle" v={new Date(detail.chart.signalOpenTimeMs).toISOString().replace("T", " ").slice(0, 16) + " UTC"} />
           <Info k="Planned entry" v={num(sig.triggerPrice)} />
@@ -291,13 +291,13 @@ export function SignalDetail({ signalId, onBack, backLabel = "Back to signals" }
           >
             Market now
           </button>
-          <span className="text-[12px] text-muted">
+          <span className="text-note text-muted">
             {view === "DETECTION"
               ? "Candles and levels as they were when the signal was published"
               : "Latest candles with the same levels"}
           </span>
           <div className="ml-auto flex items-center gap-2">
-            <span className="text-[12px] text-muted">TF</span>
+            <span className="text-note text-muted">TF</span>
             {(view === "DETECTION" ? [detail.chart.tf] : ["5m", "15m", "1h", "4h", "1d"]).map((t) => (
               <button
                 key={t}
@@ -315,7 +315,7 @@ export function SignalDetail({ signalId, onBack, backLabel = "Back to signals" }
             )}
           </div>
         </div>
-        <div className="px-3 py-1 flex flex-wrap gap-3 text-[12px] text-muted border-b border-[var(--border)]">
+        <div className="px-3 py-1 flex flex-wrap gap-3 text-note text-muted border-b border-[var(--border)]">
           {(
             [
               ["zones", "SMC zones"],
@@ -369,11 +369,11 @@ export function SignalDetail({ signalId, onBack, backLabel = "Back to signals" }
       <Dossier signalId={signalId} embedded />
 
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-3">
-        <div className="panel overflow-x-auto">
+        <div className="panel overflow-x-auto" tabIndex={0}>
           <h2 className="panel-title">Conditions when the signal was published</h2>
           <GateList gates={sig.gates ?? []} direction={sig.direction} />
         </div>
-        <div className="panel overflow-x-auto">
+        <div className="panel overflow-x-auto" tabIndex={0}>
           <h2 className="panel-title">Where the score of {sig.score} comes from</h2>
           <table className="grid-table">
             <thead>
@@ -402,7 +402,7 @@ export function SignalDetail({ signalId, onBack, backLabel = "Back to signals" }
       {/* ---------- oscillator panels (only for the selected signal) ---------- */}
       {ind && (
         <div className="panel p-3 space-y-3">
-          <div className="text-[13px] text-muted">
+          <div className="text-note text-muted">
             Oscillators at the signal candle
           </div>
           <WaveTrendPanel
@@ -427,7 +427,7 @@ export function SignalDetail({ signalId, onBack, backLabel = "Back to signals" }
             series={ind.asi.series}
             signalTime={view === "DETECTION" ? signalTime : null}
             signalValue={ind.asi.asiSmooth}
-            colorA="#a78bfa"
+            colorA="var(--text)"
             legend="line: ASI over its 10-candle average"
           />
         </div>
@@ -436,7 +436,7 @@ export function SignalDetail({ signalId, onBack, backLabel = "Back to signals" }
       {/* ---------- MTF matrix (current) ---------- */}
       {live && (
         <div className="panel">
-          <div className="px-3 py-2 border-b border-[var(--border)] text-[13px] text-muted">
+          <div className="px-3 py-2 border-b border-[var(--border)] text-note text-muted">
             Multi-timeframe matrix (current market)
           </div>
           <table className="grid-table">
@@ -474,7 +474,7 @@ export function SignalDetail({ signalId, onBack, backLabel = "Back to signals" }
         </div>
       )}
 
-      <Link href={`/analysis/${sig.symbol}`} className="text-[13px] text-[var(--accent)] hover:underline px-1">
+      <Link href={`/analysis/${sig.symbol}`} className="text-note link px-1">
         Open full pair analysis for {sig.symbol}
       </Link>
     </div>
@@ -486,7 +486,7 @@ const withTimes = (zones: Array<Omit<OverlayZone, "time"> & { time?: number }>) 
 function Info({ k, v, tone }: { k: string; v: string; tone?: "bull" | "bear" }) {
   return (
     <div>
-      <div className="text-muted text-[12px]">{k}</div>
+      <div className="text-muted text-note">{k}</div>
       <div className={tone === "bull" ? "bull" : tone === "bear" ? "bear" : ""}>{v}</div>
     </div>
   );

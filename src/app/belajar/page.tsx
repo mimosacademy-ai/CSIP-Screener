@@ -3,7 +3,10 @@ import Link from "next/link";
 import { EVIDENCE } from "@/lib/evidence";
 import { GLOSSARY } from "@/lib/glossary";
 
-export const metadata: Metadata = { title: "Belajar: cara membaca isyarat" };
+export const metadata: Metadata = {
+  title: "Belajar cara membaca isyarat crypto",
+  description: "Lima langkah membaca satu isyarat, contoh kiraan risiko, maksud istilah dan keputusan ujian strategi ini, termasuk ruginya.",
+};
 
 const r = (v: number) => `${v > 0 ? "+" : "−"}${Math.abs(v).toFixed(2)}R`;
 const BULAN = ["Jan", "Feb", "Mac", "Apr", "Mei", "Jun", "Jul", "Ogos", "Sep", "Okt", "Nov", "Dis"];
@@ -15,7 +18,7 @@ const date = (iso: string) => {
 export default function Page() {
   const e = EVIDENCE;
   return (
-    <div className="page space-y-9" lang="ms">
+    <div className="page course" lang="ms">
       <div className="lesson">
         <h1>Cara membaca isyarat</h1>
         <p className="mt-2">Isyarat ialah satu rancangan: di mana masuk, di mana keluar jika salah, dan di mana ambil untung. Ia bukan ramalan yang pasti.</p>
@@ -40,7 +43,7 @@ export default function Page() {
         </p>
       </section>
 
-      <section className="lesson">
+      <section className="lesson sheet" id="ujian">
         <h2>Keputusan ujian strategi ini</h2>
         <p>
           Kami uji strategi pada {e.pairs} pasangan dengan carta 15 minit, dari {date(e.from)} hingga {date(e.to)}.
@@ -61,7 +64,7 @@ export default function Page() {
           <div>
             <dt>Purata selepas kos</dt>
             <dd>
-              <span className="bear font-semibold">{r(e.averageR)}</span> setiap dagangan (julat {r(e.range[0])} hingga {r(e.range[1])})
+              <span className="loss">{r(e.averageR)}</span> setiap dagangan (julat {r(e.range[0])} hingga {r(e.range[1])})
             </dd>
           </div>
           <div>
@@ -87,7 +90,7 @@ export default function Page() {
       </section>
 
       <p>
-        <Link className="text-[var(--accent)] hover:underline" href="/">
+        <Link className="link" href="/">
           Kembali ke isyarat
         </Link>
       </p>

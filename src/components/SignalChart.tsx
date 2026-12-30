@@ -50,17 +50,12 @@ export type Levels = {
 export type OverlayEvent = { kind: string; side: string; time: number; price: number };
 export type OverlayZone = { type: string; top: number; bottom: number; time: number; openTimeMs?: number; mitigated: boolean };
 
-const COLORS = {
-  bull: "#2fb5a0",
-  bear: "#e8705c",
-  entry: "#7db4e6",
-  sl: "#e8705c",
-  tp: "#2fb5a0",
-  invalidation: "#d6b25e",
-  ema: "#d6b25e",
-  grid: "#202b37",
-  text: "#9fb0c0",
-};
+/** The chart draws on a canvas, which cannot read CSS variables by itself. */
+function readColors() {
+  const css = getComputedStyle(document.documentElement);
+  const v = (name: string) => css.getPropertyValue(`--${name}`).trim();
+  return { bull: v("bull"), bear: v("bear"), entry: v("accent"), sl: v("bear"), tp: v("bull"), ema: v("pending"), grid: v("rule"), text: v("muted"), back: v("panel"), border: v("border"), cross: v("faint") };
+}
 
 export function SignalChart({
   bars,
@@ -113,21 +108,22 @@ export function SignalChart({
   useEffect(() => {
     const el = containerRef.current;
     if (!el || bars.length === 0) return;
+    const COLORS = readColors();
     const chart = createChart(el, {
       width: el.clientWidth,
       height,
       layout: {
-        background: { type: ColorType.Solid, color: "#18212b" },
+        background: { type: ColorType.Solid, color: COLORS.back },
         textColor: COLORS.text,
         fontFamily: "Archivo, system-ui, sans-serif",
         fontSize: 11,
       },
       grid: { vertLines: { color: COLORS.grid }, horzLines: { color: COLORS.grid } },
-      rightPriceScale: { borderColor: "#2c3846", scaleMargins: { top: 0.08, bottom: 0.24 } },
-      timeScale: { borderColor: "#2c3846", timeVisible: true, secondsVisible: false, rightOffset: 6 },
+      rightPriceScale: { borderColor: COLORS.border, scaleMargins: { top: 0.08, bottom: 0.24 } },
+      timeScale: { borderColor: COLORS.border, timeVisible: true, secondsVisible: false, rightOffset: 6 },
       crosshair: {
-        vertLine: { color: "#506274", width: 1, style: 3, labelBackgroundColor: "#2c3846" },
-        horzLine: { color: "#506274", width: 1, style: 3, labelBackgroundColor: "#2c3846" },
+        vertLine: { color: COLORS.cross, width: 1, style: 3, labelBackgroundColor: COLORS.border },
+        horzLine: { color: COLORS.cross, width: 1, style: 3, labelBackgroundColor: COLORS.border },
       },
       autoSize: false,
     });
@@ -147,7 +143,7 @@ export function SignalChart({
     const volSeries = chart.addSeries(HistogramSeries, {
       priceScaleId: "vol",
       priceFormat: { type: "volume" },
-      color: "rgba(125,180,230,0.28)",
+      color: `${COLORS.entry}47`,
       lastValueVisible: false,
       priceLineVisible: false,
     });
@@ -164,7 +160,7 @@ export function SignalChart({
     emaRef.current = emaSeries;
 
     candleSeries.setData(bars.map((b) => ({ time: b.time as Time, open: b.open, high: b.high, low: b.low, close: b.close })));
-    volSeries.setData(bars.map((b) => ({ time: b.time as Time, value: b.volume, color: b.close >= b.open ? "rgba(47,181,160,0.30)" : "rgba(232,112,92,0.30)" })));
+    volSeries.setData(bars.map((b) => ({ time: b.time as Time, value: b.volume, color: b.close >= b.open ? `${COLORS.bull}4d` : `${COLORS.bear}4d` })));
     emaSeries.setData(ema.filter((e) => Number.isFinite(e.value)).map((e) => ({ time: e.time as Time, value: e.value })));
 
     // markers: signal candle + structure events (v5 uses a markers plugin)
@@ -266,7 +262,7 @@ export function SignalChart({
       {zoneRects.length > 0 && (
         <svg className="pointer-events-none absolute inset-0" style={{ width: "100%", height }}>
           {zoneRects.map((z, i) => (
-            <text key={i} x={8} y={12 + i * 12} fill={z.type.startsWith("BULL") ? COLORS.bull : COLORS.bear} fontSize={9}>
+            <text key={i} x={8} y={12 + i * 12} fill={z.type.startsWith("BULL") ? "var(--bull-text)" : "var(--bear-text)"} fontSize={9}>
               {z.type.replace("_", " ")} {z.top.toPrecision(6)}–{z.bottom.toPrecision(6)}
               {z.mitigated ? " (mitigated)" : ""}
             </text>

@@ -83,7 +83,7 @@ export function ScreenerView({ initialFilters, initialSort }: { initialFilters: 
           <h1>Screener</h1>
           <p className="text-muted max-w-[80ch]">
             Find charts by indicator reading, on closed candles. A match is a chart to look at, not a trade: see the{" "}
-            <Link href="/backtest" className="text-[var(--accent)] hover:underline">
+            <Link href="/backtest" className="link">
               backtest
             </Link>{" "}
             for how the full strategy has done.
@@ -105,8 +105,8 @@ export function ScreenerView({ initialFilters, initialSort }: { initialFilters: 
       ) : !readable.length ? (
         <p className="text-muted">
           No readings yet. They appear after the next scan, which runs every 5 minutes; to start one now, choose Scan now on{" "}
-          <Link href="/" className="text-[var(--accent)] hover:underline">
-            Setups
+          <Link href="/" className="link">
+            Signals
           </Link>
           .
         </p>
@@ -123,7 +123,7 @@ export function ScreenerView({ initialFilters, initialSort }: { initialFilters: 
             <p className="text-muted mt-2">{screen.hint}</p>
           </div>
 
-          <div className="flex flex-wrap items-end gap-3">
+          <div className="filters">
             <Pick label="Timeframe" value={filters.tf} onChange={(tf) => set({ tf })} options={[["", "All"], ["15m", "15m"], ["1h", "1h"], ["4h", "4h"]]} />
             <Pick label="Trend" value={filters.trend} onChange={(trend) => set({ trend })} options={[["", "Any"], ["BULLISH", "Up"], ["BEARISH", "Down"]]} />
             <Pick label="EMA200" value={filters.ema} onChange={(ema) => set({ ema })} options={[["", "Any"], ["above", "Price above"], ["below", "Price below"]]} />
@@ -142,7 +142,7 @@ export function ScreenerView({ initialFilters, initialSort }: { initialFilters: 
               options={withCurrent([["0", "Any"], ["10", "10M or more"], ["50", "50M or more"], ["200", "200M or more"], ["1000", "1000M or more"]], filters.minTurnover, "M or more")}
             />
             <label className="grid gap-1">
-              <span className="text-[13px] text-muted">Pair</span>
+              <span className="text-note text-muted">Pair</span>
               <input value={filters.find} placeholder="BTC" onChange={(e) => set({ find: e.target.value })} className="w-28" />
             </label>
             {narrowed && (
@@ -184,7 +184,7 @@ function withCurrent(options: Array<[string, string]>, value: number, unit: stri
 function Pick<T extends string>({ label, value, options, onChange }: { label: string; value: T; options: Array<[T, string]>; onChange: (v: T) => void }) {
   return (
     <label className="grid gap-1">
-      <span className="text-[13px] text-muted">{label}</span>
+      <span className="text-note text-muted">{label}</span>
       <select value={value} onChange={(e) => onChange(e.target.value as T)}>
         {options.map(([v, text]) => (
           <option key={v} value={v}>
@@ -206,7 +206,7 @@ function Table({ rows, levels, sort, onSort }: { rows: ScreenRow[]; levels: WtLe
     </th>
   );
   return (
-    <div className="panel overflow-x-auto">
+    <div className="panel overflow-x-auto" tabIndex={0}>
       <table className="grid-table screener">
         <thead>
           <tr>

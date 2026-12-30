@@ -48,9 +48,9 @@ export function LearningView() {
         </p>
       )}
 
-      <section className="panel overflow-x-auto">
+      <section className="panel overflow-x-auto" tabIndex={0}>
         <h2 className="panel-title">Recurring patterns</h2>
-        <p className="text-muted px-3.5 pb-3 max-w-[90ch]">
+        <p className="text-muted px-4 pb-3 max-w-[90ch]">
           {data.sample.closed} of {data.sample.needed} closed trades needed before a pattern may become a proposal.
         </p>
         {seen.length > 0 && (
@@ -88,7 +88,7 @@ export function LearningView() {
         <NewProposal current={data.current.params} locked={locked} act={act} />
       </section>
 
-      <section className="panel overflow-x-auto">
+      <section className="panel overflow-x-auto" tabIndex={0}>
         <h2 className="panel-title">Versions</h2>
         <table className="grid-table">
           <thead>
@@ -120,7 +120,7 @@ export function LearningView() {
             ))}
           </tbody>
         </table>
-        <details className="px-3.5 py-3">
+        <details className="px-4 py-3">
           <summary className="cursor-pointer text-[var(--accent)]">Record of changes</summary>
           <ul className="mt-2 space-y-1">
             {data.events.map((e) => (
@@ -137,7 +137,7 @@ export function LearningView() {
         {data.reviews.length === 0 && <p className="text-muted">Every signal is reviewed once when it ends. None has ended yet.</p>}
         {data.reviews.map((r) => (
           <details key={r.id} className="panel">
-            <summary className="cursor-pointer px-3.5 py-3">
+            <summary className="cursor-pointer px-4 py-3">
               <span className="[&>*]:mr-2">
                 <span className="font-semibold">{r.symbol.replace("USDT", "")}</span> <span>{r.tf}</span> <Side d={r.direction} />
                 <span className="text-muted">
@@ -249,7 +249,7 @@ function NewProposal({ current, locked, act }: { current: Learning["current"]["p
         <label>
           <span className="block mb-1">New value (now {spec.value})</span>
           <input type="number" required min={spec.min} max={spec.max} step="any" value={Number.isFinite(value) ? value : ""} onChange={(e) => setValue(e.target.valueAsNumber)} />
-          <span className="block text-[13px] text-muted mt-1">
+          <span className="block text-note text-muted mt-1">
             Between {spec.min} and {spec.max}
           </span>
         </label>
