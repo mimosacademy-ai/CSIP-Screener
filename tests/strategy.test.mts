@@ -7,6 +7,7 @@ import { chanceDraws, compareWithChance, DRAWS, mergeDraws } from "../src/lib/en
 import { applyPresetToSettings } from "../src/lib/engine/presets";
 import { htfSideLookup, replay, summarize, wilson, type ReplayTrade } from "../src/lib/engine/replay";
 import { nextAlignedScan } from "../src/lib/engine/scheduler";
+import { addPrice, maxLeverage, openRisk, type OwnTrade, planChecks, type PlanInput, planOf, reached, resultAt, riskOf, summary, tradesCsv } from "../src/lib/livetrade";
 import { roundToTick, tickDecimals } from "../src/lib/engine/signal";
 import { blendedR, netRiskReward, newTrade, positionSize, stepTrade, stopNow, type PriceBar, type TradePlan } from "../src/lib/engine/trade";
 import { evaluateEntryValidity, type StoredSignal } from "../src/lib/engine/validity";
@@ -378,6 +379,40 @@ check("scans start 5 s after each 5-minute mark", nextAlignedScan(0, 300) === 5_
   const basic = (v: string) => `Basic ${Buffer.from(v).toString("base64")}`;
   check("the password works with any user name, colons included", passwordMatches(basic("me:a:b"), "a:b") && passwordMatches(basic(":a:b"), "a:b"));
   check("anything else is refused", ![null, "", "Bearer x", basic("me:"), basic("me:A:b"), basic("a:b:c")].some((h) => passwordMatches(h, "a:b")));
+}
+
+console.log("The trader's own trades");
+{
+  const own: OwnTrade = { id: "1", symbol: "SOLUSDT", direction: "LONG", entry: 100, stop: 98, target: 104, quantity: 2, costPct: 0.2, riskUsdt: riskOf(100, 98, 2, 0.2), openedAt: 0 };
+  const down: OwnTrade = { ...own, direction: "SHORT", stop: 102, target: 96 };
+  check("risk is the stop distance and the costs", near(own.riskUsdt, 4.4));
+  check("a trade at its stop is worth -1R", near(resultAt(own, 98).r, -1) && near(resultAt(down, 102).r, -1));
+  check("a short gains when the price falls", near(resultAt(down, 96).usdt, 7.6));
+  check("costs count from the first second", near(resultAt(own, 100).usdt, -0.4));
+  check("a stop beyond the entry leaves nothing to lose", openRisk({ ...own, stop: 101 }) === 0 && near(openRisk(own), 4.4));
+  check("moving the stop does not change 1R", near(resultAt({ ...own, stop: 99 }, 104).r, 7.6 / 4.4));
+  check("the stop and the target are noticed on both sides", reached(own, 98) === "STOP" && reached(own, 104) === "TARGET" && reached(own, 100) === null && reached(down, 102) === "STOP" && reached(down, 95) === "TARGET");
+  const sum = summary([{ ...own, exit: 104 }, { ...own, exit: 98 }, own]);
+  check("the record counts closed trades only", sum.count === 2 && sum.wins === 1 && near(sum.usdt, 3.2) && near(sum.averageR, (7.6 / 4.4 - 1) / 2), sum);
+  check("a note cannot become a formula", tradesCsv([{ ...own, lesson: '=1+"1"' }]).endsWith(`"'=1+""1"""`));
+
+  const bar0 = { time: 900, open: 10, high: 11, low: 9, close: 10 };
+  check("a price moves the open candle", JSON.stringify(addPrice(bar0, 12, 1_000_000, 900_000)) === JSON.stringify({ time: 900, open: 10, high: 12, low: 9, close: 12 }));
+  check("the next candle starts by itself", addPrice(bar0, 12, 1_800_000, 900_000)?.time === 1800);
+  check("an older candle is never changed", addPrice(bar0, 12, 100, 900_000) === null);
+
+  const p: PlanInput = { live: true, source: "Bybit", price: 100, direction: "LONG", entry: 100, stop: 98, target: 104, equity: 1000, riskPct: 0.5, openRiskUsdt: 0, costPct: 0.2, atr: 1.3, ema200: 95, spreadPct: 0.01, maxSpreadPct: 0.08, fundingRate: 0.0001 };
+  const state = (patch: Partial<PlanInput>, id: string) => planChecks({ ...p, ...patch }).find((c) => c.id === id)?.state;
+  check("a sound plan passes every check", planChecks(p).every((c) => c.state === "OK"), planChecks(p).filter((c) => c.state !== "OK"));
+  check("an old price is a fault", state({ live: false }, "data") === "BAD");
+  check("a stop on the wrong side has no size", state({ stop: 101 }, "stop") === "BAD" && planOf({ ...p, stop: 101 }) === null && state({ direction: "SHORT" }, "stop") === "BAD");
+  check("a target on the wrong side is a fault", state({ target: 99 }, "reward") === "BAD");
+  check("a stop inside the usual movement is a warning", state({ stop: 99.5 }, "stop") === "WARN");
+  check("too much risk is a fault", state({ riskPct: 1.5 }, "risk") === "WARN" && state({ riskPct: 5 }, "risk") === "BAD" && state({ openRiskUsdt: 80 }, "total") === "BAD");
+  check("against EMA200 is a warning", state({ ema200: 105 }, "trend") === "WARN");
+  check("a wide spread or dear funding is a warning", state({ spreadPct: 0.2 }, "cost") === "WARN" && state({ fundingRate: 0.001 }, "cost") === "WARN" && state({ fundingRate: -0.001 }, "cost") === "OK");
+  check("nothing is judged before it is filled in", ["stop", "reward", "total", "leverage", "trend"].every((id) => state({ direction: null, stop: 0, target: 0 }, id) === "WAIT") && state({ equity: NaN }, "risk") === "WAIT");
+  check("leverage leaves room before forced closing", maxLeverage(100, 98) === 25 && maxLeverage(100, 50) === 1 && state({ riskPct: 60 }, "leverage") === "BAD");
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

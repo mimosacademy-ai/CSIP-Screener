@@ -52,6 +52,9 @@ type HubState = {
   started: boolean;
   subscribed: Set<string>;
   desired: Set<string>;
+  /** The scanned pairs, and the pairs open pages asked for with how many asked. Together they are `desired`. */
+  listed: string[];
+  watched: Map<string, number>;
   pendingSub: Set<string>;
   openedAt: number | null;
   lastPingAt: number;
@@ -91,6 +94,8 @@ function hub(): HubState {
       started: false,
       subscribed: new Set(),
       desired: new Set(),
+      listed: [],
+      watched: new Map(),
       pendingSub: new Set(),
       openedAt: null,
       lastPingAt: 0,
@@ -108,7 +113,29 @@ function hub(): HubState {
 /** Declares which symbols the universe currently needs. */
 export function setDesiredSymbols(symbols: string[]) {
   const h = hub();
-  h.desired = new Set(symbols.slice(0, h.maxSymbols));
+  h.listed = symbols;
+  // An empty list means every pair, so the pairs of open pages must not narrow it.
+  h.desired = new Set(symbols.length ? [...h.watched.keys(), ...symbols].slice(0, h.maxSymbols) : []);
+}
+
+/** Keeps prices coming for pairs a page needs, also after they left the scan. Returns how to end it. */
+export function watchPairs(symbols: string[]): () => void {
+  const h = hub();
+  const change = (by: 1 | -1) => {
+    for (const s of symbols) {
+      const n = (h.watched.get(s) ?? 0) + by;
+      if (n > 0) h.watched.set(s, n);
+      else h.watched.delete(s);
+    }
+    setDesiredSymbols(h.listed);
+    subscribe(h);
+  };
+  change(1);
+  let ended = false;
+  return () => {
+    if (!ended) change(-1);
+    ended = true;
+  };
 }
 
 export function livePrice(symbol: string): LivePricePoint | undefined {

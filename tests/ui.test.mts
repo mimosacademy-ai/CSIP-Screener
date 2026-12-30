@@ -14,6 +14,7 @@ type Page = {
   evaluate<T>(f: () => T): Promise<T>;
   waitForTimeout(ms: number): Promise<void>;
   click(s: string): Promise<void>;
+  fill(s: string, v: string): Promise<void>;
   isVisible(s: string): Promise<boolean>;
   waitForSelector(s: string, o?: { state: "attached"; timeout: number }): Promise<unknown>;
   textContent(s: string): Promise<string | null>;
@@ -27,7 +28,7 @@ const { chromium } = createRequire(import.meta.url)("playwright") as { chromium:
 
 const BASE = process.env.BASE_URL ?? "http://localhost:3000";
 const SHOTS = process.env.SHOTS;
-const PAGES = ["/", "/belajar", "/agents", "/performance", "/learning", "/screener", "/backtest", "/history", "/system", "/settings", "/mcp", "/analysis/BTCUSDT"];
+const PAGES = ["/", "/trade", "/belajar", "/agents", "/performance", "/learning", "/screener", "/backtest", "/history", "/system", "/settings", "/mcp", "/analysis/BTCUSDT"];
 const WIDTHS = [375, 768, 1280];
 const httpCredentials = process.env.APP_PASSWORD ? { username: "test", password: process.env.APP_PASSWORD } : undefined;
 
@@ -114,7 +115,7 @@ const controls = WIDTHS.map(async (width) => {
   check(`${width}: the menu opens`, await page.isVisible('a[href="/settings"]'));
   await page.keyboard.press("Escape");
   check(`${width}: Escape closes it`, !(await page.isVisible('a[href="/settings"]')));
-  for (const href of ["/screener", "/belajar", "/performance", "/history", "/agents", "/learning", "/backtest", "/system", "/settings", "/mcp"]) {
+  for (const href of ["/trade", "/screener", "/belajar", "/performance", "/history", "/agents", "/learning", "/backtest", "/system", "/settings", "/mcp"]) {
     if (narrow || !(await page.isVisible(`.nav-panel a[href="${href}"]`))) await page.click(toggle);
     await page.click(`.nav-panel a[href="${href}"]`);
     await page.waitForSelector(`.nav-panel a[href="${href}"][aria-current="page"]`, { state: "attached", timeout: 10_000 }).catch(() => undefined);
@@ -122,7 +123,31 @@ const controls = WIDTHS.map(async (width) => {
   }
   await context.close();
 });
-await Promise.all([...everyPage, ...controls]);
+/** A plan, a noted trade and its end, on whatever price is live. */
+const trading = WIDTHS.map(async (width) => {
+  const { page, problems, context } = await open(width);
+  await page.goto(`${BASE}/trade`);
+  await page.waitForSelector(".trade-price .badge-bull", { state: "attached", timeout: 30_000 });
+  await page.waitForSelector(".live-chart canvas", { state: "attached", timeout: 30_000 });
+  await page.click(".side-long");
+  await page.click("text=Isi contoh jarak");
+  check(`${width}: a full plan has a size`, await page.isVisible(".plan-result"));
+  await page.fill(".plan-fields label:nth-child(2) input", "999999999");
+  check(`${width}: a stop on the wrong side has none`, !(await page.isVisible(".plan-result")) && ((await page.textContent(".checks")) ?? "").includes("mesti di bawah"));
+  await page.click("text=Isi contoh jarak");
+  await page.click("text=Saya sudah buka posisi");
+  await page.click("text=Simpan catatan");
+  await page.waitForSelector(".own-trade");
+  await page.goto(`${BASE}/trade?pair=ETHUSDT`);
+  await page.waitForSelector(".own-result small", { state: "attached", timeout: 30_000 });
+  check(`${width}: a noted trade survives a reload and has a live result`, ((await page.textContent(".own-result")) ?? "").includes("USDT"));
+  await shape(page, `${width} open trade`, problems);
+  await page.click("text=Catat penutupan");
+  await page.click(".own-trade form .btn-primary");
+  check(`${width}: a closed trade joins the record`, !(await page.isVisible(".own-trade")) && ((await page.textContent("main")) ?? "").includes("1 dagangan"));
+  await context.close();
+});
+await Promise.all([...everyPage, ...controls, ...trading]);
 
 {
   const { page, context } = await open(1280, { reducedMotion: "reduce" });

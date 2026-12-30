@@ -116,6 +116,15 @@ console errors, sideways scroll, outside requests, menus and labels. See the top
 Search engines and link previews see the pages only while `APP_PASSWORD` is not set. `SITE_URL` sets the
 address they are given; on Render its own address is used.
 
+## Trade page
+
+`/trade` is for trades the visitor makes by hand on their own exchange. It shows the live
+price each second and candles that move with it, sizes a plan, and checks it (stop
+distance, reward after costs, risk, leverage, spread, funding, trend) with the reason for
+each check beside it. It places no order and does not say when to buy or sell. Trades noted
+there stay in the browser (`localStorage`) and are never sent to the server. A price
+older than 15 seconds is not used for a plan or a result.
+
 ## Changing the strategy
 
 The Learning Lab is the only way to a new version. A change needs a recurring

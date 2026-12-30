@@ -126,9 +126,12 @@ let backoff = 1000;
 let staleTimer: ReturnType<typeof setInterval> | null = null;
 let endWatch: (() => void) | null = null;
 
-/** Opens the stream while the page can be seen. */
-export function startPriceStream() {
+let address = "/api/stream/prices";
+
+/** Opens the stream while the page can be seen. `also` names pairs that are needed even when they are not scanned. */
+export function startPriceStream(also: string[] = []) {
   if (typeof window === "undefined" || endWatch) return;
+  address = `/api/stream/prices${also.length ? `?also=${also.map(encodeURIComponent).join(",")}` : ""}`;
   endWatch = whileVisible(() => {
     openStream();
     return closeStream;
@@ -145,7 +148,7 @@ function openStream() {
   const s = state();
   setMeta({ connected: false, sinceAt: Date.now() });
   const open = () => {
-    es = new EventSource("/api/stream/prices");
+    es = new EventSource(address);
     es.onopen = () => {
       setMeta({ connected: true });
       backoff = 1000;
