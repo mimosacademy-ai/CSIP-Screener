@@ -216,8 +216,10 @@ export const DEFAULT_SETTINGS = {
      * `skip` names what may not start: STRATEGY|REGIME|WITH or AGAINST the trend, with * for any.
      */
     skip: [] as string[],
-    /** Lowest value from 0 to 1 a part must have, and how far from the fast EMA in ATR an entry may be. 0 asks for nothing. */
-    needs: { htf: 0, structure: 0, momentum: 0, maxStretch: 0 },
+    /** Lowest value from 0 to 1 a part must have. 0 asks for nothing. */
+    needs: { htf: 0, structure: 0, momentum: 0 },
+    /** How far beyond the fast EMA the signal candle must have closed at least and at most, in ATR and in the direction of the trade. */
+    reach: { min: -99, max: 99 },
   },
 
   /** Paper account and the risk manager's hard limits. Nothing here places an order. */

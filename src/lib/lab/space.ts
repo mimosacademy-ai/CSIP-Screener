@@ -40,7 +40,7 @@ export const AXES = {
   breakoutBars: opp("breakoutBars", "Candles a breakout leaves behind", "Market structure", [10, 20, 40, 60]),
   breakoutVolume: opp("breakoutVolume", "Volume of a breakout", "Volume", [1, 1.5, 2, 3]),
   atrPeriod: { label: "ATR period", group: "ATR", values: [7, 10, 14, 21], read: (s) => s.atrPeriod, write: (s, v) => { s.atrPeriod = v; } },
-  minStop: { label: "Nearest stop, in ATR", group: "Stop loss", values: [1, 1.5, 2, 2.5, 3, 4], read: (s) => s.opportunities.minStopAtr, write: (s, v) => { s.opportunities.minStopAtr = v; s.opportunities.maxStopAtr = Math.max(s.opportunities.maxStopAtr, v + 1); } },
+  minStop: { label: "Nearest stop, in ATR", group: "Stop loss", values: [1, 1.5, 2, 2.5, 3, 4, 6], read: (s) => s.opportunities.minStopAtr, write: (s, v) => { s.opportunities.minStopAtr = v; s.opportunities.maxStopAtr = Math.max(s.opportunities.maxStopAtr, v + 1); } },
   maxStop: opp("maxStopAtr", "Furthest stop, in ATR", "Stop loss", [3, 4, 5, 7, 9]),
   stopLookback: opp("stopLookback", "Candles behind the stop", "Stop loss", [4, 8, 12, 20]),
   stopBuffer: opp("stopBufferAtr", "Room behind the stop, in ATR", "Stop loss", [0, 0.25, 0.5, 1]),
@@ -50,7 +50,8 @@ export const AXES = {
   atClose: { label: "Enter at the close (1) or on a break of the candle (0)", group: "Entry", values: [0, 1], read: (s) => (s.opportunities.entry === "CLOSE" ? 1 : 0), write: (s, v) => { s.opportunities.entry = v ? "CLOSE" : "BREAK"; } },
   expiry: opp("validityCandles", "Candles until a signal expires", "Entry", [1, 2, 4, 8]),
   cooldown: opp("cooldownCandles", "Candles between two signals", "Entry", [1, 4, 8, 16, 32]),
-  stretch: need("maxStretch", "Furthest from the fast EMA, in ATR", "Entry", [0, 1, 1.5, 2, 3]),
+  notBefore: { label: "Least distance beyond the fast EMA, in ATR", group: "Entry", values: [-99, 0, 0.5, 1, 1.5], read: (s) => s.opportunities.reach.min, write: (s, v) => { s.opportunities.reach.min = v; } },
+  notBeyond: { label: "Greatest distance beyond the fast EMA, in ATR", group: "Entry", values: [1, 1.5, 2, 3, 99], read: (s) => s.opportunities.reach.max, write: (s, v) => { s.opportunities.reach.max = v; } },
   costShare: opp("maxCostShare", "Highest share of the risk that costs may take", "Costs", [0.04, 0.06, 0.08, 0.1]),
   minScore: {
     label: "Lowest score", group: "Confirmation", values: [55, 60, 65, 70, 75, 80, 85], read: (s) => s.opportunities.grades.C,

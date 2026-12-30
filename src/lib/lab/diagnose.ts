@@ -10,7 +10,7 @@ import { addTrade, average, belief, cautious, count, summary, type Summary, type
 
 export type Trade = Pick<Observation, "symbol" | "long" | "at" | "exit" | "status" | "tpHit" | "mfe" | "mae" | "hold" | "strategy" | "regime" | "side" | "grade" | "score" | "risk" | "stopAtr" | "costShare" | "htf" | "structure" | "momentum" | "stretch" | "atrRank"> & { r: number };
 
-export const CAUSES = ["COSTS", "WRONG_DIRECTION", "COUNTER_TREND", "LATE_ENTRY", "WEAK_MOMENTUM", "TOO_PERMISSIVE", "HIGHER_TIMEFRAME", "WEAK_STRUCTURE", "STOP_TOO_NEAR", "STOP_TOO_FAR", "PROFIT_GIVEN_BACK", "TARGET_TOO_FAR", "LOW_VOLATILITY", "HIGH_VOLATILITY", "FALSE_BREAKOUT", "WEAK_STRATEGY", "REGIME_MISMATCH", "ONE_SIDE"] as const;
+export const CAUSES = ["COSTS", "WRONG_DIRECTION", "COUNTER_TREND", "LATE_ENTRY", "EARLY_ENTRY", "WEAK_MOMENTUM", "TOO_PERMISSIVE", "HIGHER_TIMEFRAME", "WEAK_STRUCTURE", "STOP_TOO_NEAR", "STOP_TOO_FAR", "PROFIT_GIVEN_BACK", "TARGET_TOO_FAR", "LOW_VOLATILITY", "HIGH_VOLATILITY", "FALSE_BREAKOUT", "WEAK_STRATEGY", "REGIME_MISMATCH", "ONE_SIDE"] as const;
 export type Cause = (typeof CAUSES)[number];
 export type Finding = {
   cause: Cause; group: string; trades: number; share: number; average: number; rest: number;
@@ -74,8 +74,10 @@ type Suspect = { cause: Cause; group: string; in: (t: Trade) => boolean; patch: 
 /** What the brief lists as possible causes, each as a group that can be counted and a change that would take it away. */
 const SUSPECTS: Suspect[] = [
   { cause: "COUNTER_TREND", group: "Against the trend of the market", in: (t) => t.side === "AGAINST", patch: { skip: ["*|*|AGAINST"] }, hypothesis: "Start nothing against the trend" },
-  { cause: "LATE_ENTRY", group: "More than 2 ATR from the fast EMA", in: (t) => (t.stretch ?? 0) >= 2, patch: { set: { stretch: 2 } }, hypothesis: "Refuse an entry more than 2 ATR from the fast EMA" },
-  { cause: "LATE_ENTRY", group: "More than 1 ATR from the fast EMA", in: (t) => (t.stretch ?? 0) >= 1, patch: { set: { stretch: 1 } }, hypothesis: "Refuse an entry more than 1 ATR from the fast EMA" },
+  { cause: "LATE_ENTRY", group: "More than 2 ATR from the fast EMA", in: (t) => (t.stretch ?? 0) >= 2, patch: { set: { notBeyond: 2 } }, hypothesis: "Refuse an entry more than 2 ATR from the fast EMA" },
+  { cause: "LATE_ENTRY", group: "More than 1 ATR from the fast EMA", in: (t) => (t.stretch ?? 0) >= 1, patch: { set: { notBeyond: 1 } }, hypothesis: "Refuse an entry more than 1 ATR from the fast EMA" },
+  { cause: "EARLY_ENTRY", group: "Still behind the fast EMA", in: (t) => (t.stretch ?? 0) < 0, patch: { set: { notBefore: 0 } }, hypothesis: "Wait until price has closed beyond the fast EMA" },
+  { cause: "EARLY_ENTRY", group: "Less than 1 ATR beyond the fast EMA", in: (t) => (t.stretch ?? 0) < 1, patch: { set: { notBefore: 1 } }, hypothesis: "Wait until price has closed at least 1 ATR beyond the fast EMA" },
   { cause: "WEAK_MOMENTUM", group: "Momentum below 0.4", in: (t) => t.momentum < 0.4, patch: { set: { needMomentum: 0.4 } }, hypothesis: "Ask for momentum of at least 0.4" },
   { cause: "TOO_PERMISSIVE", group: "Score under 70", in: (t) => t.score < 70, patch: { set: { minScore: 70 } }, hypothesis: "Show nothing with a score under 70" },
   { cause: "TOO_PERMISSIVE", group: "Score under 80", in: (t) => t.score < 80, patch: { set: { minScore: 80 } }, hypothesis: "Show nothing with a score under 80" },

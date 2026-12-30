@@ -283,9 +283,10 @@ export function assess(s: StrategySeries, i: number, direction: Direction, strat
   const grade = gradeOf(score, w.parts, cfg);
   if (!grade) return "Score";
   const part = (key: PartKey) => w.parts.find((p) => p.key === key)?.value ?? 0;
-  const { needs } = o;
+  const { needs, reach } = o;
   if (part("htf") < needs.htf || part("structure") < needs.structure || part("momentum") < needs.momentum) return "Score";
-  if (needs.maxStretch > 0 && !((sign * (bar.close - s.features.ema20[i])) / atr <= needs.maxStretch)) return "Score";
+  const stretch = (sign * (bar.close - s.features.ema20[i])) / atr;
+  if (stretch < reach.min || stretch > reach.max) return "Score";
   const confirmedMs = bar.closeTimeMs + 1;
   const plan: TradePlan = {
     direction, entry: trigger, stop, tp, confirmedMs,
