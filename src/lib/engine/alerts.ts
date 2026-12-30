@@ -22,7 +22,9 @@ export type AlertType =
   | "SCAN_RESUMED"
   | "RESEARCH_FAILED"
   | "RESEARCH_CANDIDATE"
-  | "ROLLBACK_ADVISED";
+  | "ROLLBACK_ADVISED"
+  | "CONFIG_CHANGED"
+  | "LAB_RESULT";
 
 export type CreateAlertInput = {
   type: AlertType;

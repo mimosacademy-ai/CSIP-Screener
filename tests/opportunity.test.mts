@@ -51,8 +51,10 @@ const series = buildSeries(candles, s);
 const run = findOpportunities({ tf: "15m", candles, htf, settings: all });
 const mirror = findOpportunities({ tf: "15m", candles: flip(candles, K), htf: flipped, settings: all });
 {
+  // With those that only the lab uses switched on; the app has them off.
+  const every = { ...s, opportunities: { ...o, strategies: Object.fromEntries(OPPORTUNITY_STRATEGIES.map((k) => [k, true])) } } as AppSettings;
   const seen = { LONG: new Set<string>(), SHORT: new Set<string>() };
-  for (const d of ["LONG", "SHORT"] as const) for (const c of [candles, frame("15m", btc), frame("1h"), frame("1h", btc)]) for (const list of [c, flip(c, K)]) for (let i = 210, set = buildSeries(list, s); i < list.length; i++) for (const x of detect(set, i, d, s)) seen[d].add(x);
+  for (const d of ["LONG", "SHORT"] as const) for (const c of [candles, frame("15m", btc), frame("1h"), frame("1h", btc)]) for (const list of [c, flip(c, K)]) for (let i = 210, set = buildSeries(list, s); i < list.length; i++) for (const x of detect(set, i, d, every)) seen[d].add(x);
   for (const d of ["LONG", "SHORT"] as const) check(`every strategy can start a ${d.toLowerCase()}`, OPPORTUNITY_STRATEGIES.every((k) => seen[d].has(k)), OPPORTUNITY_STRATEGIES.filter((k) => !seen[d].has(k)));
   const count = (r: typeof run, d: Direction) => r.list.filter((x) => x.direction === d).length;
   check("both sides are found on one chart", count(run, "LONG") > 0 && count(run, "SHORT") > 0, [count(run, "LONG"), count(run, "SHORT")]);

@@ -234,6 +234,10 @@ So the app is a learning tool. Every signal and signal alert says it is unproven
 the numbers from `src/lib/evidence.ts`. The home page opens in a simple view in Malay;
 "Penuh" shows the full dashboard, and "Belajar" explains the terms.
 
+A seventh study used the public Binance archive from January 2023 with delisted pairs included, and searched each timeframe
+on its own. **None of 330 configurations passed.** The best on H1 made +0.061R on the past and lost 0.083R on the sealed half year; on M15 it was
++0.045R and then -0.191R, which is what the sealed half year is for. The rules therefore stay as they are.
+
 An earlier study on about 400 days of 1h and four years of 4h candles set the
 trailing stop (3 ATR after TP1), the limit of two signals per direction and
 crypto only. M15 had the weakest result of the three timeframes there too.
@@ -252,6 +256,7 @@ crypto only. M15 had the weakest result of the three timeframes there too.
 | `src/lib/agents/` | roles, fixed rules, Claude calls, debate, risk manager, strategist |
 | `src/lib/learning/` | reviews, patterns, validation, versions |
 | `src/lib/intel/` | market regimes, signal quality, exposure, the nine roles and their events, the Intelligence page's data |
+| `src/lib/lab/` | the research lab: archive, diagnosis, search, walk-forward, sealed period, configurations and their rollback, the control center's data |
 | `src/lib/research/` | statistics, the split of history, the search space, the judge and the research loop |
 | `src/lib/providers/` | Binance, Bybit, OKX, Bitget, Gate, Pionex and the switch between them |
 
@@ -272,6 +277,7 @@ database in `.env`.
 | `npm run test:intel` | regimes without look ahead, quality, exposure, statistics, judging, roles. Part of `npm test` |
 | `npm run test:research` | the research loop: restart, two processes, pause, faults, shadow test. Same database rule as `test:e2e` |
 | `npm run test:ledger` | the record of all signals and the figures of the Performance page. Same database rule as `test:e2e` |
+| `npm run test:lab` | the lab on made-up markets where the answer is known: a real edge is found, noise and an edge that ended are refused; approval, shadow, rollback. Part of `npm test`; its second half needs a `_test` database |
 | `npm run test:scanner` | a real scan |
 | `npm run test:integration` | real exchange data |
 
@@ -283,6 +289,7 @@ database in `.env`.
 - **Performance of all signals.** After every closed candle each graded M15, H1 and H4 signal is stored with its result in `signal_ledger`, traded or not, and an ended one is never changed. The Performance page counts these and the published signals; the paper account is on the Intelligence page (`src/lib/engine/ledger.ts`, `src/lib/engine/signalResults.ts`). A backup holds the newest 20,000 of them, about a month.
 - **Uptime monitor.** Only for an app that should never sleep, because its visits keep the app awake. `/api/health?scan=1` answers 503 when scans have stopped and needs no password. A server that is down cannot send its own warning, so let an outside monitor check this.
 - **Backup.** Settings downloads a file that a new, empty database can be restored from, with the panel, paper and learning records. With Telegram connected, a copy is sent there every day. History exports CSV.
+- **The research lab.** `.github/workflows/lab.yml` diagnoses the signals every day and studies new rules every month, on free GitHub runners. It starts once the file is on `main`; the first run can be started by hand under Actions. It writes to the branch `lab` and has no key to anything. A configuration that passes is only watched until you approve it on the Intelligence page. GitHub switches schedules off after 60 days without activity in the repository. Details: [docs/SISTEM-KECERDASAN.md](docs/SISTEM-KECERDASAN.md). By hand: `npm run lab -- study --tf 4h`.
 - **Database changes.** The start command runs `npm run db:push`, which so far only adds tables and columns. Take a backup and review the change before deploying anything that removes or renames one.
 
 ## Limits

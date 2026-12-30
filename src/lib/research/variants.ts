@@ -46,7 +46,7 @@ export function* seriesInSteps(candles: CandleLike[], s: AppSettings): Generator
     yield;
   }
   const ready = set as unknown as IndicatorSet;
-  const features = featureSeries(candles, ready.smc);
+  const features = featureSeries(candles, ready.smc, s.featurePeriods);
   yield;
   return { candles, ...ready, features };
 }

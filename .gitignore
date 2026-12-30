@@ -7,3 +7,4 @@ next-env.d.ts
 
 poc/cloudflare/.wrangler
 .wrangler
+.lab-cache

@@ -202,3 +202,93 @@ Skor mentah diletak pada satu skala: 60%, 75% dan 90% calon lalu setiap timefram
 Timeframe lain yang searah menambah 5 mata pada M15 dan H1 sahaja. Dalam kedua-dua separuh tempoh carian, yang searah lebih baik 0.04R hingga 0.11R daripada yang berlawanan. Dalam tempoh terakhir ia kekal pada H1 (+0.07R lawan -0.08R) tetapi **tidak pada M15** (-0.05R lawan -0.04R). Mata ini dikekalkan kecil dan peraturan tidak diubah selepas tempoh terakhir dilihat.
 
 Had: pasangan yang masih hidup sahaja, satu bursa, tiada buku pesanan, funding sebenar atau panel agen. Tempoh terakhir kini sudah dilihat; idea seterusnya perlukan data baharu atau ujian paper. Bukan nasihat kewangan.
+
+# Kajian ketujuh: makmal yang belajar daripada keputusan
+
+**Tiada konfigurasi baharu lulus pada mana-mana timeframe, jadi peraturan semasa kekal.** 330 konfigurasi diuji. Setiap calon terbaik kelihatan lebih baik pada data lama, tetapi tiada yang terbukti lebih baik pada enam bulan yang dikunci. Dua daripadanya menjadi lebih teruk daripada peraturan semasa. Isyarat ini belum untung dan patut dibaca sebagai maklumat, bukan arahan untuk trade.
+
+Data: arkib rasmi Binance USD-M, 1 Januari 2023 hingga Disember 2026, 50 pasangan paling aktif setiap bulan mengikut volume bulan **sebelumnya** (396 pasangan, termasuk yang sudah dinyahsenarai). Kos 0.19% setiap trade. Julat dalam kurungan ialah 95%, dikira mengikut minggu kerana trade dalam minggu yang sama bergerak bersama. Tempoh terkunci bermula 25 Jun 2026 dan berakhir pada 27 Disember (M15), 21 Disember (H1) dan 26 November (H4), supaya setiap trade sempat tamat.
+
+## Kenapa angka live −0.18R lebih gelap daripada sebenar
+
+Rekod live bermula dengan −0.18R dan win rate 42.5% daripada 485 isyarat yang tamat, ketika 293 lagi masih berjalan. Trade yang rugi tamat lebih awal daripada yang untung. Kami mengulang keadaan itu pada 600 masa rawak dalam sejarah, dengan tempoh rekod yang sama seperti pelayan:
+
+| | Purata yang sudah tamat ketika itu | Win rate | Purata isyarat yang sama selepas semuanya tamat | Win rate |
+|---|---|---|---|---|
+| M15 | −0.249R | 43.4% | −0.099R | 49.3% |
+| H1 | −0.351R | 37.4% | −0.076R | 49.2% |
+| H4 | −0.441R | 32.5% | −0.055R | 49.3% |
+| Bersama | −0.302R | 40.3% | −0.084R | 49.3% |
+
+Jadi win rate sekitar 42% pada awal rekod ialah kesan masa. Kerugian sebenar lebih kecil, tetapi ia masih kerugian. Control center kini menunjukkan kedua-dua angka.
+
+## Punca kerugian
+
+| | M15 | H1 | H4 |
+|---|---|---|---|
+| Trade dalam sejarah | 205,960 | 59,338 | 14,923 |
+| Purata sebelum kos | −0.004R | −0.010R | −0.002R |
+| Kos setiap trade | 0.083R | 0.054R | 0.031R |
+| Purata selepas kos | −0.087R | −0.064R | −0.034R |
+| Win rate | 49.6% | 49.2% | 50.0% |
+| Sampai sasaran pertama | 47.5% | 47.7% | 48.7% |
+| Yang rugi dan tidak pernah untung 0.3R | 49% | 49% | 51% |
+
+1. **Arah tidak diramal.** Sasaran pertama sama jauh dengan stop, jadi syiling akan mencapainya dalam kira-kira separuh trade. Isyarat ini mencapainya sedikit kurang daripada itu. Tiada peraturan keluar boleh membaiki perkara ini sendirian.
+2. **Kos menentukan hampir semua kerugian.** Sebab itulah M15 paling teruk: stopnya paling kecil berbanding kos.
+3. **Stop terlalu dekat.** Di bawah 2 ATR: H4 −0.097R berbanding +0.004R, M15 −0.120R berbanding −0.080R.
+4. **Masuk terlalu awal.** Masuk ketika harga masih di belakang EMA cepat: H4 −0.080R, M15 −0.098R.
+5. **Strategi dalam regime yang salah.** M15 rugi dengan jelas dalam 47 pasangan strategi dan regime, H1 dalam 20, H4 dalam 3.
+6. **Long lebih teruk daripada short** (M15 −0.117R lawan −0.057R, H1 −0.102R lawan −0.026R, H4 −0.073R lawan +0.008R). Ini menunjukkan arah pasaran ketika itu, jadi ia dilaporkan tetapi tidak dijadikan peraturan.
+7. **Skor tidak meramal kemenangan** pada mana-mana timeframe. Ramalannya tidak lebih baik daripada win rate keseluruhan, jadi ia kekal dipanggil skor ranking.
+
+Strategi paling lemah: SR_REACTION pada M15 (−0.101R, 48,718 trade) dan RSI_RECOVERY pada H4 (−0.158R, 328 trade). Volatiliti paling tinggi paling kurang rugi pada M15 (−0.054R) dan pasaran paling tenang paling teruk (−0.114R).
+
+Setiap keluarga strategi yang dijalankan sendirian juga rugi:
+
+| Keluarga | M15 | H1 | H4 |
+|---|---|---|---|
+| Trend following | −0.078R | −0.046R | −0.020R |
+| Momentum breakout | −0.073R | −0.025R | −0.028R |
+| Pullback | −0.078R | −0.043R | −0.046R |
+| Mean reversion | −0.092R | −0.059R | −0.051R |
+| Structure reversal | −0.086R | −0.056R | −0.028R |
+| Breakout and retest | −0.077R | −0.036R | −0.022R |
+
+## Keputusan setiap timeframe
+
+| | M15 | H1 | H4 |
+|---|---|---|---|
+| Konfigurasi diuji | 109 | 113 | 108 |
+| Calon terbaik | buang kebanyakan pasangan strategi dan regime | stop sekurang-kurangnya 6 ATR, buang 95 pasangan | MACD 16, breakout 60 candle, stop 4 ATR, pegang 24 candle |
+| Data lama: semasa | −0.087R | −0.064R | −0.034R |
+| Data lama: calon | +0.045R (1,488 trade) | +0.061R (2,708) | −0.010R (17,126) |
+| **Tempoh terkunci: semasa** | −0.094R (28,447) | −0.041R (7,746) | −0.046R (1,672) |
+| **Tempoh terkunci: calon** | **−0.191R** (225) | **−0.083R** (393) | **−0.021R** (1,932) |
+| Calon mendahului dalam sampel semula | 13.6% | 37.0% | 85.8% (90% diperlukan) |
+| Walk-forward: semasa lawan cara memilih ini | −0.086R lawan −0.017R | −0.058R lawan −0.015R | −0.024R lawan −0.023R |
+| Keputusan | DITOLAK | DITOLAK | DITOLAK |
+
+- **Kurangkan isyarat dalam keadaan buruk?** Buktinya separuh. Dalam lima latihan walk-forward M15, menapis pasangan yang lemah mengecilkan kerugian dari −0.086R ke −0.017R, dengan 6% sahaja daripada trade asal. Tetapi calon akhir yang paling ketat gagal dalam tempoh terkunci. Penapisan mengurangkan kerugian, belum menghasilkan keuntungan, dan belum cukup terbukti untuk diaktifkan.
+- **Konfigurasi aktif:** `M15.0`, `H1.0` dan `H4.0`, iaitu peraturan dalam kod, kerana tiada pengganti yang terbukti.
+- **Lebih baik atau lebih teruk dari masa ke masa?** 90 hari terakhir: M15 −0.073R, H1 −0.026R, H4 −0.054R. Bagi H1 dan H4, julatnya merangkumi purata sejarah dan sifar, jadi perubahan tidak dapat dibuktikan.
+
+## Sejarah strategi dalam ranking
+
+Trade setiap separuh tahun disusun mengikut prestasi lalu pasangan strategi, regime dan arah. Jadual menunjukkan sepertiga terbaik tolak sepertiga terburuk, pada separuh tahun berikutnya.
+
+| | Lima separuh tahun | Digunakan dalam ranking |
+|---|---|---|
+| M15 | +0.038, +0.048, +0.022, +0.025, +0.044 | Ya |
+| H1 | −0.083, +0.006, −0.048, +0.061, +0.016 | Tidak |
+| H4 | −0.049, +0.026, −0.061, +0.018, −0.056 | Tidak |
+
+Hanya M15 mendapat mata daripada sejarah (paling banyak 8). Pada data sebelum tempoh terkunci, sepertiga teratas ranking M15 bertambah baik daripada −0.076R kepada −0.068R. Itu lebih baik, tetapi belum untung.
+
+## Pendedahan
+
+- Kajian H1 dan M15 yang pertama dihentikan sebelum tempoh terkunci dibuka, untuk menambah punca "masuk terlalu awal" dan stop sehingga 6 ATR. H4 sudah dibuka sekali sebelum itu.
+- Kajian M15 berhenti dengan ralat selepas 66 konfigurasi pertama, juga sebelum tempoh terkunci dibuka, dan diulang dengan benih rawak yang sama.
+- Semakan "tetapan berjiran" pada H1 memakai 96 jiran. Selepas itu ia dihadkan kepada 12 supaya kajian M15 dapat siap. H1 gagal lapan daripada sembilan semakan, jadi keputusannya tidak bergantung pada perkara ini.
+- Penilai diuji pada 50 pasaran rekaan yang diketahui jawapannya. Pada 25 pasaran tanpa kelebihan, tiada calon diterima. Pada 25 pasaran yang kelebihannya sudah berakhir, tiada yang disahkan untung dan 2 (8%) mendapat `LOSES_LESS`, iaitu hanya layak diperhatikan.
+- Had: tiada buku pesanan, funding dianggarkan, dan panel agen tidak dikira. Kajian bulanan seterusnya akan melihat sebahagian tempoh yang sama, jadi syaratnya menjadi lebih ketat setiap kali. Bukan nasihat kewangan.

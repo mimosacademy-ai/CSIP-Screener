@@ -33,7 +33,8 @@ export type FeatureSeries = {
 
 type Swings = { lastSwingHigh: number[]; lastSwingLow: number[] };
 
-export function featureSeries(candles: CandleLike[], swings: Swings): FeatureSeries {
+export type FeaturePeriods = { emaFast: number; emaMid: number; emaSlow: number; rsi: number };
+export function featureSeries(candles: CandleLike[], swings: Swings, periods: FeaturePeriods = FEATURES): FeatureSeries {
   const n = candles.length;
   const c = closes(candles);
   const v = candles.map((b) => b.volume ?? 0);
@@ -83,7 +84,7 @@ export function featureSeries(candles: CandleLike[], swings: Swings): FeatureSer
     if (isNum(high) && isNum(low) && high > low) rangePos[i] = (c[i] - low) / (high - low);
   }
   return {
-    ema20: ema(c, F.emaFast), ema50: ema(c, F.emaMid), ema200: ema(c, F.emaSlow), rsi: rsiSeries(c, F.rsi),
+    ema20: ema(c, periods.emaFast), ema50: ema(c, periods.emaMid), ema200: ema(c, periods.emaSlow), rsi: rsiSeries(c, periods.rsi),
     bbMid, bbUpper, bbLower, relVolume, volumeBalance, atr, atrRank, swing, rangePos,
   };
 }

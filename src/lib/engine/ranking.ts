@@ -28,8 +28,8 @@ export function leaning(r: { tf: Timeframe; direction: Direction }, near: Neighb
   const same = near.some((x) => x.direction === r.direction), other = near.some((x) => x.direction !== r.direction);
   return same === other ? 0 : same ? 1 : -1;
 }
-export const rankScore = (r: { score: number; status: OpportunityStatus; used: number; lean: number }): number =>
-  Math.round((r.score - AGE_POINTS * r.used - (r.status === "WATCHING" ? UNCONFIRMED_POINTS : 0) + AGREEMENT_POINTS * r.lean) * 10) / 10;
+export const rankScore = (r: { score: number; status: OpportunityStatus; used: number; lean: number; past?: { points: number } | null }): number =>
+  Math.round((r.score - AGE_POINTS * r.used - (r.status === "WATCHING" ? UNCONFIRMED_POINTS : 0) + AGREEMENT_POINTS * r.lean + (r.past?.points ?? 0)) * 10) / 10;
 
 type Rankable = { status: OpportunityStatus; rankScore: number; at: number; id?: string };
 /** Those that can still be acted on first: there are many more that already entered, and they would hide them. Then by points, then the newest. */

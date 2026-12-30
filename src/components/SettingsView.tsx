@@ -23,7 +23,7 @@ const WEIGHTS: Array<[keyof AppSettings["scoreWeights"], string]> = [
 const OPP_WEIGHTS: Array<[keyof AppSettings["opportunities"]["weights"], string]> = [["htf", "Higher timeframes"], ["structure", "Market structure"], ["momentum", "Momentum"], ["timing", "Entry timing"], ["risk", "Risk and volatility"]];
 const OPP_STRATEGIES: Record<OpportunityStrategy, string> = {
   TREND: "Trend continuation", BREAKOUT: "Momentum breakout", PULLBACK: "Pullback in a trend", EARLY_REVERSAL: "Early reversal", STRUCTURE_SHIFT: "Structure shift",
-  EMA_TREND: "EMA 20 crosses 50", MACD_SHIFT: "MACD shift", RSI_RECOVERY: "RSI recovery", SR_REACTION: "Support or resistance reaction", VOLATILITY: "Volatility expansion",
+  EMA_TREND: "EMA 20 crosses 50", MACD_SHIFT: "MACD shift", RSI_RECOVERY: "RSI recovery", SR_REACTION: "Support or resistance reaction", VOLATILITY: "Volatility expansion", RETEST: "Breakout and retest (untested)", RANGE_FADE: "Back into the range (untested)",
 };
 
 const SOURCE: Record<string, { text: string; tone: string }> = {

@@ -32,7 +32,7 @@ const TEXT = {
     by: { tf: "Mengikut timeframe", grade: "Mengikut gred", side: "Mengikut arah", strategy: "Mengikut strategi", pair: "Mengikut pair" }, group: "Kumpulan", ended: "Selesai", average: "Purata", total: "Jumlah", pairNote: "12 pair dengan paling banyak signal selesai.",
     strict: "Disahkan (strategi ketat)", grade: (g: string) => `Gred ${g}`, gradeHead: "Gred",
     recent: "Keputusan terkini", closed: "Tamat (UTC)", pair: "Pair", side: "Arah", entry: "Masuk", stop: "Stop loss", how: "Cara tamat", result: "Keputusan",
-    tests: "Ujian sejarah, 1 Januari hingga 28 Disember 2026, 50 pair, selepas kos:", per: (n: string) => `${n} dagangan`, testsEnd: "Diasingkan daripada angka live di atas.",
+    tests: "Ujian sejarah, 1 Januari hingga 28 Disember 2026, 50 pair, selepas kos:", per: (n: string) => `${n} dagangan`, testsEnd: "Diasingkan daripada angka live di atas.", causes: "Lihat punca signal rugi dan apa yang sudah diuji.",
     since: (d: string) => `Rekod bermula ${d} UTC.`, how1: "Menang bermakna untung selepas yuran, slippage dan funding yang dianggarkan. Jika satu candle menyentuh stop loss dan sasaran, stop loss dikira dahulu. Keputusan yang sudah tamat tidak diubah lagi.",
     late: (n: string) => `${n} signal direkod lewat lebih satu candle kerana server tidur atau baru dikemas kini. Peraturannya sama, tetapi signal itu mungkin tidak sempat dilihat pada masanya.`, early: (n: string) => `${n} signal masih berjalan dan belum dikira. Stop loss biasanya kena lebih cepat daripada sasaran, jadi angka awal boleh kelihatan lebih teruk daripada keputusan akhir.`, unknown: (n: string) => `${n} signal tidak diketahui keputusannya kerana candle tidak dapat dibaca. Ia tidak dikira.`,
   },
@@ -48,7 +48,7 @@ const TEXT = {
     by: { tf: "By timeframe", grade: "By grade", side: "By direction", strategy: "By strategy", pair: "By pair" }, group: "Group", ended: "Ended", average: "Average", total: "Total", pairNote: "The 12 pairs with the most ended signals.",
     strict: "Confirmed (strict strategy)", grade: (g: string) => `Grade ${g}`, gradeHead: "Grade",
     recent: "Latest results", closed: "Ended (UTC)", pair: "Pair", side: "Side", entry: "Entry", stop: "Stop loss", how: "How it ended", result: "Result",
-    tests: "Tests on history, 1 January to 28 December 2026, 50 pairs, after costs:", per: (n: string) => `${n} trades`, testsEnd: "Kept apart from the live figures above.",
+    tests: "Tests on history, 1 January to 28 December 2026, 50 pairs, after costs:", per: (n: string) => `${n} trades`, testsEnd: "Kept apart from the live figures above.", causes: "See why signals lose and what has been tried.",
     since: (d: string) => `Recorded since ${d} UTC.`, how1: "A win made money after estimated fees, slippage and funding. When one candle touches both the stop and a target, the stop counts first. A result that has ended is never changed.",
     late: (n: string) => `${n} signals were recorded more than one candle late, because the server slept or had just been updated. The rules are the same, but they may not have been visible in time.`, early: (n: string) => `${n} signals are still running and not counted. A stop is usually hit sooner than the targets, so early figures can look worse than the final ones.`, unknown: (n: string) => `The result of ${n} signals is not known because their candles could not be read. They are not counted.`,
   },
@@ -194,7 +194,7 @@ function Results({ data, s, lang }: { data: Data; s: Data["total"]; lang: Lang }
       )}
       <div className="text-note text-muted max-w-[100ch] space-y-1">
         <p>
-          {t.tests} {SIGNAL_TIMEFRAMES.map((f) => `${FRAME[f]} ${signed(OPPORTUNITY_EVIDENCE[f].averageR, 3, "R")} (${t.per(count(OPPORTUNITY_EVIDENCE[f].trades))})`).join(", ")}. {t.testsEnd}
+          {t.tests} {SIGNAL_TIMEFRAMES.map((f) => `${FRAME[f]} ${signed(OPPORTUNITY_EVIDENCE[f].averageR, 3, "R")} (${t.per(count(OPPORTUNITY_EVIDENCE[f].trades))})`).join(", ")}. {t.testsEnd} <a href="/intelligence#control">{t.causes}</a>
         </p>
         <p>
           {data.since !== null && t.since(utc(data.since))} {t.how1}

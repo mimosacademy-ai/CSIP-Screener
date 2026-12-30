@@ -16,8 +16,10 @@ import { candleStreamStats, formingCandle } from "@/lib/stream/candleStream";
 import { livePriceOn, priceHubStats } from "@/lib/stream/priceHub";
 import { heldQuarters } from "./candles";
 import type { StrategySeries } from "./confluence";
-import { barOf, findOpportunities, type Opportunity } from "./opportunity";
-import type { Found } from "./ledger";
+import { barOf, findOpportunities, type Opportunity, sideOf } from "./opportunity";
+import { contextOf, type Found } from "./ledger";
+import { pastBook, pastOf } from "@/lib/lab/past";
+import type { MarketRegime } from "@/lib/intel/regime";
 import { byRank, leaning, neighboursOf, type OpportunityStatus, rankScore, STAGE } from "./ranking";
 import { type PriceBar, stepTrade, type TradeState } from "./trade";
 
@@ -42,25 +44,25 @@ export function statusOf(state: TradeState | null, expiresMs: number, now: numbe
 
 type Row = { symbol: string; exchange: string };
 /** `state` is null for one that is only forming. `readTo` is the end of the last candle it was read with. */
-export type KeptOpportunity = Opportunity & Row & { id: string; tf: Timeframe; state: TradeState | null; readTo: number };
+export type KeptOpportunity = Opportunity & Row & { regime: MarketRegime; id: string; tf: Timeframe; state: TradeState | null; readTo: number };
 
 /** `found` is everything the chart gave, with the ones too old to show, so that the ledger can finish them. */
 export type ChartRead = { shown: KeptOpportunity[]; found: Found[] };
 
 /** Reads one chart. Callers pass complete, current candles of one exchange only. */
-export function readChart(row: Row, tf: Timeframe, candles: CandleLike[], htf: Partial<Record<Timeframe, CandleLike[]>>, settings: AppSettings, now: number, series?: StrategySeries): ChartRead {
+export function readChart(row: Row, tf: Timeframe, candles: CandleLike[], htf: Partial<Record<Timeframe, CandleLike[]>>, settings: AppSettings, now: number, series?: StrategySeries, configId: string | null = null): ChartRead {
   const from = now - windowMs(tf);
   // From one window earlier, so that one still running from before it holds back the same ones it did then.
   const run = findOpportunities({ tf, candles, htf, settings, fromMs: from - windowMs(tf), series });
   const readTo = (candles.at(-1)?.closeTimeMs ?? now) + 1;
   const id = (o: Opportunity, kind: string) => `${row.exchange}-${row.symbol}-${tf}-${o.direction}-${kind}-${o.plan.confirmedMs}`;
-  const keep = (o: Opportunity, state: TradeState | null, kind: string): KeptOpportunity => ({ ...o, symbol: row.symbol, exchange: row.exchange, tf, state, readTo, id: id(o, kind) });
+  const keep = (o: Opportunity & { regime: MarketRegime }, state: TradeState | null, kind: string): KeptOpportunity => ({ ...o, symbol: row.symbol, exchange: row.exchange, tf, state, readTo, id: id(o, kind) });
   const shown = [
     ...run.list.filter((o) => o.plan.confirmedMs >= from || o.state.phase === "OPEN").map((o) => keep(o, o.state, "OPP")),
     // What is forming is judged again on the next closed candle.
     ...run.watching.map((o) => keep({ ...o, plan: { ...o.plan, entryExpiresMs: o.plan.confirmedMs + TF_MS[tf] } }, null, "WATCH")),
   ];
-  return { shown, found: run.list.map((o) => ({ symbol: row.symbol, exchange: row.exchange, tf, direction: o.direction, grade: o.grade, score: o.score, strategy: o.strategies[0], plan: o.plan, state: o.state, readTo, inWindow: o.plan.confirmedMs >= from })) };
+  return { shown, found: run.list.map((o) => ({ symbol: row.symbol, exchange: row.exchange, tf, direction: o.direction, grade: o.grade, score: o.score, strategy: o.strategies[0], plan: o.plan, state: o.state, readTo, regime: o.regime, configId, context: contextOf(o), inWindow: o.plan.confirmedMs >= from })) };
 }
 export const readOpportunities = (...a: Parameters<typeof readChart>): KeptOpportunity[] => readChart(...a).shown;
 
@@ -104,7 +106,7 @@ export function view(o: KeptOpportunity, costPct: number, now: number, live: { p
     // Only this says that the price is where the plan enters. A status alone never does.
     inZone: status === "READY" && live.price !== null && live.price >= plan.zoneLow && live.price <= plan.zoneHigh,
     rr: short(o.rr), netRr: short(o.netRr), costShare: short(o.costShare), stopAtr: short(o.stopAtr), atrPct: short(o.atrPct), at: plan.confirmedMs, expiresAt: plan.entryExpiresMs, enteredAt: state?.filledMs ?? null,
-    used: short(used),
+    used: short(used), regime: o.regime, side: sideOf(o.regime, o.direction),
     htf: o.htf, parts: o.parts.map((p) => ({ ...p, value: short(p.value) })), supports: o.supports, against: o.against, missing: o.missing,
     outcome: (state?.status ?? "WAITING_FOR_ENTRY") as EntryStatus, tpHit: state?.tpHit ?? 0, r: state?.r ?? null,
     openR: status === "TRIGGERED" && live.price !== null && risk > 0 ? (sign * (live.price - (state?.fill as number))) / risk : null,
@@ -141,12 +143,15 @@ async function read() {
     // One that was only forming leaves no trace once its candle has closed.
     return !o.state && row.status === "EXPIRED" ? [] : [row];
   });
+  // Without the research the ranking works as before.
+  const book = await import("@/lib/lab/sync").then((m) => m.labState()).then(pastBook).catch(() => ({}));
   const near = neighboursOf(all);
   const ended = (r: OpportunityView) => STAGE[r.status] === 2;
   const ranked = all.map((r) => {
     const others = near(r);
     const lean = leaning(r, others);
-    return { ...r, near: others, lean, rankScore: rankScore({ ...r, lean }) };
+    const past = pastOf(book, r.tf, { strategy: r.strategies[0], regime: r.regime, side: r.side });
+    return { ...r, near: others, lean, past, rankScore: rankScore({ ...r, lean, past }) };
   });
   const active = ranked.filter((r) => !ended(r)).sort(byRank);
   const past = ranked.filter(ended).sort((x, y) => y.at - x.at);

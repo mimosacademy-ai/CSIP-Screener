@@ -46,8 +46,10 @@ export const isSignalTimeframe = (v: unknown): v is SignalTimeframe => (SIGNAL_T
 
 export type Direction = "LONG" | "SHORT";
 /** What can start an opportunity. The rules are in engine/opportunity.ts. */
-export const OPPORTUNITY_STRATEGIES = ["TREND", "BREAKOUT", "PULLBACK", "EARLY_REVERSAL", "STRUCTURE_SHIFT", "EMA_TREND", "MACD_SHIFT", "RSI_RECOVERY", "SR_REACTION", "VOLATILITY"] as const;
+export const OPPORTUNITY_STRATEGIES = ["TREND", "BREAKOUT", "PULLBACK", "EARLY_REVERSAL", "STRUCTURE_SHIFT", "EMA_TREND", "MACD_SHIFT", "RSI_RECOVERY", "SR_REACTION", "VOLATILITY", "RETEST", "RANGE_FADE"] as const;
 export type OpportunityStrategy = (typeof OPPORTUNITY_STRATEGIES)[number];
+/** Known to the research lab only. They start nothing until a configuration that uses them is approved. */
+export const LAB_ONLY: readonly OpportunityStrategy[] = ["RETEST", "RANGE_FADE"];
 /** Raise to give stored settings the new defaults listed in settings.ts, once. */
 export const SETTINGS_REVISION = 4;
 
@@ -114,6 +116,9 @@ export const DEFAULT_SETTINGS = {
 
   /** ATR */
   atrPeriod: 14,
+
+  /** Periods of the plain indicators in indicators/features.ts. */
+  featurePeriods: { emaFast: 20, emaMid: 50, emaSlow: 200, rsi: 14 },
 
   /** Ultimate SMC Targets PRO parameters (mirrored from the Pine inputs) */
   smc: {
@@ -184,7 +189,7 @@ export const DEFAULT_SETTINGS = {
     weights: { htf: 20, structure: 25, momentum: 20, timing: 20, risk: 15 },
     /** Lowest score of each grade, on the scale all timeframes share (opportunity.ts, fairScore). Below C nothing is shown. */
     grades: { A: 85, B: 70, C: 55 },
-    strategies: Object.fromEntries(OPPORTUNITY_STRATEGIES.map((k) => [k, true])) as Record<OpportunityStrategy, boolean>,
+    strategies: Object.fromEntries(OPPORTUNITY_STRATEGIES.map((k) => [k, !LAB_ONLY.includes(k)])) as Record<OpportunityStrategy, boolean>,
     /** BREAK: enter once price trades beyond the signal candle. CLOSE: enter around its close. */
     entry: "BREAK" as "BREAK" | "CLOSE",
     entryToleranceAtr: 0.25,
@@ -204,6 +209,17 @@ export const DEFAULT_SETTINGS = {
     tpR: [1, 2, 3] as [number, number, number],
     trailAtr: 3,
     maxHoldBars: 96,
+    /** RSI has to come back over this level, or under 100 minus it, for RSI_RECOVERY. */
+    rsiLow: 30,
+    /**
+     * Set by an approved configuration of the research lab only (lib/lab), never on the settings page.
+     * `skip` names what may not start: STRATEGY|REGIME|WITH or AGAINST the trend, with * for any.
+     */
+    skip: [] as string[],
+    /** Lowest value from 0 to 1 a part must have. 0 asks for nothing. */
+    needs: { htf: 0, structure: 0, momentum: 0 },
+    /** How far beyond the fast EMA the signal candle must have closed at least and at most, in ATR and in the direction of the trade. */
+    reach: { min: -99, max: 99 },
   },
 
   /** Paper account and the risk manager's hard limits. Nothing here places an order. */
@@ -256,6 +272,23 @@ export const DEFAULT_SETTINGS = {
     dutyPct: 25,
     /** Days before the same kind of question is asked again on the same timeframe. */
     cooldownDays: 30,
+  },
+
+  /** The research lab (lib/lab). It runs outside the server; these say what the server does with what it finds. */
+  lab: {
+    /** Read the newest results of the scheduled research. Off: nothing new is read and nothing is followed. */
+    enabled: true,
+    /** Follow configurations that a study found better, beside the running one. */
+    shadow: true,
+    /** Activate a validated configuration without asking. Off until the operator has seen the validation prove itself. */
+    autoPromote: false,
+    /** Go back to the configuration before when the new one is clearly worse on the same candles. */
+    autoRollback: true,
+    /** What a configuration must have shown on new candles before it can be activated, by anyone. */
+    minShadowDays: 28,
+    minShadowTrades: 100,
+    /** Share of resampled weeks in which it must be ahead of the running one there. */
+    minAhead: 0.8,
   },
 
   /** Risk management */

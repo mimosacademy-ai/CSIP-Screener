@@ -11,11 +11,19 @@ import { type Direction, TF_MS, type Timeframe } from "@/lib/config";
 import { log } from "@/lib/health";
 import type { CandleLike } from "@/lib/indicators/core";
 import { getCandles } from "./candles";
-import type { Grade } from "./opportunity";
+import { type FollowedOpportunity, type Grade, sideOf } from "./opportunity";
 import { stepTrade, type TradePlan, type TradeState } from "./trade";
 
 /** `inWindow` is false for one too old to be on the board: it may finish a row but never starts one. */
-export type Found = { symbol: string; exchange: string; tf: Timeframe; direction: Direction; grade: Grade; score: number; strategy: string; plan: TradePlan; state: TradeState; readTo: number; inWindow: boolean };
+export type Found = { symbol: string; exchange: string; tf: Timeframe; direction: Direction; grade: Grade; score: number; strategy: string; plan: TradePlan; state: TradeState; readTo: number; inWindow: boolean; regime?: string; configId?: string | null; context?: SignalContext };
+
+const round = (v: number) => Number(v.toPrecision(4));
+/** Everything that was known when the signal was given and is not in its plan. It is written once, so a later version of the rules can never rewrite why it was given. */
+export const contextOf = (o: FollowedOpportunity) => ({
+  strategies: o.strategies, kind: o.kind, side: sideOf(o.regime, o.direction), raw: o.raw, parts: Object.fromEntries(o.parts.map((p) => [p.key, round(p.value)])), supports: o.supports, against: o.against, missing: o.missing,
+  htf: o.htf, stopAtr: round(o.stopAtr), costShare: round(o.costShare), netRr: round(o.netRr), atrPct: round(o.atrPct), readings: o.readings,
+});
+export type SignalContext = ReturnType<typeof contextOf>;
 type Context = { exchange: string; costPct: number; version: string; limits: Record<Timeframe, number>; now: number };
 type Row = typeof signalLedger.$inferInsert;
 
@@ -71,7 +79,7 @@ export async function recordFound(found: Found[], ctx: Context): Promise<void> {
       if (done.has(id) || (!known && !f.inWindow) || (known && same(known.state as TradeState, f.state))) continue;
       rows.push({
         id, exchange: f.exchange, symbol: f.symbol, tf: f.tf, direction: f.direction, grade: f.grade, score: Math.round(f.score), strategy: f.strategy, strategyVersion: ctx.version,
-        confirmedAt: new Date(f.plan.confirmedMs), plan: f.plan, readTo: f.readTo, costPct: ctx.costPct, late: ctx.now - f.plan.confirmedMs > TF_MS[f.tf], ...outcome(f.state),
+        confirmedAt: new Date(f.plan.confirmedMs), plan: f.plan, readTo: f.readTo, costPct: ctx.costPct, regime: f.regime ?? null, configId: f.configId ?? null, context: f.context ?? null, late: ctx.now - f.plan.confirmedMs > TF_MS[f.tf], ...outcome(f.state),
       });
     }
     await write(rows);

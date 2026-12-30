@@ -48,7 +48,7 @@ export type StrategySeries = IndicatorSet & { candles: CandleLike[]; features: F
 
 export function buildSeries(candles: CandleLike[], s: AppSettings): StrategySeries {
   const set = computeAll(candles, s);
-  return { candles, ...set, features: featureSeries(candles, set.smc) };
+  return { candles, ...set, features: featureSeries(candles, set.smc, s.featurePeriods) };
 }
 
 export type VmcTrigger = "DIVERGENCE" | "DOT" | "CROSS";
