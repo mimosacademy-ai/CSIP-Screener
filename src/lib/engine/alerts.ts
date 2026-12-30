@@ -19,7 +19,10 @@ export type AlertType =
   | "SIGNAL_EXPIRED"
   | "SCAN_ERROR"
   | "SCAN_STALLED"
-  | "SCAN_RESUMED";
+  | "SCAN_RESUMED"
+  | "RESEARCH_FAILED"
+  | "RESEARCH_CANDIDATE"
+  | "ROLLBACK_ADVISED";
 
 export type CreateAlertInput = {
   type: AlertType;

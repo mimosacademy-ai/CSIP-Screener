@@ -163,6 +163,18 @@ export function sanitizeSettingsPatch(input: unknown): { patch: SettingsPatch; r
       maxCandidates: Math.round(num(a.maxCandidates, 1, 30, b.maxCandidates)),
     };
   }
+  if (allow("research") && typeof src.research === "object" && src.research !== null) {
+    const r = src.research as Record<string, unknown>;
+    const b = d.research;
+    patch.research = {
+      enabled: bool(r.enabled, b.enabled),
+      pairs: Math.round(num(r.pairs, 5, 100, b.pairs)),
+      unitSeconds: Math.round(num(r.unitSeconds, 15, 3600, b.unitSeconds)),
+      unitsPerDay: Math.round(num(r.unitsPerDay, 10, 5000, b.unitsPerDay)),
+      dutyPct: Math.round(num(r.dutyPct, 5, 60, b.dutyPct)),
+      cooldownDays: Math.round(num(r.cooldownDays, 7, 365, b.cooldownDays)),
+    };
+  }
   if (allow("learning") && typeof src.learning === "object" && src.learning !== null) {
     const l = src.learning as Record<string, unknown>;
     const b = d.learning;

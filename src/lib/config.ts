@@ -231,6 +231,23 @@ export const DEFAULT_SETTINGS = {
     minForwardTrades: 20,
   },
 
+  /**
+   * Background research on history. Off until the operator turns it on, because it uses the server's processor and
+   * the exchange's requests. It can propose a version; it cannot change what is running.
+   */
+  research: {
+    enabled: false,
+    /** Most traded pairs a question is asked on. */
+    pairs: 40,
+    /** Pause between two pieces of work. One piece is one pair. */
+    unitSeconds: 60,
+    unitsPerDay: 400,
+    /** Share of the processor a piece may use while it runs. */
+    dutyPct: 25,
+    /** Days before the same kind of question is asked again on the same timeframe. */
+    cooldownDays: 30,
+  },
+
   /** Risk management */
   minScore: 70,
   /** Reward to risk of the final target after costs. */
