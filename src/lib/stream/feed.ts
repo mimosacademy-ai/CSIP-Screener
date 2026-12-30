@@ -14,8 +14,8 @@ export const nothingSent = (): SentPrices => ({ provider: "", prices: new Map(),
 /** Without news a page still hears that its prices are current, well inside the 30 seconds after which it calls them old. */
 const CONFIRM_MS = 10_000;
 
-/** The changes since the last frame, or null when there is nothing to say. Updates `sent`. */
-export function priceFrame(sent: SentPrices, points: Map<string, LivePricePoint>, provider: string, now: number, staleMs: number): PriceFrame | null {
+/** The changes since the last frame, or null when there is nothing to say. Updates `sent`. A pair in `later` that changed waits for another frame. */
+export function priceFrame(sent: SentPrices, points: Map<string, LivePricePoint>, provider: string, now: number, staleMs: number, later: (symbol: string) => boolean = () => false): PriceFrame | null {
   if (sent.provider !== provider) Object.assign(sent, nothingSent(), { provider });
   const rows: PriceFrame["rows"] = [];
   const old: string[] = [];
@@ -23,7 +23,7 @@ export function priceFrame(sent: SentPrices, points: Map<string, LivePricePoint>
   for (const [symbol, p] of points) {
     newest = Math.max(newest, p.updatedAt);
     if (now - p.updatedAt > staleMs) old.push(symbol);
-    if (sent.prices.get(symbol) === p.price) continue;
+    if (sent.prices.get(symbol) === p.price || (sent.prices.has(symbol) && later(symbol))) continue;
     sent.prices.set(symbol, p.price);
     rows.push([symbol, p.price]);
   }

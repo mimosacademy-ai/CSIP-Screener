@@ -61,7 +61,10 @@ export function RankedSignals({ onOpen }: { onOpen: (r: { signalId: string; publ
   return (
     <section>
       <div className="flex flex-wrap items-end gap-2 mb-2">
-        <h2 className="flex-1 basis-40">Ranked signals</h2>
+        <div className="flex-1 basis-72">
+          <h2>Signal record</h2>
+          <p className="text-muted">Every signal and judged setup, by status. Judged and ended ones go back 300 entries.</p>
+        </div>
         <div className="filters">
           {pick("status", "Status", [...STATUS])}
           {pick("direction", "Side", [["", "Long and short"], ["LONG", "Long"], ["SHORT", "Short"]])}

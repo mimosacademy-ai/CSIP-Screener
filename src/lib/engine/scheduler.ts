@@ -6,14 +6,16 @@
  *
  * Separate, independent schedules:
  *   - full scan        : every settings.scanIntervalSeconds (default 300s)
- *   - universe refresh : every settings.universeRefreshSeconds (default 1800s)
+ *   - universe refresh : every settings.universeRefreshSeconds (default 900s)
  *   - price stream     : continuous WebSocket (separate module, no indicators)
+ *   - candle stream    : continuous WebSocket with the 15-minute candles of every pair; the scan
+ *                        that starts 5 seconds after a close reads them instead of asking again
  *   - lifecycle monitor: runs after each scan + on demand (event driven)
  *   - backtesting      : separate background job, never inside a live scan
  *
  * Overlapping full scans are prevented by a run lock.
  */
-import { desc, inArray } from "drizzle-orm";
+import { desc, inArray, lt } from "drizzle-orm";
 import { db } from "@/db";
 import { instruments, scanJobs, signals } from "@/db/schema";
 import { OPEN_SIGNAL_STATUSES } from "@/lib/config";
@@ -24,7 +26,8 @@ import { watchScans } from "./watch";
 import { log, recordHealth } from "@/lib/health";
 import { reviewEnded } from "@/lib/learning/review";
 import { closeInterrupted } from "@/lib/learning/validate";
-import { startPriceHub, priceHubStats, tickPriceHub } from "@/lib/stream/priceHub";
+import { startCandleStream, tickCandleStream } from "@/lib/stream/candleStream";
+import { setUrgentSymbols, startPriceHub, priceHubStats, tickPriceHub } from "@/lib/stream/priceHub";
 
 export type ScheduleInfo = {
   now: number;
@@ -117,7 +120,7 @@ async function refreshUniverseIfNeeded(s: SchedState, universeRefreshSeconds: nu
     const { refreshUniverse } = await import("./universe");
     const settings = await loadSettings();
     await refreshUniverse(settings);
-    startPriceHub(await streamedSymbols(settings.universeSize));
+    await follow(settings.universeSize);
     s.lastScanError = null;
   } catch (err) {
     s.lastScanError = `universe refresh: ${(err as Error).message}`;
@@ -126,9 +129,29 @@ async function refreshUniverseIfNeeded(s: SchedState, universeRefreshSeconds: nu
 
 /** Pairs to stream prices for. Open signals come first: they need a price even after their pair left the scan. */
 export async function streamedSymbols(limit: number): Promise<string[]> {
-  const open = await db.selectDistinct({ symbol: signals.symbol }).from(signals).where(inArray(signals.status, OPEN_SIGNAL_STATUSES));
-  const ranked = await db.select({ symbol: instruments.symbol }).from(instruments).orderBy(instruments.rank).limit(limit);
-  return [...new Set([...open, ...ranked].map((r) => r.symbol))];
+  const open = await openSymbols();
+  const ranked = await rankedSymbols(limit);
+  return [...new Set([...open, ...ranked])];
+}
+
+async function openSymbols(): Promise<string[]> {
+  const rows = await db.selectDistinct({ symbol: signals.symbol }).from(signals).where(inArray(signals.status, OPEN_SIGNAL_STATUSES));
+  return rows.map((r) => r.symbol);
+}
+
+/** The chosen pairs, most traded first. Pairs without a rank have left the list, and the exchange in use may not know them. */
+async function rankedSymbols(limit: number): Promise<string[]> {
+  const rows = await db.select({ symbol: instruments.symbol }).from(instruments).where(lt(instruments.rank, 9999)).orderBy(instruments.rank).limit(limit);
+  return rows.map((r) => r.symbol);
+}
+
+/** Points both streams at the pairs of the list. */
+async function follow(limit: number) {
+  const ranked = await rankedSymbols(limit);
+  const open = await openSymbols();
+  setUrgentSymbols(open);
+  startPriceHub([...new Set([...open, ...ranked])]);
+  startCandleStream(["BTCUSDT", "ETHUSDT", ...ranked]);
 }
 
 async function loop() {
@@ -137,6 +160,7 @@ async function loop() {
   void watchScans().catch((err) => log("error", "watch", { error: (err as Error).message }));
   // Keeps the sockets alive and reconnects them, whether or not anyone has the page open.
   tickPriceHub();
+  tickCandleStream();
   // Open signals are followed during a scan too; a scan must not delay a stop.
   void tick(s).catch((err) => log("error", "tick", { error: (err as Error).message }));
   if (s.busy) return;
@@ -167,7 +191,7 @@ async function loop() {
       s.lastScanError = summary.errors.length ? `${summary.errors.length} pair(s) failed` : null;
       s.nextScanAt = nextAlignedScan(Date.now(), settings.scanIntervalSeconds);
       // The scan may have chosen other pairs, or another exchange with other names.
-      startPriceHub(await streamedSymbols(settings.universeSize));
+      await follow(settings.universeSize);
     } catch (err) {
       s.lastScanStatus = "FAILED";
       s.lastScanCompletedAt = Date.now();
@@ -211,7 +235,7 @@ export function ensureScheduler() {
   // Start the price hub immediately (it does not wait for the first scan).
   void (async () => {
     try {
-      startPriceHub(await streamedSymbols(300));
+      await follow(300);
     } catch {
       startPriceHub();
     }

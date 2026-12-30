@@ -6,6 +6,7 @@ import { and, asc, desc, eq, gte, inArray, isNull, or, sql, type SQL } from "dri
 import { CLAUDE_MODEL, claudeConfigured, spentToday } from "@/lib/agents/claude";
 import { agentActivity } from "@/lib/agents/panel";
 import { PROMPT_VERSION, ROLES } from "@/lib/agents/roles";
+import { onlyOverLimit, type RiskCheck } from "@/lib/agents/risk";
 import { AGENTS, type AgentId, type Snapshot } from "@/lib/agents/types";
 import { db } from "@/db";
 import {
@@ -14,7 +15,7 @@ import {
 } from "@/db/schema";
 import { OPEN_SIGNAL_STATUSES, STRATEGY_VERSION } from "@/lib/config";
 import { validityOf, type ValidityLabel } from "@/lib/engine/lifecycle";
-import { accountState } from "@/lib/engine/paper";
+import { accountState, OVER_LIMIT } from "@/lib/engine/paper";
 import { activePresetConfig, getEffectiveSettings } from "@/lib/engine/presets";
 import { wilson } from "@/lib/engine/replay";
 import { RATING_ORDER } from "@/lib/engine/signal";
@@ -98,7 +99,11 @@ export type RankedRow = {
   entryStatus: string | null; expiresAt: string | null; costPct: number; notes: PlainNotes;
   /** The stop as published. `stop` is where it stands now. */
   firstStop: number | null; rr: Array<number | null>; indicators: Array<{ name: string; pass: boolean }>; endedAt: string | null; checkedAt: string | null;
+  /** Published while the practice account was full, so no paper position followed it. */
+  overLimit: boolean;
 };
+/** Every open or recent signal is returned; the lists of judged and ended ones go back this far. */
+const PAST_ROWS = 300;
 /** How long a signal that ended stays among the recent ones. */
 const RECENT_MS = 86_400_000;
 
@@ -119,16 +124,17 @@ export async function rankedSignals(filter: ListFilter = {}): Promise<RankedRow[
   if (filter.exchange) either(eq(signals.exchange, filter.exchange), eq(signalCandidates.exchange, filter.exchange));
   if (filter.tf) either(eq(signals.entryTf, filter.tf), eq(signalCandidates.tf, filter.tf));
   const rows = await db
-    .select({ sig: { ...signalLight, gates: signals.gates }, c: signalCandidates, setup: sql<Snapshot["setup"] | null>`${marketSnapshots.data} -> 'setup'` })
+    .select({ sig: { ...signalLight, gates: signals.gates }, c: signalCandidates, setup: sql<Snapshot["setup"] | null>`${marketSnapshots.data} -> 'setup'`, paper: paperTrades.status })
     .from(signals)
     .fullJoin(signalCandidates, eq(signalCandidates.signalId, signals.signalId))
     .leftJoin(marketSnapshots, eq(marketSnapshots.id, signalCandidates.snapshotId))
+    .leftJoin(paperTrades, eq(paperTrades.signalId, signals.signalId))
     .where(and(...conds))
     .orderBy(sql`coalesce(${signals.detectedAt}, ${signalCandidates.updatedAt}) desc`)
-    .limit(300);
+    .limit(status === "OPEN" || status === "RECENT" ? 2_000 : PAST_ROWS);
   const now = Date.now();
   const costPct = roundTripCostPct(settings);
-  const list = rows.map(({ sig, c, setup }): RankedRow => {
+  const list = rows.map(({ sig, c, setup, paper }): RankedRow => {
     const symbol = (sig?.symbol ?? c?.symbol) as string;
     const exchange = (sig?.exchange ?? c?.exchange) as string;
     const quote = livePriceOn(symbol, exchange);
@@ -152,7 +158,7 @@ export async function rankedSignals(filter: ListFilter = {}): Promise<RankedRow[
       firstStop: sig?.stopLoss ?? setup?.stop ?? null,
       rr: sig ? [sig.tp1, sig.tp2, sig.tp3].map((t) => grossRiskReward(sig.triggerPrice, sig.stopLoss, t)) : [],
       indicators: ((sig?.gates ?? []) as Array<{ name: string; pass: boolean }>).map(({ name, pass }) => ({ name, pass })),
-      endedAt: sig?.exitAt?.toISOString() ?? null, checkedAt: sig?.lastUpdatedAt.toISOString() ?? null,
+      endedAt: sig?.exitAt?.toISOString() ?? null, checkedAt: sig?.lastUpdatedAt.toISOString() ?? null, overLimit: paper === OVER_LIMIT,
       notes: explain({
         direction: (sig?.direction ?? c?.direction) as string, gates: (sig?.gates as Parameters<typeof explain>[0]["gates"]) ?? null, regime: c?.regime ?? null, btcAlignment: sig?.btcAlignment ?? null,
         costShare: sig && sig.triggerPrice !== sig.stopLoss ? (sig.triggerPrice * costPct) / 100 / Math.abs(sig.triggerPrice - sig.stopLoss) : null,
@@ -164,7 +170,7 @@ export async function rankedSignals(filter: ListFilter = {}): Promise<RankedRow[
   let n = 0;
   // Only published signals that can still be acted on or followed have a rank.
   for (const r of wanted) if (r.published && !["EXPIRED", "INVALIDATED", "CANCELLED", "ENTRY MISSED", "CLOSED"].includes(r.validity ?? "")) r.rank = ++n;
-  return wanted.slice(0, Math.min(200, filter.limit ?? 100));
+  return filter.limit ? wanted.slice(0, filter.limit) : wanted;
 }
 
 /** How the simulated trades of the strategy in use have ended, in one sentence. */
@@ -213,7 +219,7 @@ export async function agentCentre() {
   ]);
   type Item = { signalId: string; symbol: string; direction: string; tf: string; at: Date; result: string; confidence: number | null; summary: string; engine: string; fallbackReason: string | null };
   const recentOf = (agent: AgentId): Item[] => {
-    if (agent === "RISK") return risks.map((r) => ({ ...r, result: r.allowed ? "ALLOWED" : "VETO", confidence: null, engine: "RULES", fallbackReason: null, summary: r.allowed ? "Every limit is met" : (r.checks as Array<{ name: string; pass: boolean; detail: string }>).filter((c) => !c.pass).map((c) => `${c.name}: ${c.detail}`).join("; ") }));
+    if (agent === "RISK") return risks.map((r) => ({ ...r, result: r.allowed ? "ALLOWED" : onlyOverLimit(r.checks as RiskCheck[]) ? "ACCOUNT_FULL" : "VETO", confidence: null, engine: "RULES", fallbackReason: null, summary: r.allowed ? "Every limit is met" : (r.checks as Array<{ name: string; pass: boolean; detail: string }>).filter((c) => !c.pass).map((c) => `${c.name}: ${c.detail}`).join("; ") }));
     if (agent === "LEARNING") return reviews.map((r) => ({ ...r, result: r.kind, confidence: null, fallbackReason: null, summary: (r.conference as { lesson: string }).lesson }));
     return recent.filter((r) => r.agent === agent).slice(0, 5).map((r) => ({ ...r, result: r.stance }));
   };

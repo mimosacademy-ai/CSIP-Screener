@@ -4,7 +4,7 @@ import { instruments } from "@/db/schema";
 import { getRegistry, getBinanceHealth, binanceTurnoverSource, probeBinance } from "@/lib/providers/registry";
 import { getSettings } from "@/lib/settings";
 import { binanceFutureSymbols } from "@/lib/providers/binance";
-import { priceHubStats, startPriceHub, wantedPrices, watchPairs } from "@/lib/stream/priceHub";
+import { isUrgent, priceHubStats, startPriceHub, wantedPrices, watchPairs } from "@/lib/stream/priceHub";
 import { eventStream, nothingSent, priceFrame } from "@/lib/stream/feed";
 import { streamedSymbols } from "@/lib/engine/scheduler";
 
@@ -14,6 +14,8 @@ export const maxDuration = 300;
 
 /** Prices reach the page at most this often. Signals are followed on the server and do not wait for it. */
 const EVERY_MS = 1_000;
+/** Pairs without an open signal are sent less often: 150 pairs every second would use up a month of free traffic in days. */
+const OTHERS_EVERY = 5;
 /** Pairs one page may ask for beside the scanned ones. */
 const MAX_ALSO = 20;
 
@@ -30,11 +32,12 @@ export async function GET(req: Request) {
     const unwatch = watchPairs(known.map((r) => r.symbol));
     const sent = nothingSent();
     let meta = "";
+    let turn = 0;
     const push = () => {
       const stats = priceHubStats();
       const text = JSON.stringify({ type: "meta", provider: stats.provider, connected: stats.connected, state: stats.state, failover: stats.failover, primary: stats.primary, trouble: stats.trouble });
       if (text !== meta) send((meta = text));
-      const frame = priceFrame(sent, wantedPrices(), stats.provider, Date.now(), stats.staleThresholdMs);
+      const frame = priceFrame(sent, wantedPrices(), stats.provider, Date.now(), stats.staleThresholdMs, turn++ % OTHERS_EVERY === 0 ? undefined : (s) => !isUrgent(s));
       if (frame) send(JSON.stringify(frame));
     };
     push();

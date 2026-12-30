@@ -10,12 +10,21 @@ import { TF_MS, type Timeframe } from "@/lib/config";
 import { getProvider } from "@/lib/providers";
 import { sleep } from "@/lib/providers/http";
 import { type Candle } from "@/lib/providers/types";
+import { combineRange } from "@/lib/stream/candleFeeds";
+import { streamedQuarter } from "@/lib/stream/candleStream";
 
 type CacheEntry = { candles: Candle[]; fetchedAt: number; provider: string };
 const globalForCache = globalThis as typeof globalThis & { __candleCache?: Map<string, CacheEntry> };
 const memCache: Map<string, CacheEntry> = globalForCache.__candleCache ?? new Map();
 globalForCache.__candleCache = memCache;
 const MEM_CACHE_MAX = 4000;
+/** Where the 15-minute series of a pair is held. */
+const quarters: Map<string, string> = ((globalThis as typeof globalThis & { __quarterKeys?: Map<string, string> }).__quarterKeys ??= new Map());
+function remember(key: string, provider: string, symbol: string, tf: Timeframe, candles: Candle[], fetchedAt: number) {
+  memCache.set(key, { candles, fetchedAt, provider });
+  if (tf === "15m") quarters.set(`${provider}:${symbol}`, key);
+  trimMemCache();
+}
 
 /** Exchanges need a moment to publish a bar after it closes. */
 const PUBLISH_DELAY_MS = 3_000;
@@ -39,7 +48,8 @@ function trimMemCache() {
 export type CandleFetchResult = {
   candles: Candle[];
   provider: string;
-  source: "MEMORY" | "DATABASE" | "API" | "API+DATABASE";
+  /** STREAM: the newest candles came over the socket, or were put together from 15-minute candles of the same exchange. */
+  source: "MEMORY" | "DATABASE" | "STREAM" | "API" | "API+DATABASE";
   /** The newest closed candle is missing. */
   stale: boolean;
   /** Candles missing inside the series. */
@@ -67,30 +77,33 @@ function dropUnclosed(rows: Candle[]): Candle[] {
 }
 
 async function readDb(symbol: string, tf: Timeframe, limit: number, provider: string): Promise<Candle[]> {
-  const rows = await db
-    .select()
+  // One line of JSON for the whole series: after a sleep 300,000 candles are read, and as separate rows most of the time went into unpacking them.
+  const newest = db
+    .select({ t: candlesTable.openTimeMs, e: candlesTable.closeTimeMs, o: candlesTable.open, h: candlesTable.high, l: candlesTable.low, c: candlesTable.close, v: candlesTable.volume, q: candlesTable.turnover })
     .from(candlesTable)
     .where(and(eq(candlesTable.symbol, symbol), eq(candlesTable.tf, tf), eq(candlesTable.provider, provider)))
     .orderBy(desc(candlesTable.openTimeMs))
-    .limit(limit);
-  return rows
-    .map((r) => ({
-      openTimeMs: Number(r.openTimeMs),
-      closeTimeMs: Number(r.closeTimeMs),
-      open: r.open,
-      high: r.high,
-      low: r.low,
-      close: r.close,
-      volume: r.volume,
-      turnover: r.turnover,
-    }))
-    .reverse();
+    .limit(limit)
+    .as("newest");
+  const [row] = await db.select({ list: sql<number[][] | null>`json_agg(json_build_array(${newest.t}, ${newest.e}, ${newest.o}, ${newest.h}, ${newest.l}, ${newest.c}, ${newest.v}, ${newest.q}) order by ${newest.t})` }).from(newest);
+  return (row?.list ?? []).map(([openTimeMs, closeTimeMs, open, high, low, close, volume, turnover]) => ({ openTimeMs, closeTimeMs, open, high, low, close, volume, turnover }));
 }
 
-async function persist(symbol: string, tf: Timeframe, rows: Candle[], provider: string) {
-  const closed = dropUnclosed(rows);
-  if (!closed.length) return 0;
-  const values = closed.map((c) => ({
+type CandleRow = typeof candlesTable.$inferInsert;
+
+/** Candles from the socket wait here and are stored together: one statement for all pairs instead of one for each. */
+const waiting: CandleRow[] = ((globalThis as typeof globalThis & { __candleQueue?: CandleRow[] }).__candleQueue ??= []);
+
+/** Stores what is waiting. After a failure it is read from the exchange again, because the stored series then has a hole. */
+export async function flushCandles(): Promise<number> {
+  const rows = waiting.splice(0, waiting.length);
+  // The same candle twice in one statement would be refused.
+  const unique = [...new Map(rows.map((r) => [`${r.symbol}:${r.tf}:${r.openTimeMs}`, r])).values()];
+  return store(unique);
+}
+
+const rowsOf = (symbol: string, tf: Timeframe, rows: Candle[], provider: string): CandleRow[] =>
+  dropUnclosed(rows).map((c) => ({
     symbol,
     tf,
     openTimeMs: c.openTimeMs,
@@ -103,6 +116,10 @@ async function persist(symbol: string, tf: Timeframe, rows: Candle[], provider: 
     turnover: c.turnover,
     provider,
   }));
+
+const persist = (symbol: string, tf: Timeframe, rows: Candle[], provider: string) => store(rowsOf(symbol, tf, rows, provider));
+
+async function store(values: CandleRow[]) {
   let inserted = 0;
   const BATCH = 800;
   for (let i = 0; i < values.length; i += BATCH) {
@@ -126,6 +143,22 @@ async function persist(symbol: string, tf: Timeframe, rows: Candle[], provider: 
     inserted += res.length;
   }
   return inserted;
+}
+
+/** Exchanges whose larger candles were checked to equal the 15-minute candles inside them, to the last digit. */
+const ADDS_UP = new Set(["BINANCE", "BYBIT", "OKX"]);
+
+/** The closed candles from `from` to `to` without asking the exchange: from the socket, or from 15-minute candles already held. */
+function withoutAsking(provider: string, symbol: string, tf: Timeframe, from: number, to: number): Candle[] | null {
+  if (from > to || !ADDS_UP.has(provider)) return null;
+  let held: Map<number, Candle> | null = null;
+  const quarter = (t: number) => {
+    const live = streamedQuarter(provider, symbol, t);
+    if (live) return live;
+    held ??= new Map((memCache.get(quarters.get(`${provider}:${symbol}`) ?? "")?.candles ?? []).map((c) => [c.openTimeMs, c]));
+    return held.get(t);
+  };
+  return combineRange(quarter, tf, from, to);
 }
 
 export type GetCandlesOptions = {
@@ -165,6 +198,19 @@ export async function getCandles(
   }
 
   const apiCalls = 0;
+  /** Adds the candles that closed since, when they are already here. */
+  const extended = (known: Candle[]): CandleFetchResult | null => {
+    if (opts.refreshFromApi || !known.length || countGaps(known, tf) > 0) return null;
+    const added = withoutAsking(provider.id, symbol, tf, known[known.length - 1].openTimeMs + interval, newestExpected);
+    if (!added?.length) return null;
+    const candles = [...known, ...added].slice(-limit);
+    remember(key, provider.id, symbol, tf, candles, now);
+    if (persistEnabled) waiting.push(...rowsOf(symbol, tf, added, provider.id));
+    return { candles, provider: provider.id, source: "STREAM", ...quality(candles, tf, now), closedOnly: true, apiCalls, fingerprint: candles[candles.length - 1].openTimeMs };
+  };
+  // A series in memory is as long as the exchange could make it, so it may be short: a young coin has few days.
+  const live = cached ? extended(dropUnclosed(cached.candles)) : null;
+  if (live) return live;
   // When a candle closes, only that one is new. The rest is still in memory, so it is not read from the database again.
   let dbRows = cached && cached.candles.length >= limit ? dropUnclosed(cached.candles) : await readDb(symbol, tf, limit, provider.id);
   // A hole larger than one request can fill would leave a gap in the series.
@@ -174,8 +220,7 @@ export async function getCandles(
 
   const dbFresh = dbRows.length >= limit && dbRows[dbRows.length - 1].openTimeMs >= newestExpected;
   if (dbFresh && !opts.refreshFromApi) {
-    memCache.set(key, { candles: dbRows, fetchedAt: now, provider: provider.id });
-    trimMemCache();
+    remember(key, provider.id, symbol, tf, dbRows, now);
     return {
       candles: dbRows,
       provider: provider.id,
@@ -186,6 +231,10 @@ export async function getCandles(
       fingerprint: dbRows.length ? dbRows[dbRows.length - 1].openTimeMs : null,
     };
   }
+
+  // After a sleep the higher frames follow from the 15-minute candles, which are read first.
+  const caughtUp = dbRows.length >= limit ? extended(dbRows) : null;
+  if (caughtUp) return caughtUp;
 
   // Determine what needs fetching from the exchange.
   let fetchStart: number;
@@ -209,9 +258,8 @@ export async function getCandles(
   } catch (err) {
     if (dbRows.length >= Math.min(limit, 50)) {
       // Never substitute synthetic data — fall back to the persisted candles and
-      // surface the staleness honestly.
-      memCache.set(key, { candles: dbRows, fetchedAt: now, provider: provider.id });
-      trimMemCache();
+      // surface the staleness honestly. A short series is not kept, so that the rest of it is asked for again.
+      if (dbRows.length >= limit) remember(key, provider.id, symbol, tf, dbRows, now);
       return {
         candles: dbRows,
         provider: provider.id,
@@ -225,13 +273,14 @@ export async function getCandles(
     throw err;
   }
 
-  if (persistEnabled) await persist(symbol, tf, fetched, provider.id);
+  // A young coin's short series is asked for in full after every start; what is stored already is not written again.
+  const stored = new Set(opts.refreshFromApi ? [] : dbRows.map((c) => c.openTimeMs));
+  if (persistEnabled) await persist(symbol, tf, fetched.filter((c) => !stored.has(c.openTimeMs)), provider.id);
   // Merge in memory instead of re-reading the whole series from the database.
   // The previous read-back after every persist cost one extra SELECT per fetch
   // (600 extra SELECTs on a full Top-150 scan) for no additional information.
   const merged = dedupeMerge([...dbRows, ...dropUnclosed(fetched)]).slice(-limit);
-  memCache.set(key, { candles: merged, fetchedAt: now, provider: provider.id });
-  trimMemCache();
+  remember(key, provider.id, symbol, tf, merged, now);
   return {
     candles: merged,
     provider: provider.id,
@@ -320,4 +369,32 @@ export async function earliestCandle(symbol: string, tf: Timeframe): Promise<Can
         turnover: rows[0].turnover,
       }
     : null;
+}
+
+/** Candles kept beyond what an analysis reads. Everything older can be read from the exchange again. */
+const KEEP_MS: Partial<Record<Timeframe, number>> = { "5m": 14 * 86_400_000, "15m": 21 * 86_400_000, "1h": 63 * 86_400_000, "4h": 250 * 86_400_000 };
+const PRUNE_EVERY_MS = 60 * 60_000;
+const globalForPrune = globalThis as typeof globalThis & { __candlesPrunedAt?: number };
+
+/**
+ * Removes old candles, so that 150 pairs do not fill the free database: they add about 5 MB a day. The candles
+ * around a signal stay for its chart. Signals, trades and reviews are other tables and are never touched.
+ */
+export async function pruneCandles(now = Date.now()): Promise<number> {
+  if (now - (globalForPrune.__candlesPrunedAt ?? 0) < PRUNE_EVERY_MS) return 0;
+  globalForPrune.__candlesPrunedAt = now;
+  let removed = 0;
+  for (const [tf, keep] of Object.entries(KEEP_MS) as Array<[Timeframe, number]>) {
+    const around = 500 * TF_MS[tf];
+    const res = await db.execute(sql`
+      delete from candles where id in (
+        select c.id from candles c
+        where c.tf = ${tf} and c.open_time_ms < ${now - keep}
+          and not exists (select 1 from signals s where s.symbol = c.symbol and s.entry_tf = c.tf and c.open_time_ms between s.candle_open_time_ms - ${around} and s.candle_open_time_ms + ${around})
+        limit 20000)`);
+    removed += (res as unknown as { rowCount: number | null }).rowCount ?? 0;
+  }
+  // The readings of the higher frames are written on every close and are only of use while they are recent.
+  await db.execute(sql`delete from tf_analyses where id in (select id from tf_analyses where computed_at < ${new Date(now - 30 * 86_400_000).toISOString()} limit 20000)`);
+  return removed;
 }

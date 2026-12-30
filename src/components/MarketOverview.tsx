@@ -7,7 +7,7 @@ import { ago, LivePrice, words } from "./ui";
 type Overview = Json<Awaited<ReturnType<typeof overview>>>;
 
 const volatility = (rank: number | null) => (rank === null ? "Unknown" : rank >= 0.8 ? "High" : rank <= 0.2 ? "Low" : "Normal");
-const LEFT_OUT: Record<string, string> = { nonTradable: "not trading", quoteMismatch: "not quoted in USDT", lowTurnover: "too little volume", missingTicker: "no price", otherMarket: "a market you switched off", wideSpread: "spread too wide", bigMove: "moved too far in 24 hours", newListing: "listed too recently" };
+const LEFT_OUT: Record<string, string> = { nonTradable: "not trading", quoteMismatch: "not quoted in USDT", lowTurnover: "too little volume", missingTicker: "no price", otherMarket: "a market you switched off" };
 
 export function MarketOverview() {
   const { data, error } = useApi<Overview>("/api/overview", 15_000);

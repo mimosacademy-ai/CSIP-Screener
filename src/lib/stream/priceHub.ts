@@ -11,6 +11,11 @@
  *             ended the old address for market streams on 2026-04-23.
  *   BYBIT, OKX, BITGET, GATE: one socket that sends the pairs it was asked for (FEEDS below)
  *
+ * Tickers of 150 pairs are hundreds of messages a second, more than a free server can read. While the candle
+ * socket (candleStream.ts) delivers, only the pairs whose every tick matters are followed by ticker: those with
+ * an open signal or an open page. The others take their price from their candles, and from one REST request for
+ * all pairs when a quiet one has not traded for a while.
+ *
  * Responsibilities: live price cache, staleness detection, duplicate-subscription
  * prevention, exponential-backoff reconnection, ping/pong keepalive, bounded
  * memory. It deliberately does NOT trigger indicator recalculation.
@@ -55,6 +60,10 @@ type HubState = {
   /** The scanned pairs, and the pairs open pages asked for with how many asked. Together they are `desired`. */
   listed: string[];
   watched: Map<string, number>;
+  /** Pairs with an open signal, and Bitcoin and Ether. */
+  urgent: Set<string>;
+  /** Last price that came with a candle. */
+  candleAt: number;
   pendingSub: Set<string>;
   openedAt: number | null;
   lastPingAt: number;
@@ -70,6 +79,7 @@ type HubState = {
   dry: number;
 };
 
+const LEADERS = ["BTCUSDT", "ETHUSDT"];
 const STALE_MS = 25_000;
 /** A socket that says nothing for this long is replaced. */
 const SILENT_MS = 30_000;
@@ -96,6 +106,8 @@ function hub(): HubState {
       desired: new Set(),
       listed: [],
       watched: new Map(),
+      urgent: new Set(LEADERS),
+      candleAt: 0,
       pendingSub: new Set(),
       openedAt: null,
       lastPingAt: 0,
@@ -117,6 +129,26 @@ export function setDesiredSymbols(symbols: string[]) {
   // An empty list means every pair, so the pairs of open pages must not narrow it.
   h.desired = new Set(symbols.length ? [...h.watched.keys(), ...symbols].slice(0, h.maxSymbols) : []);
 }
+
+/** Pairs whose every tick matters, because a stop or a target may be hit between two candle updates. */
+export function setUrgentSymbols(symbols: string[]) {
+  const h = hub();
+  const next = new Set([...LEADERS, ...symbols]);
+  if (next.size === h.urgent.size && [...next].every((s) => h.urgent.has(s))) return;
+  h.urgent = next;
+  subscribe(h);
+}
+export const isUrgent = (symbol: string) => hub().urgent.has(symbol) || hub().watched.has(symbol);
+
+/** The last price inside a candle that is forming, from the same exchange. */
+export function priceFromCandle(provider: string, symbol: string, price: number) {
+  const h = hub();
+  if (h.provider !== provider) return;
+  h.candleAt = Date.now();
+  // A ticker is quicker, and a late candle must not undo what it said.
+  if (h.desired.has(symbol) && !(FEEDS[provider] && isUrgent(symbol))) accept(h, symbol, price);
+}
+const candlesCarry = (h: HubState) => Boolean(FEEDS[h.provider]) && Date.now() - h.candleAt < 30_000;
 
 /** Keeps prices coming for pairs a page needs, also after they left the scan. Returns how to end it. */
 export function watchPairs(symbols: string[]): () => void {
@@ -382,7 +414,7 @@ const FEEDS: Record<string, Feed> = {
 function subscribe(h: HubState) {
   const feed = FEEDS[h.provider];
   if (!feed || h.ws?.readyState !== WebSocket.OPEN) return;
-  const topics = new Set([...h.desired].map(feed.topic));
+  const topics = new Set((candlesCarry(h) ? [...h.desired].filter(isUrgent) : [...h.desired]).map(feed.topic));
   const send = (op: "subscribe" | "unsubscribe", list: string[]) => {
     const size = Math.ceil(list.length / feed.maxMessages);
     for (let i = 0; i < list.length; i += size) h.ws?.send(JSON.stringify(feed.message(op, list.slice(i, i + size))));
@@ -463,11 +495,13 @@ function forget(h: HubState, id: string) {
 
 const GAP_MS = 45_000;
 
-/** A socket can be busy and still say nothing about some pairs. Those are read over REST, once a minute at most. */
+/** A socket can be busy and still say nothing about some pairs. Those are read over REST, all in one request. */
 async function fillGaps(h: HubState, id: string) {
   const now = Date.now();
-  const old = (s: string) => now - (h.prices.get(s)?.updatedAt ?? 0) > GAP_MS;
-  if (now - h.gapsFilledAt < 60_000 || ![...h.desired].some(old)) return;
+  // Quiet pairs send no candle for up to a minute, so without their tickers they are read before their price counts as old.
+  const [gap, every] = candlesCarry(h) ? [12_000, 10_000] : [GAP_MS, 60_000];
+  const old = (s: string) => now - (h.prices.get(s)?.updatedAt ?? 0) > gap;
+  if (now - h.gapsFilledAt < every || ![...h.desired].some(old)) return;
   h.gapsFilledAt = now;
   for (const r of await allPrices(id)) {
     if (h.provider === id && h.desired.has(r.symbol) && old(r.symbol) && r.price > 0) accept(h, r.symbol, r.price);

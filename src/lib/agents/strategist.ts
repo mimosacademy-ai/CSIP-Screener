@@ -99,12 +99,14 @@ export function decide(snap: Snapshot, list: Assessment[], risk: RiskDecision, s
     if (failing.length <= 2 && setup.score >= s.minScore - 10) return end("WAIT_FOR_CONFIRMATION", ...why);
     return end(setup.score >= 60 ? "WATCHLIST" : "REJECTED", ...why);
   }
-  if (!risk.allowed) return end("REJECTED", ...risk.checks.filter((c) => !c.pass).map((c) => `Risk veto, ${c.name.toLowerCase()}: ${c.detail}`));
+  // A full paper account does not make a setup wrong. It is judged like any other and marked.
+  if (!risk.allowed && !risk.overLimit) return end("REJECTED", ...risk.checks.filter((c) => !c.pass).map((c) => `Risk veto, ${c.name.toLowerCase()}: ${c.detail}`));
   const objectors = list.filter((a) => opposes(a, snap.direction) && a.confidence >= OBJECTION);
   if (objectors.some((a) => a.stance === "REJECT") || objectors.length >= 2) return end("WATCHLIST", ...objectors.map((a) => `${a.agent}: ${a.summary}`));
   if (objectors.length) return end("WAIT_FOR_CONFIRMATION", `${objectors[0].agent}: ${objectors[0].summary}`);
   if (consensus.for.length < 2) return end("WAIT_FOR_CONFIRMATION", `Only ${consensus.for.length} of ${list.length} analysts support this direction`);
-  return end("APPROVED", `All ${setup.gates.length} conditions pass with a score of ${setup.score}`, `${consensus.for.length} of ${list.length} analysts agree and none objects`, "The risk manager allows it");
+  return end("APPROVED", `All ${setup.gates.length} conditions pass with a score of ${setup.score}`, `${consensus.for.length} of ${list.length} analysts agree and none objects`,
+    risk.allowed ? "The risk manager allows it" : `Over the paper account's limits, so it is not traded there: ${risk.checks.filter((c) => !c.pass).map((c) => `${c.name.toLowerCase()}, ${c.detail}`).join("; ")}`);
 }
 
 const CAUTION: Record<Decision, number> = { APPROVED: 0, WAIT_FOR_CONFIRMATION: 1, WATCHLIST: 2, REJECTED: 3 };

@@ -14,10 +14,22 @@ export type AccountState = {
   dayPnl: number;
   /** Waiting and open positions. */
   open: Array<{ symbol: string; tf: string; direction: string; riskPct: number }>;
+  /** Pairs with an open signal that the paper account did not take, because it was full. */
+  signalled?: string[];
 };
 
 export type RiskCheck = { name: string; pass: boolean; detail: string };
-export type RiskDecision = { allowed: boolean; checks: RiskCheck[]; size: PositionSize | null; riskPct: number; account: AccountState };
+
+/**
+ * Limits of the paper account. They say nothing about the setup: a sound setup that finds the account full is
+ * still a signal, but the account does not take it. Every other check is about the setup or its market.
+ */
+export const ACCOUNT_LIMITS: readonly string[] = ["Daily loss limit", "Positions at once", "Total risk", "Positions on one side"];
+/** True when the setup itself passes every check and only the account has no room for it. */
+export const onlyOverLimit = (checks: RiskCheck[]) => checks.some((c) => !c.pass) && checks.every((c) => c.pass || ACCOUNT_LIMITS.includes(c.name));
+
+/** `allowed` means the paper account may take it. */
+export type RiskDecision = { allowed: boolean; overLimit: boolean; checks: RiskCheck[]; size: PositionSize | null; riskPct: number; account: AccountState };
 
 export function decideRisk(snap: Snapshot, account: AccountState, s: AppSettings): RiskDecision {
   const checks: RiskCheck[] = [];
@@ -57,7 +69,7 @@ export function decideRisk(snap: Snapshot, account: AccountState, s: AppSettings
   check("Total risk", total <= s.risk.maxTotalRiskPct + 1e-9, `${total.toFixed(2)}% with this one, limit ${s.risk.maxTotalRiskPct}%`);
   const side = account.open.filter((p) => p.direction === snap.direction).length;
   check("Positions on one side", s.maxOpenPerSide === 0 || side < s.maxOpenPerSide, s.maxOpenPerSide === 0 ? "No limit set" : `${side} of ${s.maxOpenPerSide} ${snap.direction.toLowerCase()}s in use`);
-  check("One position per pair", !account.open.some((p) => p.symbol === snap.symbol), "Two positions in one pair would be one larger bet");
+  check("One position per pair", !account.open.some((p) => p.symbol === snap.symbol) && !account.signalled?.includes(snap.symbol), "Two positions in one pair would be one larger bet");
 
-  return { allowed: checks.every((c) => c.pass), checks, size, riskPct, account };
+  return { allowed: checks.every((c) => c.pass), overLimit: onlyOverLimit(checks), checks, size, riskPct, account };
 }

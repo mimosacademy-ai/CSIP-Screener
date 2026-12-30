@@ -35,10 +35,12 @@ function settingsKey(s: AppSettings): string {
 /** The last reading of each pair and timeframe. Holds one per pair, so an exchange change replaces it. */
 const g = globalThis as typeof globalThis & { __frames?: Map<string, { key: string; analysis: FrameAnalysis }> };
 const frames = (g.__frames ??= new Map());
-const MAX_FRAMES = 400;
+/** Room for the widest list there can be on four timeframes. With fewer places than frames, every scan would push out what the next one needs. */
+const MAX_FRAMES = 2_000;
 export const clearFrames = () => frames.clear();
 
-function analyzeFrame(candles: Candle[], tf: Timeframe, settings: AppSettings): FrameAnalysis {
+/** One reading, not kept. The preview of an unfinished candle uses it, so that it can never stand in for a closed one. */
+export function analyzeFrame(candles: Candle[], tf: Timeframe, settings: AppSettings): FrameAnalysis {
   const series = buildSeries(candles, settings);
   const last = candles.length - 1;
   const snapshot = analyzeTimeframe({

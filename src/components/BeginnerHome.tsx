@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import { EVIDENCE } from "@/lib/evidence";
+import type { CoverageBrief } from "@/lib/coverage";
 import type { overview } from "@/lib/queries";
 import { startPriceStream, stopPriceStream } from "@/lib/stream/priceStore";
 import { type Json, useApi } from "@/lib/useApi";
@@ -20,6 +21,7 @@ export function BeginnerHome() {
   const [selected, setSelected] = useState<string | null>(null);
   const market = useApi<Overview>("/api/overview", 15_000);
   const signals = useApi<RankedResponse>("/api/ranked?status=OPEN", 15_000);
+  const coverage = useApi<Json<CoverageBrief>>("/api/v3/coverage?brief=1", 30_000).data;
   useEffect(() => {
     startPriceStream();
     return () => stopPriceStream();
@@ -71,6 +73,16 @@ export function BeginnerHome() {
           <p className="text-muted">{market.error ? "Data pasaran tidak dapat dibaca. Cuba lagi sebentar." : "Memuatkan…"}</p>
         ) : (
           <dl className="border-t border-[var(--border)]">
+            {coverage && (
+              <div className="grid grid-cols-[1fr_auto] sm:grid-cols-[120px_160px_1fr] items-baseline gap-x-4 py-3 border-b border-[var(--rule)]">
+                <dt className="font-semibold">Liputan</dt>
+                <dd className="num text-lead font-semibold">{coverage.stream.receiving} pair</dd>
+                <dd className="text-muted col-span-2 sm:col-span-1">
+                  {coverage.stream.receiving === 0 ? "Sambungan sedang dibuka." : `dipantau secara langsung sekarang, daripada sasaran ${coverage.target}.`}
+                  {coverage.current && coverage.report ? ` ${coverage.report.analysed} carta selesai dianalisis pada semakan terakhir.` : ""}
+                </dd>
+              </div>
+            )}
             {[market.data.btc, market.data.eth].map((c) => (
               <div key={c.symbol} className="grid grid-cols-[1fr_auto] sm:grid-cols-[120px_160px_1fr] items-baseline gap-x-4 py-3 border-b border-[var(--rule)]">
                 <dt className="font-semibold">{c.symbol === "BTCUSDT" ? "Bitcoin" : "Ether"}</dt>

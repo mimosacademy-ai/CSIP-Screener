@@ -48,13 +48,13 @@ approving and rolling back strategy versions stay switched off until it is set.
 
 ## How a signal is made
 
-1. **Universe.** Every 30 minutes the 30 most traded pairs are picked again. Pairs with little volume, a spread above 0.08%, no price, or another quote currency are left out.
+1. **Universe.** Every 15 minutes the 150 most traded USDT perpetuals of the exchange in use are picked again from its own list; none is written in the code. Pairs with little volume, no price or another quote currency are left out, and a delisted pair is replaced at the next scan. A pair with a spread above 0.08%, a very large move or a recent listing is analysed like the others but is on hold and gives no signal.
 2. **Screen.** Closed M15, H1, H4 and 1D candles are checked by fixed rules (below). Nothing goes further unless every rule holds, so most scans cost no AI call.
 3. **Snapshot.** All numbers for the setup are frozen with exchange, instrument type, symbol and time. Every agent reads that same snapshot.
 4. **Assessments.** Market, technical, smart money, order flow and timeframe analysts each give a side, a confidence and their evidence, without seeing each other.
 5. **Debate.** Only when two of them strongly disagree. Limited rounds, all recorded.
-6. **Risk manager.** Fixed limits: reward at least 1.5 after costs, 0.5% of paper equity per position, daily loss, open positions, spread, depth, fresh data. A veto is final.
-7. **Chief strategist.** Approved, watchlist, rejected or wait for confirmation. It cannot overrule a veto.
+6. **Risk manager.** Fixed limits: reward at least 1.5 after costs, 0.5% of paper equity per position, daily loss, open positions, spread, depth, fresh data. A fault of the setup is final. When only the paper account is full (positions, total risk, daily loss), the signal is published without a paper position and says so.
+7. **Chief strategist.** Approved, watchlist, rejected or wait for confirmation. It cannot overrule a refused setup.
 8. **Paper trade.** Approved signals are published, filled on paper, managed and closed. When one candle touches both the stop and a target, the stop counts.
 9. **Review.** Every closed or cancelled signal is reviewed. One loss never changes a rule.
 
@@ -96,8 +96,8 @@ pause it asked for is over. The pause is kept in the database, so a restart does
 again too early. Binance counts requests per IP address, and hosts such as Render share
 theirs between customers, so a refusal can be someone else's doing. The cure is an address
 of your own: a fixed outbound IP, or a relay named in `BINANCE_FAPI_HOSTS`. Open signals keep the price of the exchange they came from.
-Pairs that follow shares, funds or currencies are left out, and so are coins listed less
-than 30 days ago or that moved more than 30% in 24 hours (both can be changed in Settings).
+Pairs that follow shares, funds or currencies are left out. Coins listed less
+than 30 days ago or that moved more than 30% in 24 hours give no signal (both can be changed in Settings).
 The last two are safety limits, not a proven gain in results.
 
 Binance USDT-M futures come first, then Bybit, OKX, Bitget, Gate and Pionex. There is
@@ -107,6 +107,25 @@ returns after five minutes without a fault. Live prices arrive over WebSocket an
 says how good they are: live, reconnecting, backup active, stale data or disconnected. Candles of two exchanges are never
 mixed, and Binance Spot is never used in place of Futures. While data is stale
 or has gaps, no signal is shown as valid to enter.
+
+## How 150 pairs are followed
+
+One WebSocket carries the 15-minute candles of every pair (`src/lib/stream/candleStream.ts`, for Binance, Bybit and OKX).
+Five seconds after a candle closes the scan reads those candles, and puts the hour, four hours and day together from
+them, so a normal scan sends no REST request at all. REST is for the pair list, for the history of a new pair and for
+whatever the socket missed. The candle that is still forming only gives the live price and the line "if the candle
+closed now"; a signal needs a closed one. Only pairs with an open signal, Bitcoin, Ether and the pair on an open page
+are also followed tick by tick. A lost socket is opened again after 2, 4, 8 and at most 60 seconds, one that is silent
+for 30 seconds is replaced, and when the exchange changes, everything of the old one is dropped. `CANDLE_STREAM=0`
+goes back to REST alone.
+
+The home page keeps three things apart: **confirmed signals**, **developing setups** (at least 5 of the 7 chart
+conditions, with what is missing and the price to wait for) and the **watchlist**. Market coverage shows how many pairs
+are wanted, subscribed, received and analysed, and under it where every chart of the last scan went: too little data,
+an error, out of date, or which condition stopped it. The same numbers are at `/api/v3/coverage`.
+
+Candles older than an analysis needs are removed every hour (M15 after 21 days, H1 after 63, H4 after 250), except
+around a signal; they can be read from the exchange again. Signals, trades and reviews are never removed.
 
 ## The look
 
@@ -185,12 +204,14 @@ database in `.env`.
 | `npm test` | strategy, lifecycle, indicators, agents |
 | `npm run test:data` | request limits, what each contract follows, and the plain-language decision |
 | `npm run test:e2e` | a setup from panel to paper trade to review, vetoes, versions, lost data, reconnection, backup. Runs only on a database whose name ends in `_test`, and empties it |
+| `npm run test:coverage` | 150 pairs: choice, socket, reconnection, exchange change, three levels, what the page shows. On recorded data, part of `npm test` |
+| `npm run test:continuous` | nine scans of 150 pairs with a socket, REST and delisting fault, on a simulated clock. Same database rule as `test:e2e` |
 | `npm run test:scanner` | a real scan |
 | `npm run test:integration` | real exchange data |
 
 ## Keep it running
 
-- **Awake only when used.** On a free plan nothing is scanned while the page is closed, so setups in that time are missed and Telegram stays silent. For scanning around the clock use plans that do not sleep, for the app and for the database. Run one scanning copy; set `DISABLE_SCHEDULER=1` on others.
+- **Awake only when used.** On a free plan nothing is scanned while the page is closed, so setups in that time are missed and Telegram stays silent. After waking, the first scan of 150 pairs takes about two minutes on 0.1 CPU, and until then the page says its results are old. For scanning around the clock use plans that do not sleep, for the app and for the database. Run one scanning copy; set `DISABLE_SCHEDULER=1` on others.
 - **Alerts.** Set `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` on the server; Settings has the steps and a test button. You get signals, exits, and a warning when no scan has finished for 15 minutes.
 - **Uptime monitor.** Only for an app that should never sleep, because its visits keep the app awake. `/api/health?scan=1` answers 503 when scans have stopped and needs no password. A server that is down cannot send its own warning, so let an outside monitor check this.
 - **Backup.** Settings downloads a file that a new, empty database can be restored from, with the panel, paper and learning records. With Telegram connected, a copy is sent there every day. History exports CSV.

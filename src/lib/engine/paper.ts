@@ -7,6 +7,9 @@ import { type AppSettings, OPEN_SIGNAL_STATUSES } from "@/lib/config";
 import type { Tx } from "./lifecycle";
 import { roundTripCostPct, type TradePlan, type TradeState } from "./trade";
 
+/** The row of a signal that found the account full. It keeps the plan and never becomes a trade. */
+export const OVER_LIMIT = "OVER_LIMIT";
+
 const utcMidnight = (now = Date.now()) => new Date(Math.floor(now / 86_400_000) * 86_400_000);
 
 export async function accountState(s: AppSettings): Promise<AccountState> {
@@ -19,12 +22,16 @@ export async function accountState(s: AppSettings): Promise<AccountState> {
     .where(eq(paperTrades.status, "CLOSED"));
   // Signals from before the paper account existed still occupy a place.
   const open = await db
-    .select({ symbol: signals.symbol, tf: signals.entryTf, direction: signals.direction, riskPct: paperTrades.riskPct })
+    .select({ symbol: signals.symbol, tf: signals.entryTf, direction: signals.direction, riskPct: paperTrades.riskPct, paper: paperTrades.status })
     .from(signals)
     .leftJoin(paperTrades, eq(paperTrades.signalId, signals.signalId))
     .where(inArray(signals.status, OPEN_SIGNAL_STATUSES));
   const equity = s.risk.paperEquity + totals.net;
-  return { equity, dayStartEquity: equity - totals.today, dayPnl: totals.today, open: open.map((o) => ({ ...o, riskPct: o.riskPct ?? s.risk.riskPerTradePct })) };
+  return {
+    equity, dayStartEquity: equity - totals.today, dayPnl: totals.today,
+    open: open.filter((o) => o.paper !== OVER_LIMIT).map(({ paper: _paper, ...o }) => ({ ...o, riskPct: o.riskPct ?? s.risk.riskPerTradePct })),
+    signalled: open.filter((o) => o.paper === OVER_LIMIT).map((o) => o.symbol),
+  };
 }
 
 export type PaperResult = { gross: number; fees: number; slippage: number; funding: number; net: number };
@@ -47,7 +54,7 @@ export function paperResult(fill: number, stop: number, quantity: number, r: num
 export async function syncPaper(tx: Tx, signalId: string, plan: TradePlan, st: TradeState, s: AppSettings): Promise<void> {
   if (st.phase === "PENDING") return;
   const [row] = await tx.select().from(paperTrades).where(eq(paperTrades.signalId, signalId)).for("update");
-  if (!row || row.status === "CLOSED" || row.status === "NOT_FILLED") return;
+  if (!row || ["CLOSED", "NOT_FILLED", OVER_LIMIT].includes(row.status)) return;
   const mine = and(eq(paperTrades.id, row.id), ne(paperTrades.status, "CLOSED"));
   if (st.fill === null) {
     // Never traded, so there is no result to record.

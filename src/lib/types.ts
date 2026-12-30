@@ -390,6 +390,8 @@ export type BoardRow = {
     stopLoss: number | null;
     tp3: number | null;
     netRr: number | null;
+    /** Prices a setup waits for. Missing in scans stored before they were added. */
+    levels?: { swingHigh: number | null; swingLow: number | null; ema: number | null; zoneLow: number | null; zoneHigh: number | null };
     /** Missing in scans stored before the screener existed. */
     reading?: ScreenReading | null;
   };
