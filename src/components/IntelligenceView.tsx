@@ -61,7 +61,7 @@ function Market({ m }: { m: Data["market"] }) {
       {btc.length > 0 && (
         <div className="panel overflow-x-auto" tabIndex={0}>
           <h3 className="panel-title">Bitcoin</h3>
-          <table className="grid-table stack-table">
+          <table className="grid-table min-w-[720px]">
             <thead><tr><th>Timeframe</th><th>Regime</th><th className="num">Settled</th><th>For</th><th>Evidence</th></tr></thead>
             <tbody>
               {btc.map(([tf, b]) => (
@@ -80,7 +80,7 @@ function Market({ m }: { m: Data["market"] }) {
       {breadth.length > 0 && (
         <div className="panel overflow-x-auto" tabIndex={0}>
           <h3 className="panel-title">All pairs</h3>
-          <table className="grid-table stack-table">
+          <table className="grid-table min-w-[720px]">
             <thead><tr><th>Timeframe</th><th className="num">Charts</th><th className="num">Rising</th><th className="num">Falling</th><th className="num">Above EMA200</th><th>Regimes</th></tr></thead>
             <tbody>
               {breadth.map(([tf, b]) => (

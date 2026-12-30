@@ -179,6 +179,11 @@ several windows, with neighbouring values and with higher costs, then on paper.
 Nothing becomes active until you approve it, and you can roll back at any time.
 Closed trades are never edited.
 
+Research can also look for a change by itself. It is off until you turn it on in
+the Strategy lab on `/intelligence`, works between scans and stands back when the
+server is busy. It can only propose. How it works, who does what and how to go back
+are in [docs/SISTEM-KECERDASAN.md](docs/SISTEM-KECERDASAN.md).
+
 ## MCP tools
 
 `POST /api/mcp` offers read-only tools to Claude and other MCP clients. In
@@ -196,6 +201,10 @@ trades at random times in the same direction averaged -0.14R. That is not an edg
 A cost filter, a sideways-market filter, entry after a retest and four other entry
 rules on 1h and 4h were tested on later data they were not chosen on. None passed.
 The method and numbers are in [docs/KAJIAN-STRATEGI.md](docs/KAJIAN-STRATEGI.md).
+
+On 100 pairs from June 2024 to December 2026 the same rules averaged -0.04R on 1h (2,508 trades). On 4h they were
+positive in every part, and made +0.13R over 303 trades from 2021 to 2024, but missed the proof set beforehand
+(93.5% belief, 95% needed). No indicator combination, parameter value or market regime did better on data that did not choose it.
 
 The graded opportunities give about 46 times as many ideas and lose money too. On 99,298 trades of 50 pairs from periods
 not used to set them, after costs, they averaged -0.079R (strict rules, same periods: -0.126R). A averaged -0.037R,
@@ -222,6 +231,8 @@ crypto only. M15 had the weakest result of the three timeframes there too.
 | `src/lib/engine/replay.ts`, `chance.ts` | the backtest, and its comparison with random entry times |
 | `src/lib/agents/` | roles, fixed rules, Claude calls, debate, risk manager, strategist |
 | `src/lib/learning/` | reviews, patterns, validation, versions |
+| `src/lib/intel/` | market regimes, signal quality, exposure, the nine roles and their events, the Intelligence page's data |
+| `src/lib/research/` | statistics, the split of history, the search space, the judge and the research loop |
 | `src/lib/providers/` | Binance, Bybit, OKX, Bitget, Gate, Pionex and the switch between them |
 
 ## Tests
@@ -238,6 +249,8 @@ database in `.env`.
 | `npm run test:e2e` | a setup from panel to paper trade to review, vetoes, versions, lost data, reconnection, backup. Runs only on a database whose name ends in `_test`, and empties it |
 | `npm run test:coverage` | 150 pairs: choice, socket, reconnection, exchange change, three levels, what the page shows. On recorded data, part of `npm test` |
 | `npm run test:continuous` | nine scans of 150 pairs with a socket, REST and delisting fault, on a simulated clock. Same database rule as `test:e2e` |
+| `npm run test:intel` | regimes without look ahead, quality, exposure, statistics, judging, roles. Part of `npm test` |
+| `npm run test:research` | the research loop: restart, two processes, pause, faults, shadow test. Same database rule as `test:e2e` |
 | `npm run test:scanner` | a real scan |
 | `npm run test:integration` | real exchange data |
 

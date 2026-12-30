@@ -245,7 +245,7 @@ export function sanitizeSettingsPatch(input: unknown): { patch: SettingsPatch; r
     "scanConcurrency", "universeRefreshSeconds", "tickIntervalSeconds", "preferredTimeframe", "signalTimeframes",
     "emaPeriod", "atrPeriod", "minScore", "minRiskReward", "slAtrBuffer", "tpR", "maxAtrPctOfPrice", "minAtrPctOfPrice",
     "maxStopAtrMultiple", "minStopAtrMultiple", "maxHoldBars", "feeRatePct", "slippagePct", "fundingReservePct", "confluence", "backtestPeriodDays", "backtestEntryTf", "backtestConcurrency",
-    "scoreWeights", "opportunities", "maxSpreadPct", "risk", "agents", "learning", "asi", "macd", "smc", "alerts", "markets", "maxMove24hPct", "minListingDays", "trailAtr", "maxOpenPerSide",
+    "scoreWeights", "opportunities", "maxSpreadPct", "risk", "agents", "learning", "research", "asi", "macd", "smc", "alerts", "markets", "maxMove24hPct", "minListingDays", "trailAtr", "maxOpenPerSide",
   ]);
   for (const k of Object.keys(src)) {
     if (!known.has(k)) rejected.push(`unknown setting rejected: ${k}`);

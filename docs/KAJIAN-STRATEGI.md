@@ -127,3 +127,24 @@ Data: 50 pasangan (25 OKX, 25 Bitget), candle 15m, 1 Julai 2023 hingga 28 Disemb
 Pilihan pada CAL: masuk apabila harga melepasi candle isyarat (bukan pada harga tutup), kos paling tinggi 10% daripada risiko, wajaran 20/25/20/20/15, gred 75/66/58. Tiada wajaran lain yang jelas lebih baik, jadi wajaran cadangan dikekalkan. Tiada strategi yang cukup lemah untuk dimatikan. Strategi terbaik berubah mengikut tempoh: TREND +0.002R pada CAL, -0.143R pada OLD. Jadi jangan pilih strategi berdasarkan satu tempoh.
 
 Had: data Binance tidak dapat dicapai, jadi OKX dan Bitget digunakan. Tiada sejarah buku pesanan, funding sebenar atau bantahan panel. Pasangan dipilih daripada yang masih hidup sekarang. Semua data ini kini sudah dilihat; idea seterusnya perlukan ujian paper.
+
+# Kajian kelima: v6 pada 1h dan 4h, gabungan indikator, parameter dan regime
+
+**H1 tiada kelebihan. H4 positif dalam setiap bahagian yang diuji, tetapi belum melepasi syarat bukti yang ditulis lebih awal.** Strategi tidak diubah.
+
+Data: 100 pasangan OKX, 14 Jun 2024 hingga 29 Disember 2026, kos 0.19% setiap dagangan. 60% latihan, 20% pengesahan, 20% terakhir dibuka sekali sahaja.
+
+| Timeframe | Latihan | Pengesahan | Bahagian terakhir | Julat 95% bahagian terakhir | Masa rawak sama baik |
+| --- | --- | --- | --- | --- | --- |
+| H1 | -0.041R (1,535) | -0.116R (487) | +0.027R (473) | -0.12R hingga +0.20R | 23% |
+| H4 | +0.357R (231) | +0.124R (109) | +0.364R (109) | -0.14R hingga +0.75R | 13% |
+
+**Ujian tempoh lama H4** (74 pasangan, 1 Januari 2021 hingga 30 April 2024, satu hipotesis yang ditulis dahulu): 303 dagangan, +0.126R, julat -0.03R hingga +0.29R. Keyakinan 93.5% (perlu 95%), dan 3.5% masa rawak sama baik (paling banyak 5%). Satu daripada dua syarat gagal, jadi **tidak lulus**. Tempoh ini tidak digunakan dalam kajian ini, tetapi kajian awal projek yang memilih trailing stop 3 ATR menggunakan empat tahun candle 4h dan mungkin bertindih dengan sebahagiannya.
+
+- Short menyumbang hampir semua hasil H4: +0.25R (199) dalam tempoh lama dan +0.33R (408) dalam tempoh baharu. Long -0.11R (104) dan +0.11R (49). Pemerhatian ini dibuat selepas melihat data, jadi ia hipotesis sahaja.
+- 17 gabungan indikator: semua gabungan H1 rugi dalam latihan. Gabungan H4 terbaik (+0.069R latihan) menjadi -0.019R dalam pengesahan.
+- 47 titik parameter pada H1: tiada yang kekal positif dengan dagangan yang mencukupi. Bahagian terakhir tidak dibuka.
+- Tiada regime yang memerlukan tetapan sendiri. Skor tidak boleh dibaca sebagai peluang menang (tidak lebih baik daripada win rate keseluruhan).
+- Saiz universe: H1 10 pasangan +0.18R (273), 30 +0.03R (779), 50 -0.05R (1,273), 100 -0.04R (2,508). H4 30 +0.17R (143), 50 +0.21R (224), 100 +0.31R (457). 150 tidak diukur.
+
+Had: pasangan yang masih hidup sahaja, satu bursa, pasangan bergerak bersama, dan saiz universe ialah penerokaan.

@@ -16,6 +16,7 @@ import { applyPoint, around, asVersionParams, AXES, coarse, pointKey, pointProbl
 import { requiredBelief, splitPeriod, within } from "../src/lib/research/split";
 import { atCost, beats, believe, calibrate, metrics, monteCarlo, type T } from "../src/lib/research/stats";
 import { atOnce, comboKey, COMBOS, prepare, prepareInSteps, runCombo, runRules } from "../src/lib/research/variants";
+import { sanitizeSettingsPatch } from "../src/lib/settings-validator";
 import type { FeatureReading } from "../src/lib/indicators/features";
 
 let pass = 0, fail = 0;
@@ -207,6 +208,14 @@ section("Replay for research");
   check("done in steps or at once, the result is the same", JSON.stringify(runCombo(atOnce(prepareInSteps("T", "1h", all, {}, cfg)), ["SMC"], cfg)) === JSON.stringify(runCombo(full, ["SMC"], cfg)));
   const own = runRules("T", "1h", all, {}, cfg);
   check("the running rules can be replayed", Array.isArray(own.trades) && own.trades.every((t) => t.exit > t.at && Number.isFinite(t.r)));
+}
+
+section("Settings of research");
+{
+  const r = sanitizeSettingsPatch({ research: { enabled: true, pairs: 5_000, unitSeconds: 1, dutyPct: 900 }, opportunities: s.opportunities });
+  check("research and the opportunity switch can be saved", r.rejected.length === 0 && r.patch.research?.enabled === true && r.patch.opportunities?.enabled === true, r);
+  check("research stays inside its limits", (r.patch.research?.pairs ?? 999) <= 100 && (r.patch.research?.unitSeconds ?? 0) >= 15 && (r.patch.research?.dutyPct ?? 999) <= 100, r.patch.research);
+  check("it is off unless someone turns it on", DEFAULT_SETTINGS.research.enabled === false);
 }
 
 section("When to go back");

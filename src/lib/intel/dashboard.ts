@@ -116,10 +116,10 @@ export async function intelligence() {
         const c = CREW[id];
         const own = run.runs[id];
         const panel = c.panel.map((p) => agentActivity(p));
-        const lastAt = Math.max(own?.lastAt ?? 0, ...panel.map((p) => p.lastRunAt ?? 0)) || null;
+        const last = events.find((e) => (e.agents as string[]).includes(id));
+        const lastAt = Math.max(own?.lastAt ?? 0, last ? last.at.getTime() : 0, ...panel.map((p) => p.lastRunAt ?? 0)) || null;
         const error = own?.lastError ?? panel.find((p) => p.lastError)?.lastError ?? null;
         const task = own?.task ?? panel.find((p) => p.task)?.task ?? null;
-        const last = events.find((e) => (e.agents as string[])[0] === id);
         return {
           id, name: c.name, mission: c.mission, task, lastAt: lastAt ? new Date(lastAt).toISOString() : null, status: error ? "ERROR" : task ? "WORKING" : lastAt ? "READY" : "NOT_RUN", error,
           runs: own?.runs ?? 0, averageMs: own?.runs ? Math.round(own.ms / own.runs) : null, last: last ? { type: last.type, subject: last.subject, at: last.at } : null,

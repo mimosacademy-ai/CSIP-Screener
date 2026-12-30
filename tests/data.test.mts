@@ -111,6 +111,7 @@ console.log("The decision");
   check("being in the zone is never advice to go in", d({}).reason.includes("latihan sahaja"));
   check("the tested rules show their loss", evidenceMs("15m", "v6").includes("rugi purata 0.14 USDT") && evidenceEn("15m", "v6").includes("lost 0.14R"));
   check("anything else is called untested", evidenceMs("1h", "v6").includes("belum lulus") && evidenceEn("15m", "v6.2").includes("has not passed"));
+  check("longer candles show their own result, and only for the tested rules", evidenceEn("1h", "v6").includes("lost 0.04R") && evidenceEn("4h", "v6").includes("can still be chance") && evidenceEn("4h", "v6.1").includes("has not passed"));
   check("the evidence is about the rules in use", EVIDENCE.version === STRATEGY_VERSION, "New rules need a new test. Update evidence.ts.");
   check("a short record is called too early", trackRecord({ trades: 0, averageR: null }).includes("belum terbukti") && trackRecord({ trades: 5, averageR: 2 }).includes("Perlu sekurang-kurangnya 20"));
   check("a losing record is called losing", trackRecord({ trades: 40, averageR: -0.06 }).includes("rugi 0.06 USDT"));

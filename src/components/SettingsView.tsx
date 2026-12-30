@@ -178,7 +178,7 @@ export function SettingsView() {
               <Check key={t} label={t} checked={preset.signalTimeframes.includes(t)} onChange={(on) => setP({ signalTimeframes: (["15m", "1h", "4h"] as Timeframe[]).filter((x) => (x === t ? on : preset.signalTimeframes.includes(x))) })} />
             ))}
           </div>
-          <p className="text-note text-muted mt-1">15m is the main mode. Its backtests have been weaker than 1h, and neither has shown an edge.</p>
+          <p className="text-note text-muted mt-1">In tests 15m lost, 1h was about even before costs and lost after them, and 4h was the best. None has a proven edge.</p>
         </fieldset>
         <fieldset>
           <legend className="mb-2">
