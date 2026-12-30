@@ -9,7 +9,7 @@
 import { type AppSettings, type Direction, type Timeframe } from "@/lib/config";
 import { type CandleLike, closes, ema } from "@/lib/indicators/core";
 import { smcSeries } from "@/lib/indicators/smc";
-import { buildSeries, emaSideAt, evaluateConfluence, HTF_CONFIRMATION, HTF_CONTEXT, planFrom, readLeg, type ConfluenceResult } from "./confluence";
+import { buildSeries, emaSideAt, evaluateConfluence, HTF_CONFIRMATION, HTF_CONTEXT, planFrom, readLeg, type ConfluenceResult, type StrategySeries } from "./confluence";
 import { chanceDraws, mergeDraws, type ChanceDraws } from "./chance";
 import { regimeOf, type Regime } from "./regime";
 import { NO_FLOW } from "./score";
@@ -115,7 +115,7 @@ export function htfSideLookup(candles: CandleLike[], s: AppSettings): (ms: numbe
 }
 
 /** Side of EMA200 and SMC trend of a higher frame, as known at time `ms`. */
-function htfLookup(candles: CandleLike[], s: AppSettings) {
+export function htfLookup(candles: CandleLike[], s: AppSettings) {
   const side = htfSideLookup(candles, s);
   const trend = candles.length ? smcSeries(candles, { ...s.smc, emaLength: s.emaPeriod, tp1Atr: 1, tp2Atr: 2, tp3Atr: 3 }).marketTrend : [];
   let cursor = -1;
@@ -136,12 +136,13 @@ export type ReplayInput = {
   fromMs?: number;
   /** Skip the comparison with random entry times. */
   noChance?: boolean;
+  /** The indicators of these candles, when they are computed already. */
+  series?: StrategySeries;
 };
 
 export type ReplayResult = { trades: ReplayTrade[]; signals: number; unfilled: number; openAtEnd: number; funnel: FunnelStep[]; setups: ReplaySetup[]; chance?: ChanceDraws | null };
 
-export function replay({ symbol, tf, candles, htf, settings: s, fromMs = 0, noChance }: ReplayInput): ReplayResult {
-  const series = buildSeries(candles, s);
+export function replay({ symbol, tf, candles, htf, settings: s, fromMs = 0, noChance, series = buildSeries(candles, s) }: ReplayInput): ReplayResult {
   const frames = HTF_CONTEXT[tf].map((t) => ({ tf: t, at: htfLookup(htf[t] ?? [], s) }));
   const cost = roundTripCostPct(s);
   const trades: ReplayTrade[] = [];

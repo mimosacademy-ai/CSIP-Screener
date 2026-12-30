@@ -16,7 +16,8 @@ import type { CandleLike } from "@/lib/indicators/core";
 import { formingCandle } from "@/lib/stream/candleStream";
 import { livePriceOn } from "@/lib/stream/priceHub";
 import { getCandles, latestClosedOpenTime } from "./candles";
-import { HTF_CONTEXT } from "./confluence";
+import { buildSeries, HTF_CONTEXT, type StrategySeries } from "./confluence";
+import { keepOpportunities, type KeptOpportunity, readOpportunities } from "./opportunityFeed";
 import { activePresetId } from "./presets";
 import { replay, type ReplaySetup } from "./replay";
 import { roundTripCostPct, stepTrade, type TradeState } from "./trade";
@@ -28,7 +29,7 @@ const WINDOW_MS = RECENT_HOURS * 3_600_000;
 export const setupId = (row: { exchange: string; symbol: string }, tf: Timeframe, direction: Direction, anchorMs: number | null) => `${row.exchange}-${row.symbol}-${tf}-${direction}-${activePresetId()}-${anchorMs}`;
 
 /** Setups confirmed in the last 24 hours before `now`, by the same rules as a live scan. */
-export function recentSetups(input: { symbol: string; tf: Timeframe; candles: CandleLike[]; htf: Partial<Record<Timeframe, CandleLike[]>>; settings: AppSettings; now: number }): ReplaySetup[] {
+export function recentSetups(input: { symbol: string; tf: Timeframe; candles: CandleLike[]; htf: Partial<Record<Timeframe, CandleLike[]>>; settings: AppSettings; now: number; series?: StrategySeries }): ReplaySetup[] {
   const from = input.now - WINDOW_MS;
   // Read from a day earlier, so that a trade or a used SMC signal from before the window blocks the same ones it blocked then.
   return replay({ ...input, fromMs: from - WINDOW_MS, noChance: true }).setups.filter((s) => s.plan.confirmedMs >= from);
@@ -57,22 +58,31 @@ export async function renewRecent(rows: RecentRow[], tfs: Timeframe[], settings:
   st.busy = true;
   try {
     const list: Kept[] = [];
+    const opportunities: KeptOpportunity[] = [];
     let unread = 0;
     for (const row of rows) {
       for (const tf of tfs) {
         try {
-          const read = (t: Timeframe) => getCandles(row.symbol, t, settings.candlesPerTimeframe[t]);
+          const read = async (t: Timeframe) => {
+            const r = await getCandles(row.symbol, t, settings.candlesPerTimeframe[t]);
+            // The exchange may change while this runs. A setup is never read from the candles of two.
+            if (r.provider !== row.exchange) throw new Error("the exchange changed");
+            if (r.stale || r.gaps > 0) throw new Error("candles are missing");
+            return r;
+          };
           const own = await read(tf);
-          if (own.stale || own.gaps > 0) throw new Error("candles are missing");
           const htf: Partial<Record<Timeframe, CandleLike[]>> = {};
           for (const t of HTF_CONTEXT[tf]) htf[t] = (await read(t)).candles;
-          for (const s of recentSetups({ symbol: row.symbol, tf, candles: own.candles, htf, settings, now })) list.push({ ...s, ...row, tf, id: setupId(row, tf, s.plan.direction, s.anchorMs) });
+          const series = buildSeries(own.candles, settings);
+          if (!row.hold) opportunities.push(...readOpportunities(row, tf, own.candles, htf, settings, now, series));
+          for (const s of recentSetups({ symbol: row.symbol, tf, candles: own.candles, htf, settings, now, series })) list.push({ ...s, ...row, tf, id: setupId(row, tf, s.plan.direction, s.anchorMs) });
         } catch {
           unread++;
         }
         await new Promise((r) => setTimeout(r, 5)); // prices, visitors and the host's health check go first
       }
     }
+    keepOpportunities({ at: Date.now(), pairs: rows.length, onHold: rows.filter((r) => r.hold).length, unread, list: opportunities }, settings);
     Object.assign(st, { key, at: Date.now(), pairs: rows.length, unread, costPct: roundTripCostPct(settings), list });
   } catch (err) {
     log("warn", "recent-setups", { error: (err as Error).message });

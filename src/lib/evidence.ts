@@ -38,3 +38,6 @@ export function evidenceEn(timeframe: string, version: string): string {
     ? `Unproven: lost ${cents}R per trade on average over ${EVIDENCE.trades.toLocaleString("en-US")} past trades. For practice only.`
     : "Unproven: this version or timeframe has not passed a test. For practice only.";
 }
+
+/** The graded opportunities (engine/opportunity.ts), measured apart from the strict signals. */
+export const OPPORTUNITY_EVIDENCE = { trades: 99_298, averageR: -0.079, grades: { A: -0.037, B: -0.074, C: -0.089 }, from: "2023-07-01", to: "2026-12-28" } as const;

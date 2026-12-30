@@ -1,0 +1,335 @@
+/**
+ * Weighted opportunity detection. Pure: closed candles in, graded opportunities out.
+ *
+ * The strict strategy (confluence.ts) needs every condition at once. Here each of ten strategies can start an
+ * opportunity by itself, for longs and shorts apart, and everything else is evidence that adds to or takes away
+ * from a score. Only four things still refuse one: too few candles, volatility outside the band, a stop further
+ * away than the limit, and costs that eat too much of the risk.
+ *
+ *   detector fires on a closed candle -> levels and hard checks -> five weighted parts -> grade A, B or C
+ *
+ * A grade says how much of the evidence agrees. It is not a chance of winning.
+ */
+import { TF_MS, type AppSettings, type Direction, type OpportunityStrategy, type Timeframe } from "@/lib/config";
+import { asiSide } from "@/lib/indicators/asi";
+import { type CandleLike, isNum } from "@/lib/indicators/core";
+import { buildSeries, emaSideAt, HTF_CONTEXT, type HtfSide, type StrategySeries } from "./confluence";
+import { type FunnelStep, htfLookup, type ReplayResult, type ReplayTrade } from "./replay";
+import { regimeOf } from "./regime";
+import { readFeatures } from "@/lib/indicators/features";
+import { grossRiskReward, levelProblem, netRiskReward, newTrade, roundTripCostPct, stepTrade, type PriceBar, type TradePlan, type TradeState } from "./trade";
+
+export type OpportunityKind = "TREND_FOLLOWING" | "PULLBACK" | "MOMENTUM_BREAKOUT" | "EARLY_REVERSAL" | "COUNTER_TREND";
+export type Grade = "A" | "B" | "C";
+export type PartKey = keyof AppSettings["opportunities"]["weights"];
+/** `value` runs from 0 to 1. A reading that does not exist counts half and is named in `missing`. */
+export type OpportunityPart = { key: PartKey; weight: number; value: number };
+
+export type Opportunity = {
+  direction: Direction;
+  /** The strategy that started it, then any others that fired on the same candle. They are one opportunity, not several. */
+  strategies: OpportunityStrategy[];
+  kind: OpportunityKind;
+  score: number;
+  grade: Grade;
+  parts: OpportunityPart[];
+  supports: string[];
+  against: string[];
+  missing: string[];
+  htf: HtfSide[];
+  /** Price that has to trade before there is an entry. */
+  trigger: number;
+  plan: TradePlan;
+  rr: number;
+  netRr: number;
+  stopAtr: number;
+  /** Fees, slippage and funding as a share of the money at risk. */
+  costShare: number;
+  atrPct: number;
+};
+
+const BREAK_BARS = 20;
+const SQUEEZE_BARS = 100;
+/** Order matters: when several fire on one candle the first one names the opportunity. */
+const ORDER: OpportunityStrategy[] = ["STRUCTURE_SHIFT", "BREAKOUT", "VOLATILITY", "PULLBACK", "SR_REACTION", "TREND", "EARLY_REVERSAL", "EMA_TREND", "MACD_SHIFT", "RSI_RECOVERY"];
+const REVERSALS: OpportunityStrategy[] = ["STRUCTURE_SHIFT", "SR_REACTION", "EARLY_REVERSAL", "RSI_RECOVERY"];
+
+type At = { s: StrategySeries; i: number; sign: 1 | -1 };
+
+/** Highest high (or lowest low) of the `n` candles before bar i. NaN until there are enough. */
+function extreme(c: CandleLike[], i: number, n: number, sign: number): number {
+  if (i < n) return NaN;
+  let v = sign > 0 ? -Infinity : Infinity;
+  for (let k = i - n; k < i; k++) v = sign > 0 ? Math.max(v, c[k].high) : Math.min(v, c[k].low);
+  return v;
+}
+/** Has `value` moved from the other side of `level` to this one on bar i? */
+const crossed = (sign: number, before: number, now: number, level = 0) => isNum(before) && isNum(now) && sign * (before - level) <= 0 && sign * (now - level) > 0;
+
+/** Was the band width of the candle before among the narrowest fifth of the last hundred? */
+function squeezed(s: StrategySeries, i: number): boolean {
+  const f = s.features;
+  const width = (k: number) => (f.bbUpper[k] - f.bbLower[k]) / f.bbMid[k];
+  const w = width(i - 1);
+  if (i - 1 < SQUEEZE_BARS || !isNum(w)) return false;
+  let below = 0;
+  for (let k = i - 1 - SQUEEZE_BARS; k < i - 1; k++) if (width(k) < w) below++;
+  return below / SQUEEZE_BARS <= 0.2;
+}
+
+/** One rule per strategy. Each asks for an event on bar i, so a state that lasts does not fire again and again. */
+const DETECT: Record<OpportunityStrategy, (a: At) => boolean> = {
+  TREND: ({ s, i, sign }) => (sign > 0 ? s.smc.bullBOS[i] && !s.smc.bullCHoCH[i] : s.smc.bearBOS[i] && !s.smc.bearCHoCH[i]),
+  STRUCTURE_SHIFT: ({ s, i, sign }) => (sign > 0 ? s.smc.bullCHoCH : s.smc.bearCHoCH)[i],
+  BREAKOUT: ({ s, i, sign }) => {
+    const c = s.candles;
+    const beyond = (k: number) => sign * (c[k].close - extreme(c, k, BREAK_BARS, sign)) > 0;
+    return i > BREAK_BARS && s.features.relVolume[i] >= 1.5 && beyond(i) && !beyond(i - 1);
+  },
+  VOLATILITY: ({ s, i, sign }) => {
+    const c = s.candles[i];
+    const band = (sign > 0 ? s.features.bbUpper : s.features.bbLower)[i];
+    return isNum(band) && sign * (c.close - band) > 0 && c.high - c.low >= 1.5 * s.atr[i - 1] && squeezed(s, i);
+  },
+  PULLBACK: ({ s, i, sign }) => {
+    const { ema20, ema50, ema200 } = s.features;
+    const c = s.candles;
+    if (!(sign * (ema20[i] - ema50[i]) > 0 && sign * (c[i].close - ema200[i]) > 0)) return false;
+    const dip = sign > 0 ? Math.min(c[i].low, c[i - 1].low) : Math.max(c[i].high, c[i - 1].high);
+    return sign * (c[i - 1].close - ema20[i - 1]) <= 0 && sign * (c[i].close - ema20[i]) > 0 && sign * (c[i].close - c[i].open) > 0 && sign * (dip - ema50[i]) > -0.5 * s.atr[i];
+  },
+  EARLY_REVERSAL: ({ s, i, sign }) => (sign > 0 ? s.vmc.buySignal[i] || s.vmc.buySignalDiv[i] : s.vmc.sellSignal[i] || s.vmc.sellSignalDiv[i]),
+  EMA_TREND: ({ s, i, sign }) => {
+    const { ema20, ema50, ema200 } = s.features;
+    return crossed(sign, ema20[i - 1] - ema50[i - 1], ema20[i] - ema50[i]) && sign * (s.candles[i].close - ema200[i]) > 0;
+  },
+  // From the far side of zero, so it marks the end of a move against, not the middle of a move along.
+  MACD_SHIFT: ({ s, i, sign }) => crossed(sign, s.macd.hist[i - 1], s.macd.hist[i]) && sign * s.macd.macd[i] < 0 && sign * (s.vmc.wt1[i] - s.vmc.wt2[i]) > 0,
+  RSI_RECOVERY: ({ s, i, sign }) => crossed(sign, s.features.rsi[i - 1], s.features.rsi[i], sign > 0 ? 30 : 70),
+  SR_REACTION: ({ s, i, sign }) => (sign > 0 ? s.smc.bullSweep : s.smc.bearSweep)[i],
+};
+
+/** The strategies that fire on closed candle i, in one direction. */
+export function detect(s: StrategySeries, i: number, direction: Direction, cfg: AppSettings): OpportunityStrategy[] {
+  if (i < 2) return [];
+  const a: At = { s, i, sign: direction === "LONG" ? 1 : -1 };
+  return ORDER.filter((id) => cfg.opportunities.strategies[id] && DETECT[id](a));
+}
+
+/** Weighted mean of checks. Null means the reading does not exist. */
+type Check = [name: string, weight: number, got: boolean | number | null];
+
+/** How the evidence of bar i stands for one direction. The same readings for every strategy, so grades compare. */
+export function weigh(s: StrategySeries, i: number, direction: Direction, htf: HtfSide[], levels: { stopAtr: number; costShare: number }, cfg: AppSettings) {
+  const sign = direction === "LONG" ? 1 : -1;
+  const o = cfg.opportunities;
+  const f = readFeatures(s.features, s.candles, i);
+  const { smc, vmc, macd, asi } = s;
+  const bar = s.candles[i];
+  const supports: string[] = [], against: string[] = [], missing: string[] = [];
+  const mean = (checks: Check[]) => {
+    let got = 0, total = 0;
+    for (const [name, weight, v] of checks) {
+      total += weight;
+      if (v === null) {
+        missing.push(name);
+        got += weight / 2;
+        continue;
+      }
+      const share = Math.max(0, Math.min(1, Number(v)));
+      got += weight * share;
+      if (share >= 0.6) supports.push(name);
+      else if (share <= 0.4) against.push(name);
+    }
+    return got / total;
+  };
+  const side = (v: number) => (v === 0 || !isNum(v) ? null : v === sign);
+  const hist = macd.hist[i];
+  const span = bar.high - bar.low;
+  const late = f.stretchAtr === null ? null : sign * f.stretchAtr;
+  const vol = f.atrRank;
+  const value: Record<PartKey, number> = {
+    htf: mean(htf.flatMap((h): Check[] => {
+      const w = h.tf === "1d" ? 1 : 2;
+      return [[`${h.tf} side of EMA200`, 1.2 * w, side(h.side)], [`${h.tf} structure`, 0.8 * w, side(h.trend ?? 0)]];
+    })),
+    structure: mean([
+      ["structure", 3, side(smc.marketTrend[i])],
+      ["swings", 2, f.swing === "UNKNOWN" ? null : f.swing === "MIXED" ? 0.5 : (f.swing === "HH_HL") === sign > 0],
+      ["liquidity sweep", 2, (sign > 0 ? smc.bullSweepActive : smc.bearSweepActive)[i]],
+      ["fair value gap", 1.5, (sign > 0 ? smc.bullFvgRecent : smc.bearFvgRecent)[i]],
+      ["EMA200", 1.5, side(emaSideAt(s, i, cfg.confluence.emaWarmupBars))],
+    ]),
+    // MACD, WaveTrend, RSI and ASI all follow the same closes, so together they are one part and never four.
+    momentum: mean([
+      ["MACD", 3.5, !isNum(hist) ? null : sign * hist > 0 ? 1 : sign * (hist - macd.hist[i - 1]) > 0 ? 0.5 : 0],
+      ["WaveTrend", 3.5, sign * (vmc.wt1[i] - vmc.wt2[i]) > 0],
+      ["RSI", 1.5, f.rsi === null ? null : sign > 0 ? f.rsi > 45 && f.rsi < 70 : f.rsi < 55 && f.rsi > 30],
+      ["ASI", 1.5, side(asiSide(asi.asi, asi.asiSmooth, i, cfg.asi))],
+    ]),
+    timing: mean([
+      ["distance from EMA20", 4, late === null ? null : late <= 1 ? 1 : late >= 3 ? 0 : (3 - late) / 2],
+      ["candle close", 3, span > 0 ? (sign > 0 ? bar.close - bar.low : bar.high - bar.close) / span : 0.5],
+      ["volume", 3, f.relVolume === null ? null : f.relVolume / 1.5],
+    ]),
+    risk: mean([
+      ["cost against risk", 5, 1 - levels.costShare / (2 * o.maxCostShare)],
+      ["stop distance", 3, 1 - Math.max(0, levels.stopAtr - o.minStopAtr) / (2 * Math.max(0.1, o.maxStopAtr - o.minStopAtr))],
+      ["volatility", 2, vol === null ? null : vol >= 0.95 ? 0 : 1],
+    ]),
+  };
+  const parts = (Object.keys(o.weights) as PartKey[]).map((key) => ({ key, weight: o.weights[key], value: value[key] }));
+  return { parts, supports, against, missing, score: Math.round(parts.reduce((a, p) => a + p.weight * p.value, 0)) };
+}
+
+/** A needs the higher timeframes and the structure behind it, whatever the total is. */
+export function gradeOf(score: number, parts: OpportunityPart[], cfg: AppSettings): Grade | null {
+  const { grades } = cfg.opportunities;
+  const v = (key: PartKey) => parts.find((p) => p.key === key)?.value ?? 0;
+  if (score >= grades.A && v("htf") >= 0.6 && v("structure") >= 0.5) return "A";
+  return score >= grades.B ? "B" : score >= grades.C ? "C" : null;
+}
+
+function kindOf(main: OpportunityStrategy, htfValue: number): OpportunityKind {
+  if (main === "BREAKOUT" || main === "VOLATILITY") return "MOMENTUM_BREAKOUT";
+  if (main === "PULLBACK") return "PULLBACK";
+  if (htfValue >= 0.5) return "TREND_FOLLOWING";
+  return REVERSALS.includes(main) ? "EARLY_REVERSAL" : "COUNTER_TREND";
+}
+
+export type Refusal = "Data" | "Volatility" | "Stop distance" | "Costs" | "Score";
+
+/** Levels, hard checks and grade for strategies that fired. A string says which check refused it. */
+export function assess(s: StrategySeries, i: number, direction: Direction, strategies: OpportunityStrategy[], tf: Timeframe, htf: HtfSide[], cfg: AppSettings, triggerAt?: number): Opportunity | Refusal {
+  const o = cfg.opportunities;
+  const sign = direction === "LONG" ? 1 : -1;
+  const bar = s.candles[i];
+  const atr = s.atr[i];
+  if (i + 1 < cfg.confluence.emaWarmupBars || !isNum(atr) || !(atr > 0) || !isNum(s.ema[i])) return "Data";
+  const atrPct = (atr / bar.close) * 100;
+  if (atrPct < cfg.minAtrPctOfPrice || atrPct > cfg.maxAtrPctOfPrice) return "Volatility";
+  // Entry only once price trades beyond the signal candle, so a candle that is not followed up costs nothing.
+  const waits = triggerAt !== undefined || o.entry === "BREAK";
+  const trigger = triggerAt ?? (waits ? (sign > 0 ? bar.high : bar.low) : bar.close);
+  const tol = o.entryToleranceAtr * atr;
+  const last = sign > 0 ? Math.min(bar.low, extreme(s.candles, i, o.stopLookback, -1)) : Math.max(bar.high, extreme(s.candles, i, o.stopLookback, 1));
+  const costPct = roundTripCostPct(cfg);
+  const cost = (trigger * costPct) / 100;
+  // Beyond the last extreme, and never so near that costs decide the trade.
+  const distance = Math.max(sign * (trigger - last) + o.stopBufferAtr * atr, o.minStopAtr * atr, cost / o.maxCostShare);
+  const stopAtr = distance / atr;
+  if (stopAtr > o.maxStopAtr) return cost / o.maxCostShare > o.maxStopAtr * atr ? "Costs" : "Stop distance";
+  const stop = trigger - sign * distance;
+  const tp = o.tpR.map((m) => trigger + sign * distance * m) as [number, number, number];
+  if (levelProblem(direction, trigger, stop, tp)) return "Stop distance";
+  const costShare = cost / distance;
+  const w = weigh(s, i, direction, htf, { stopAtr, costShare }, cfg);
+  const grade = gradeOf(w.score, w.parts, cfg);
+  if (!grade) return "Score";
+  const confirmedMs = bar.closeTimeMs + 1;
+  const plan: TradePlan = {
+    direction, entry: trigger, stop, tp, confirmedMs,
+    zoneLow: waits && sign > 0 ? trigger : trigger - tol,
+    zoneHigh: waits && sign < 0 ? trigger : trigger + tol,
+    entryExpiresMs: confirmedMs + o.validityCandles * TF_MS[tf],
+    maxHoldMs: o.maxHoldBars * TF_MS[tf],
+    trail: o.trailAtr > 0 ? o.trailAtr * atr : null,
+  };
+  return {
+    direction, strategies, kind: kindOf(strategies[0], w.parts.find((p) => p.key === "htf")?.value ?? 0.5), score: w.score, grade, parts: w.parts,
+    supports: w.supports, against: w.against, missing: w.missing, htf, trigger, plan,
+    rr: grossRiskReward(trigger, stop, tp[2]) ?? 0, netRr: netRiskReward(trigger, stop, tp[2], costPct), stopAtr, costShare, atrPct,
+  };
+}
+
+export type FollowedOpportunity = Opportunity & { index: number; state: TradeState };
+export type OpportunityInput = { tf: Timeframe; candles: CandleLike[]; htf: Partial<Record<Timeframe, CandleLike[]>>; settings: AppSettings; fromMs?: number; series?: StrategySeries };
+export type OpportunityRun = { list: FollowedOpportunity[]; refused: Record<Refusal | "Cooldown", number>; fired: number; watching: Opportunity[] };
+
+export const barOf = (b: CandleLike): PriceBar => ({ openMs: b.openTimeMs, closeMs: b.closeTimeMs, open: b.open, high: b.high, low: b.low, close: b.close });
+
+/**
+ * Finds every opportunity in a series and follows each to where it stands on the last candle. The live list and the
+ * backtest both come from here. A bar uses its own and earlier candles only, higher timeframes count once they have
+ * closed, and an entry is possible from the next candle on.
+ */
+export function findOpportunities({ tf, candles, htf, settings: s, fromMs = 0, series = buildSeries(candles, s) }: OpportunityInput): OpportunityRun {
+  const o = s.opportunities;
+  const frames = HTF_CONTEXT[tf].map((t) => ({ tf: t, at: htfLookup(htf[t] ?? [], s) }));
+  const context = (i: number): HtfSide[] => frames.map((x) => ({ tf: x.tf, ...x.at(candles[i].closeTimeMs) }));
+  const cost = roundTripCostPct(s);
+  const run: OpportunityRun = { list: [], refused: { Data: 0, Volatility: 0, "Stop distance": 0, Costs: 0, Score: 0, Cooldown: 0 }, fired: 0, watching: [] };
+  // Longs and shorts are found apart: one never hides the other.
+  const freeFrom: Record<Direction, number> = { LONG: 0, SHORT: 0 };
+  for (let i = 2; i < candles.length; i++) {
+    if (candles[i].openTimeMs < fromMs) continue;
+    let ctx: HtfSide[] | null = null;
+    for (const direction of ["LONG", "SHORT"] as const) {
+      const strategies = detect(series, i, direction, s);
+      if (!strategies.length) continue;
+      run.fired++;
+      if (i < freeFrom[direction]) {
+        run.refused.Cooldown++;
+        continue;
+      }
+      const found = assess(series, i, direction, strategies, tf, (ctx ??= context(i)), s);
+      if (typeof found === "string") {
+        run.refused[found]++;
+        continue;
+      }
+      const turned = direction === "LONG" ? series.smc.bearCHoCH : series.smc.bullCHoCH;
+      let state = newTrade();
+      let j = i;
+      while (state.phase !== "CLOSED" && j + 1 < candles.length) {
+        state = stepTrade(found.plan, state, barOf(candles[++j]), cost);
+        if (state.phase === "PENDING" && turned[j]) state = { ...state, phase: "CLOSED", status: "INVALIDATED", closedMs: candles[j].closeTimeMs };
+      }
+      // While it waits or runs there is no second one on the same side; after it ends, a short pause.
+      freeFrom[direction] = state.phase === "CLOSED" ? Math.max(j, i + o.cooldownCandles) : candles.length;
+      run.list.push({ ...found, index: i, state });
+    }
+  }
+  const last = candles.length - 1;
+  if (last >= 2) for (const direction of ["LONG", "SHORT"] as const) {
+    if (freeFrom[direction] > last) continue;
+    const next = forming(series, last, direction, s);
+    if (!next) continue;
+    const found = assess(series, last, direction, [next.strategy], tf, context(last), s, next.trigger);
+    if (typeof found !== "string") run.watching.push(found);
+  }
+  return run;
+}
+
+/** Something that has not happened yet: price just under a break, or resting in a trend. The trigger is where it would start. */
+function forming(s: StrategySeries, i: number, direction: Direction, cfg: AppSettings): { strategy: OpportunityStrategy; trigger: number } | null {
+  if (detect(s, i, direction, cfg).length) return null;
+  const sign = direction === "LONG" ? 1 : -1;
+  const { ema20, ema50, ema200 } = s.features;
+  const { close } = s.candles[i];
+  const atr = s.atr[i];
+  const on = cfg.opportunities.strategies;
+  if (!(sign * (ema20[i] - ema50[i]) > 0 && sign * (close - ema200[i]) > 0)) return null;
+  if (on.PULLBACK && sign * (close - ema20[i]) < 0 && sign * (close - ema50[i]) > 0) return { strategy: "PULLBACK", trigger: ema20[i] };
+  const edge = extreme(s.candles, i + 1, BREAK_BARS, sign);
+  const left = sign * (edge - close);
+  return on.BREAKOUT && left > 0 && left <= 0.75 * atr ? { strategy: "BREAKOUT", trigger: edge } : null;
+}
+
+/** The same shape the strict replay returns, so both are measured by the same code (replay.ts, summarize). */
+export function asReplay(run: OpportunityRun, symbol: string, series: StrategySeries): ReplayResult {
+  const trades: ReplayTrade[] = [];
+  let unfilled = 0, openAtEnd = 0;
+  for (const x of run.list) {
+    const { plan, state: st } = x;
+    if (st.phase !== "CLOSED") openAtEnd++;
+    else if (st.fill === null || st.r === null) unfilled++;
+    else trades.push({
+      symbol, direction: x.direction, signalMs: plan.confirmedMs, entryMs: st.filledMs as number, exitMs: st.closedMs as number,
+      entry: st.fill, stop: plan.stop, tp: plan.tp, exit: st.exit as number, status: st.status, tpHit: st.tpHit, r: st.r, mfe: st.mfe, mae: st.mae, score: x.score,
+      holdBars: Math.round(((st.closedMs as number) - plan.confirmedMs) / (series.candles[1].openTimeMs - series.candles[0].openTimeMs)), ambiguous: st.ambiguous,
+      regime: regimeOf(readFeatures(series.features, series.candles, x.index)),
+    });
+  }
+  const funnel: FunnelStep[] = [{ name: "A strategy fired", count: run.fired }, { name: "Passed the checks", count: run.list.length }];
+  return { trades, signals: run.list.length, unfilled, openAtEnd, funnel, setups: [] };
+}

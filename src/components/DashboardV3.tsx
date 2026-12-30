@@ -18,6 +18,7 @@ import { CoveragePanel } from "./CoveragePanel";
 import { Dossier } from "./Dossier";
 import { MarketOverview } from "./MarketOverview";
 import { RankedSignals } from "./RankedSignals";
+import { Opportunities } from "./Opportunities";
 import { RecentSetups } from "./RecentSetups";
 import { SetupLists } from "./SetupLists";
 import { SignalCards } from "./SignalCards";
@@ -181,6 +182,8 @@ export function DashboardV3() {
       <MarketOverview />
       <CoveragePanel data={coverage.data} error={coverage.error} at={coverage.at} />
       <SignalCards onOpen={setSelected} scan={progress} />
+      <Opportunities lang="en" />
+
       <RecentSetups lang="en" />
       <SetupLists data={setups.data} error={setups.error} at={setups.at} />
 

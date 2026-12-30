@@ -40,6 +40,9 @@ export const OPEN_SIGNAL_STATUSES: string[] = [
 export const ENTRY_TIMEFRAMES: Timeframe[] = ["5m", "15m", "1h", "4h"];
 
 export type Direction = "LONG" | "SHORT";
+/** What can start an opportunity. The rules are in engine/opportunity.ts. */
+export const OPPORTUNITY_STRATEGIES = ["TREND", "BREAKOUT", "PULLBACK", "EARLY_REVERSAL", "STRUCTURE_SHIFT", "EMA_TREND", "MACD_SHIFT", "RSI_RECOVERY", "SR_REACTION", "VOLATILITY"] as const;
+export type OpportunityStrategy = (typeof OPPORTUNITY_STRATEGIES)[number];
 /** Raise to give stored settings the new defaults listed in settings.ts, once. */
 export const SETTINGS_REVISION = 3;
 
@@ -164,6 +167,34 @@ export const DEFAULT_SETTINGS = {
 
   /** The six parts of the rule score (must sum to 100). */
   scoreWeights: { mtf: 20, structure: 20, momentum: 15, flow: 15, entry: 15, risk: 15 },
+
+  /**
+   * The graded opportunities beside the strict signals: any one strategy may start one, and the rest is weighed.
+   * They are shown and followed, never sent to the agent panel or the paper account.
+   */
+  opportunities: {
+    /** Points of each part (must sum to 100). */
+    weights: { htf: 20, structure: 25, momentum: 20, timing: 20, risk: 15 },
+    /** Lowest score of each grade. */
+    grades: { A: 75, B: 66, C: 58 },
+    strategies: Object.fromEntries(OPPORTUNITY_STRATEGIES.map((k) => [k, true])) as Record<OpportunityStrategy, boolean>,
+    /** BREAK: enter once price trades beyond the signal candle. CLOSE: enter around its close. */
+    entry: "BREAK" as "BREAK" | "CLOSE",
+    entryToleranceAtr: 0.25,
+    /** Candles an opportunity waits for its entry. */
+    validityCandles: 4,
+    /** Candles from one opportunity to the next on the same pair and side. */
+    cooldownCandles: 4,
+    stopLookback: 8,
+    stopBufferAtr: 0.25,
+    minStopAtr: 1.5,
+    maxStopAtr: 5,
+    /** Highest share of the risk that costs may take. The stop is widened to meet it, up to maxStopAtr. */
+    maxCostShare: 0.1,
+    tpR: [1, 2, 3] as [number, number, number],
+    trailAtr: 3,
+    maxHoldBars: 96,
+  },
 
   /** Paper account and the risk manager's hard limits. Nothing here places an order. */
   risk: {
