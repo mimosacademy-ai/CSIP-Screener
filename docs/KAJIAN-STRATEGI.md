@@ -54,3 +54,40 @@ Data: candle 1h OKX dari 2021 hingga 28 Disember 2026, 60 pasangan yang paling l
 Untung kecil pada logik trend 4h tidak dapat dibezakan daripada nasib. Koin yang sudah dikeluarkan daripada OKX tiada dalam data. Data ini sudah dilihat, jadi idea seterusnya perlukan data baharu atau ujian paper.
 
 Angka yang dipaparkan dalam aplikasi datang daripada `src/lib/evidence.ts`. Kemas kini fail itu hanya dengan keputusan ujian yang lebih baharu.
+
+# Kajian ketiga: tiga sistem contoh
+
+Soalan: adakah idea masuk, keluar atau tapisan daripada Consensus v6.0, HighConviction v7.5 dan GridBot V5 memberi lebih banyak isyarat, isyarat yang lebih baik, atau kedua-duanya?
+
+**Tiada satu pun untung selepas kos.** Strategi tidak diubah. Satu idea sahaja diambil, dan ia bukan peraturan masuk: melihat semula candle yang sudah tutup, supaya setup yang muncul semasa pelayan tidur tidak hilang (`src/lib/engine/recent.ts`).
+
+Data: 50 pasangan (25 OKX daripada kajian pertama, 25 Bitget yang belum pernah digunakan), candle 15m, 1 Januari 2025 hingga 28 Disember 2026. Kos 0.19% setiap dagangan. Peraturan ujian ditulis sebelum keputusan dilihat. Pilihan dibuat pada 70% pertama; jadual ini ialah 30% terakhir, yang dilihat sekali sahaja. Julat 95% datang daripada sampel semula mingguan.
+
+| Sistem | Isyarat sehari bagi 150 pasangan | Dagangan | Menang di TP1 | Purata selepas kos | Julat 95% |
+| --- | --- | --- | --- | --- | --- |
+| Sistem kita (v6) | 12 | 769 | 48% | -0.183R | -0.31R hingga -0.07R |
+| Consensus v6.0 | 429 | 23,065 | 64% | -0.157R | -0.19R hingga -0.13R |
+| HighConviction v7.5 | 121 | 6,316 | 73% | -0.161R | -0.20R hingga -0.13R |
+| GridBot V5, A+ pada 1h | 4 | 274 | 23% | -0.439R | -0.65R hingga -0.22R |
+| GridBot V5, B ke atas pada 1h | 58 | 3,909 | 34% | -0.137R | -0.24R hingga -0.04R |
+| GridBot V5, B ke atas pada 15m | 108 | 8,043 | 37% | -0.122R | -0.20R hingga -0.04R |
+
+| Satu perubahan | Isyarat sehari | Purata selepas kos | Lebih baik daripada sekarang? |
+| --- | --- | --- | --- |
+| Kita + trend 1h sahaja, tidak perlu 4h | 16 | -0.184R | Tidak |
+| Kita + masuk selepas harga berundur 0.55 ATR | 12 | -0.273R | Tidak, lebih teruk |
+| Kita + trend 1h + masuk berundur | 16 | -0.257R | Tidak, lebih teruk |
+| Kita + stop dan sasaran v6.0 | 12 | -0.191R | Tidak |
+| Kita + stop dan sasaran v7.5 | 12 | -0.130R | Tidak pasti |
+| Kita + ADX 18 | 7 | -0.196R | Tidak |
+| Kita + ADX 32 | 0.5 | -0.251R | Tidak; hanya 33 dagangan |
+| Kita + tidak melawan trend kuat BTC | 11 | -0.164R | Sedikit, masih rugi |
+| v6.0 + stop dan keluar kita | 350 | -0.199R | Tidak |
+| v6.0 + kos paling tinggi 10% daripada risiko | 158 | -0.077R | Ya, masih rugi |
+| v6.0 pada candle 1h | 114 | -0.098R | Tidak pasti |
+
+Sebelum kos, hampir semuanya berada sekitar sifar. Kadar menang yang tinggi pada v7.5 datang daripada TP1 yang sangat dekat (0.30R): masuk pada masa rawak dengan jarak yang sama menang 75%. "Lebih baik" bermaksud lebih tinggi dalam sekurang-kurangnya 95% sampel semula. Dengan 16 perbandingan, satu atau dua boleh lulus secara kebetulan.
+
+Tapisan yang paling banyak menahan setup kita ialah jarak stop: 72% candle yang ada isyarat SMC gagal di situ. Kesan melonggarkannya tidak diuji secara berasingan.
+
+Had: data funding, buku pesanan dan bantahan agen tidak ada dalam sejarah. Pasangan dipilih daripada yang masih hidup sekarang. Data ini sudah dilihat, jadi idea seterusnya perlukan data baharu atau ujian paper.
