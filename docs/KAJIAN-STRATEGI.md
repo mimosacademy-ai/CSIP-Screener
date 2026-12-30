@@ -88,6 +88,6 @@ Data: 50 pasangan (25 OKX daripada kajian pertama, 25 Bitget yang belum pernah d
 
 Sebelum kos, hampir semuanya berada sekitar sifar. Kadar menang yang tinggi pada v7.5 datang daripada TP1 yang sangat dekat (0.30R): masuk pada masa rawak dengan jarak yang sama menang 75%. "Lebih baik" bermaksud lebih tinggi dalam sekurang-kurangnya 95% sampel semula. Dengan 16 perbandingan, satu atau dua boleh lulus secara kebetulan.
 
-Tapisan yang paling banyak menahan setup kita ialah jarak stop: 72% candle yang ada isyarat SMC gagal di situ. Kesan melonggarkannya tidak diuji secara berasingan.
+Tapisan yang paling banyak menahan setup kita ialah jarak stop: 74% candle yang ada isyarat SMC gagal di situ. Kesan melonggarkannya tidak diuji secara berasingan.
 
 Had: data funding, buku pesanan dan bantahan agen tidak ada dalam sejarah. Pasangan dipilih daripada yang masih hidup sekarang. Data ini sudah dilihat, jadi idea seterusnya perlukan data baharu atau ujian paper.
