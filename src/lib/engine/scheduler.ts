@@ -20,7 +20,6 @@ import { db } from "@/db";
 import { instruments, scanJobs, signals } from "@/db/schema";
 import { OPEN_SIGNAL_STATUSES } from "@/lib/config";
 import { isScanRunning, monitorEntryValidity, runV3Scan } from "./v3scanner";
-import { getEffectiveSettings } from "./presets";
 import { watchScans } from "./watch";
 
 import { log, recordHealth } from "@/lib/health";

@@ -92,10 +92,11 @@ export function answersOf(given: Given[], snap: Snapshot, ev: Evaluation, patter
       const pro = evidence.filter((e) => e.supports === direction).map((e) => e.meaning);
       const con = evidence.filter((e) => e.supports !== direction && e.supports !== "NEUTRAL").map((e) => e.meaning);
       const agreed = g.stance === direction;
+      const neutral = g.stance === "NEUTRAL";
       return {
         agent: g.agent as AgentId,
-        worked: !executed ? "Nothing was traded, so nothing was proved" : won ? (agreed ? "The direction it supported" : "The trade, against its view") : agreed ? "Nothing; the direction was wrong" : "Its doubt about this trade",
-        failed: !executed ? "The entry was never reached" : won ? (agreed ? "Nothing" : "Its objection") : agreed ? `Its ${g.confidence} confidence in ${direction.toLowerCase()}` : "Its objection was not enough to stop the trade",
+        worked: !executed ? "Nothing was traded, so nothing was proved" : won ? (agreed ? "The direction it supported" : neutral ? "The trade, on which it took no side" : "The trade, against its view") : agreed ? "Nothing; the direction was wrong" : neutral ? "Not taking a side" : "Its doubt about this trade",
+        failed: !executed ? "The entry was never reached" : won ? (agreed ? "Nothing" : neutral ? "It saw no direction in a trade that worked" : "Its objection") : agreed ? `Its ${g.confidence} confidence in ${direction.toLowerCase()}` : neutral ? "It gave no warning" : "Its objection was not enough to stop the trade",
         usefulEvidence: executed ? (won ? pro : con).slice(0, 3) : [],
         misleadingEvidence: executed ? (won ? con : pro).slice(0, 3) : [],
         regimeChanged, entryTiming, stopPlacement, betterFilter: filter,

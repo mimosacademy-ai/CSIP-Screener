@@ -203,7 +203,7 @@ Ujian: 393 unit, 60 hujung ke hujung, 146 scanner dan 21 integrasi langsung, sem
 
 ### Bukti konsep Cloudflare (terasing, tidak dideploy)
 
-`poc/cloudflare` menjalankan enjin indikator yang sama dalam satu Durable Object secara setempat, dengan data Pionex sebenar.
+(Kod ini telah dibuang daripada repo pada 30 Dis 2026; ia kekal dalam commit 97d2a97.) `poc/cloudflare` menjalankan enjin indikator yang sama dalam satu Durable Object secara setempat, dengan data Pionex sebenar.
 
 - 120 siri (30 pair, 4 timeframe) dimuatkan dalam 3 kali bangun, 0 kegagalan, kira-kira 1 saat setiap satu.
 - Pada jadual sebenar 5 minit, penutupan 05:00 dan 05:15 dikesan sendiri tanpa kegagalan (0.5 hingga 1.1 saat).

@@ -3,7 +3,7 @@
  * duplicate prevention, UTC normalisation, malformed-bar rejection and
  * in-progress-bar filtering (only CLOSED candles are ever used for analysis).
  */
-import { and, asc, desc, eq, gte, sql } from "drizzle-orm";
+import { and, desc, eq, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { candles as candlesTable } from "@/db/schema";
 import { TF_MS, type Timeframe } from "@/lib/config";
@@ -340,35 +340,6 @@ export async function getHistoricalCandles(
     }
   }
   return merged.slice(-bars);
-}
-
-export async function countCandles(symbol: string, tf: Timeframe, fromMs: number): Promise<number> {
-  const rows = await db
-    .select({ id: candlesTable.id })
-    .from(candlesTable)
-    .where(and(eq(candlesTable.symbol, symbol), eq(candlesTable.tf, tf), gte(candlesTable.openTimeMs, fromMs)));
-  return rows.length;
-}
-
-export async function earliestCandle(symbol: string, tf: Timeframe): Promise<Candle | null> {
-  const rows = await db
-    .select()
-    .from(candlesTable)
-    .where(and(eq(candlesTable.symbol, symbol), eq(candlesTable.tf, tf)))
-    .orderBy(asc(candlesTable.openTimeMs))
-    .limit(1);
-  return rows.length
-    ? {
-        openTimeMs: Number(rows[0].openTimeMs),
-        closeTimeMs: Number(rows[0].closeTimeMs),
-        open: rows[0].open,
-        high: rows[0].high,
-        low: rows[0].low,
-        close: rows[0].close,
-        volume: rows[0].volume,
-        turnover: rows[0].turnover,
-      }
-    : null;
 }
 
 /** Candles kept beyond what an analysis reads. Everything older can be read from the exchange again. */

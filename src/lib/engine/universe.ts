@@ -6,11 +6,10 @@
  * A pair with a wide spread, an extreme move or a recent listing keeps its place: it is
  * followed and analysed like any other, but it is on hold and cannot give a signal.
  */
-import { desc, eq, inArray, lt, notInArray, sql } from "drizzle-orm";
+import { desc, inArray, lt, notInArray, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { instruments } from "@/db/schema";
 import { getProvider } from "@/lib/providers";
-import { pooledMap } from "@/lib/providers/http";
 import type { AppSettings } from "@/lib/config";
 import { marketOf } from "@/lib/markets";
 import type { InstrumentInfo, Ticker } from "@/lib/providers/types";
@@ -209,17 +208,3 @@ export async function markHistoryOk(symbols: string[]) {
     .set({ historyOk: true, updatedAt: new Date() })
     .where(inArray(instruments.symbol, symbols));
 }
-
-export async function touchPrices(tickers: TickerForUpdate[]) {
-  if (!tickers.length) return;
-  for (const t of tickers) {
-    await db
-      .update(instruments)
-      .set({ lastPrice: t.lastPrice, priceChangePct24h: t.priceChangePct24h, updatedAt: new Date() })
-      .where(eq(instruments.symbol, t.symbol));
-  }
-}
-
-export type TickerForUpdate = { symbol: string; lastPrice: number; priceChangePct24h: number };
-
-export { pooledMap };

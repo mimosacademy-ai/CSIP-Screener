@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { getSettings, saveSettings, validateWeights } from "@/lib/settings";
 import { telegramConfigured } from "@/lib/engine/alerts";
+import { operatorProblem } from "@/lib/operator";
 import { sanitizeSettingsPatch } from "@/lib/settings-validator";
 
 export const dynamic = "force-dynamic";
@@ -15,6 +16,8 @@ export async function GET() {
  * merged into the engine configuration.
  */
 export async function PUT(req: Request) {
+  const problem = operatorProblem(req);
+  if (problem) return NextResponse.json({ error: problem.error }, { status: problem.status });
   let body: unknown;
   try {
     body = await req.json();

@@ -53,7 +53,7 @@ export function sanitizeSettingsPatch(input: unknown): { patch: SettingsPatch; r
     return true;
   };
 
-  if (allow("universeSize")) patch.universeSize = Math.round(num(src.universeSize, 10, 500, d.universeSize));
+  if (allow("universeSize")) patch.universeSize = Math.round(num(src.universeSize, 10, 300, d.universeSize));
   if (allow("minTurnover24hUsd")) patch.minTurnover24hUsd = num(src.minTurnover24hUsd, 0, 500_000_000, d.minTurnover24hUsd);
   if (allow("markets") && typeof src.markets === "object" && src.markets !== null) {
     const m = src.markets as Record<string, unknown>;

@@ -977,14 +977,12 @@ export async function scanProgress() {
   };
 }
 
-/** Currently processing tasks (pairs whose MTF computation is still running). */
+/** Pairs the scan in progress has not finished yet, most traded first. Empty between scans. */
 export async function processingSymbols(): Promise<string[]> {
-  const rows = await db
-    .select({ symbol: scanTasks.symbol })
-    .from(scanTasks)
-    .where(eq(scanTasks.status, "PROCESSING"))
-    .groupBy(scanTasks.symbol)
-    .limit(50);
+  if (!isScanRunning()) return [];
+  const [job] = await db.select({ id: scanJobs.id }).from(scanJobs).orderBy(desc(scanJobs.id)).limit(1);
+  if (!job) return [];
+  const rows = await db.select({ symbol: scanTasks.symbol }).from(scanTasks).where(and(eq(scanTasks.scanJobId, job.id), eq(scanTasks.status, "PENDING"))).groupBy(scanTasks.symbol).orderBy(sql`min(${scanTasks.rank})`).limit(50);
   return rows.map((r) => r.symbol);
 }
 

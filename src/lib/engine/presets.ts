@@ -5,6 +5,7 @@
 import { eq, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { tradingPresets } from "@/db/schema";
+import { log } from "@/lib/health";
 import { DEFAULT_SETTINGS, PRESETS, type PresetConfig, type PresetId, isPresetId } from "@/lib/config";
 
 const BUILTIN_IDS: PresetId[] = ["scalper", "intraday", "swing"];
@@ -140,8 +141,9 @@ export async function setActivePreset(id: PresetId | "custom", config?: Partial<
       tpR: next.tpR,
       ...(next.scoreWeights ? { scoreWeights: next.scoreWeights } : {}),
     });
-  } catch {
-    /* settings persistence is best-effort */
+  } catch (err) {
+    // The preset itself is stored and applies; only the copy in the settings is old.
+    log("warn", "preset-settings-not-saved", { error: (err as Error).message });
   }
   return next;
 }
