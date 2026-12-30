@@ -235,8 +235,8 @@ the numbers from `src/lib/evidence.ts`. The home page opens in a simple view in 
 "Penuh" shows the full dashboard, and "Belajar" explains the terms.
 
 A seventh study used the public Binance archive from January 2023 with delisted pairs included, and searched each timeframe
-on its own. **No change passed.** On H1 the best of 113 configurations made +0.061R on the past and lost 0.083R on the sealed half year,
-which is what the sealed half year is for. The rules therefore stay as they are.
+on its own. **None of 330 configurations passed.** The best on H1 made +0.061R on the past and lost 0.083R on the sealed half year; on M15 it was
++0.045R and then -0.191R, which is what the sealed half year is for. The rules therefore stay as they are.
 
 An earlier study on about 400 days of 1h and four years of 4h candles set the
 trailing stop (3 ATR after TP1), the limit of two signals per direction and
