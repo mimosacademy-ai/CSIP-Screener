@@ -1,8 +1,9 @@
-import { NextResponse } from "next/server";
-import { performance } from "@/lib/queries";
+import { NextResponse, type NextRequest } from "next/server";
+import { readFilter, signalResults } from "@/lib/engine/signalResults";
 
 export const dynamic = "force-dynamic";
 
-export async function GET() {
-  return NextResponse.json(await performance());
+/** Results of every signal. ?tf=15m|1h|4h and ?days=7|30 narrow it. */
+export async function GET(req: NextRequest) {
+  return NextResponse.json(await signalResults(readFilter(req.nextUrl.searchParams)));
 }

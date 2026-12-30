@@ -19,7 +19,7 @@ type Data = Json<Live>;
 type Row = Data["rows"][number];
 const SHOWN = 12;
 
-const STRATEGY: Record<Lang, Record<OpportunityStrategy, string>> = {
+export const STRATEGY: Record<Lang, Record<OpportunityStrategy, string>> = {
   ms: { TREND: "Sambungan trend", BREAKOUT: "Breakout momentum", PULLBACK: "Pullback dalam trend", EARLY_REVERSAL: "Pembalikan awal", STRUCTURE_SHIFT: "Struktur bertukar arah", EMA_TREND: "EMA 20 melintasi 50", MACD_SHIFT: "MACD bertukar arah", RSI_RECOVERY: "RSI pulih", SR_REACTION: "Tolakan di support atau resistance", VOLATILITY: "Volatiliti mengembang" },
   en: { TREND: "Trend continuation", BREAKOUT: "Momentum breakout", PULLBACK: "Pullback in a trend", EARLY_REVERSAL: "Early reversal", STRUCTURE_SHIFT: "Structure shift", EMA_TREND: "EMA 20 crosses 50", MACD_SHIFT: "MACD shift", RSI_RECOVERY: "RSI recovery", SR_REACTION: "Support or resistance reaction", VOLATILITY: "Volatility expansion" },
 };
@@ -65,7 +65,7 @@ function checkName(n: string, tf: Timeframe, lang: Lang): string {
   const text = lang === "en" ? n : (CHECK_MS[n] ?? n.replace("side of EMA200", "berbanding EMA200").replace("structure", "struktur"));
   return (text + own).replace(/\b(15m|1h|4h|1d)\b/, (t) => FRAME[t] ?? "1D");
 }
-const OUTCOME: Record<Lang, Record<string, string>> = {
+export const OUTCOME: Record<Lang, Record<string, string>> = {
   ms: { STOP_LOSS_HIT: "kena stop loss", CLOSED_TRAIL: "tamat selepas TP1", CLOSED_BE: "tamat pada harga masuk selepas TP1", TP3_HIT: "capai semua sasaran", CLOSED_TIME: "tamat tempoh pegangan", MISSED_ENTRY: "harga lari sebelum masuk" },
   en: { STOP_LOSS_HIT: "stop loss hit", CLOSED_TRAIL: "closed after TP1", CLOSED_BE: "closed at entry after TP1", TP3_HIT: "all targets hit", CLOSED_TIME: "held for the longest time", MISSED_ENTRY: "price left before entry" },
 };

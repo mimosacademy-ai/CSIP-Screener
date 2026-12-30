@@ -26,7 +26,8 @@
     "test:scanner": "tsx tests/v3.test.mts",
     "test:integration": "tsx tests/integration.test.mts",
     "test:intel": "tsx tests/intel.test.mts",
-    "test:research": "tsx tests/research.test.mts"
+    "test:research": "tsx tests/research.test.mts",
+    "test:ledger": "tsx tests/ledger.test.mts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.25.0",

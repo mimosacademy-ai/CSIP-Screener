@@ -796,3 +796,38 @@ export const agentEvents = pgTable(
   },
   (t) => [uniqueIndex("agent_events_key_idx").on(t.dedupeKey), index("agent_events_at_idx").on(t.at)],
 );
+
+/**
+ * Every graded signal the scanner found on M15, H1 and H4, and how it ended, whether or not anybody traded it.
+ * A row that has ended is never changed again, so a win rate cannot be improved afterwards by newer rules.
+ */
+export const signalLedger = pgTable(
+  "signal_ledger",
+  {
+    /** Pair, timeframe, side and candle. Not the exchange: after a change of exchange the same signal is not counted twice. */
+    id: text("id").primaryKey(),
+    exchange: text("exchange").notNull(),
+    symbol: text("symbol").notNull(),
+    tf: text("tf").notNull(),
+    direction: text("direction").notNull(),
+    grade: text("grade").notNull(),
+    score: integer("score").notNull(),
+    strategy: text("strategy").notNull(),
+    strategyVersion: text("strategy_version").notNull(),
+    confirmedAt: timestamp("confirmed_at", { withTimezone: true }).notNull(),
+    plan: jsonb("plan").notNull(),
+    state: jsonb("state").notNull(),
+    /** End of the last candle it was followed with. */
+    readTo: bigint("read_to", { mode: "number" }).notNull(),
+    costPct: doublePrecision("cost_pct").notNull(),
+    status: text("status").notNull(),
+    tpHit: integer("tp_hit").notNull().default(0),
+    /** Result after costs; null while it runs and for one that never filled. */
+    r: doublePrecision("r"),
+    closedAt: timestamp("closed_at", { withTimezone: true }),
+    /** First written more than one candle after it formed: the server slept, or had just been updated. */
+    late: boolean("late").notNull().default(false),
+    recordedAt: at("recorded_at"),
+  },
+  (t) => [index("signal_ledger_confirmed_idx").on(t.confirmedAt), index("signal_ledger_closed_idx").on(t.closedAt)],
+);

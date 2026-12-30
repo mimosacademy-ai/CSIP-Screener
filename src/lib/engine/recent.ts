@@ -16,7 +16,8 @@ import type { CandleLike } from "@/lib/indicators/core";
 import { livePriceOn } from "@/lib/stream/priceHub";
 import { getCandles, latestClosedOpenTime } from "./candles";
 import { buildSeries, ENTRY_FRAME, HTF_CONTEXT, type StrategySeries } from "./confluence";
-import { barsSince, keepOpportunities, type KeptOpportunity, readOpportunities } from "./opportunityFeed";
+import { barsSince, keepOpportunities, type ChartRead, readChart } from "./opportunityFeed";
+import { type Found, recordFound } from "./ledger";
 import { presetForTimeframe } from "./presets";
 import { replay, type ReplaySetup } from "./replay";
 import { roundTripCostPct, stepTrade, type TradeState } from "./trade";
@@ -46,7 +47,7 @@ export function standingOf(s: Pick<ReplaySetup, "plan"> & { state: TradeState },
 export type RecentRow = { symbol: string; exchange: string; hold: string | null };
 type Kept = ReplaySetup & RecentRow & { id: string; tf: Timeframe; readTo: number };
 /** What one chart gave at its newest closed candle. Kept until the next one closes, so H1 and H4 are not computed again every quarter. */
-type Reading = { key: string; hold: boolean; setups: Kept[]; opportunities: KeptOpportunity[] };
+type Reading = { key: string; hold: boolean; setups: Kept[]; opportunities: ChartRead };
 type State = { key: string; at: number; busy: boolean; pairs: number; unread: number; costPct: number; list: Kept[]; charts: Map<string, Reading> };
 const g = globalThis as typeof globalThis & { __recentSetups?: State };
 const state = () => (g.__recentSetups ??= { key: "", at: 0, busy: false, pairs: 0, unread: 0, costPct: 0, list: [], charts: new Map() });
@@ -90,7 +91,7 @@ export async function renewRecent(rows: RecentRow[], rules: RulesOf, now = Date.
           const readTo = own.candles[own.candles.length - 1].closeTimeMs + 1;
           charts.set(id, {
             key: wanted, hold: Boolean(row.hold),
-            opportunities: !row.hold && settings.opportunities.enabled ? readOpportunities(row, tf, own.candles, others, settings, now, series) : [],
+            opportunities: !row.hold && settings.opportunities.enabled ? readChart(row, tf, own.candles, others, settings, now, series) : { shown: [], found: [] },
             setups: recentSetups({ symbol: row.symbol, tf, candles: own.candles, htf: others, settings, now, series }).map((s) => ({ ...s, ...row, tf, readTo, id: setupId(row, tf, s.plan.direction, s.anchorMs) })),
           });
         } catch {
@@ -101,8 +102,9 @@ export async function renewRecent(rows: RecentRow[], rules: RulesOf, now = Date.
     }
     const all = [...charts.values()];
     const costPct = roundTripCostPct(frames[0].settings);
-    keepOpportunities({ at: Date.now(), pairs: rows.length, onHold: rows.filter((r) => r.hold).length, unread, costPct, frames: frames.map((f) => f.tf), list: all.flatMap((c) => c.opportunities) });
+    keepOpportunities({ at: Date.now(), pairs: rows.length, onHold: rows.filter((r) => r.hold).length, unread, costPct, frames: frames.map((f) => f.tf), list: all.flatMap((c) => c.opportunities.shown) });
     Object.assign(st, { key, at: Date.now(), pairs: rows.length, unread, costPct, charts, list: all.flatMap((c) => c.setups) });
+    await recordFound(all.flatMap((c): Found[] => c.opportunities.found), { exchange: rows[0].exchange, costPct, version: frames[0].settings.strategyVersion, limits: frames[0].settings.candlesPerTimeframe, now });
   } catch (err) {
     log("warn", "recent-setups", { error: (err as Error).message });
   } finally {

@@ -19,6 +19,7 @@ import { db } from "@/db";
 import { EXCHANGES } from "@/lib/config";
 import { aiToolAudit } from "@/db/schema";
 import { scanProgress, processingSymbols } from "@/lib/engine/v3scanner";
+import { signalResults } from "@/lib/engine/signalResults";
 import { ratingPerformance, signalHistory } from "@/lib/engine/analytics";
 import { listPresets, activePresetConfig } from "@/lib/engine/presets";
 import { getRegistry, getBinanceHealth, binanceTurnoverSource } from "@/lib/providers/registry";
@@ -222,7 +223,7 @@ export const MCP_TOOLS: McpToolSchema[] = [
   { name: "get_active_signals", title: "Active signals", description: "Published signals that are waiting for their entry or in an open paper trade, each with its validity recalculated from the live price.", readOnlyHint: true, destructiveHint: false, idempotentHint: true, inputSchema: { type: "object", properties: {} } },
   { name: "get_agent_consensus", title: "Agent consensus", description: "For one signal: what each of the agents concluded, its evidence, the risk manager's checks and the final decision with its reasons. Agreement is not a probability of profit.", readOnlyHint: true, destructiveHint: false, idempotentHint: true, inputSchema: { type: "object", properties: { signalId: { type: "string", description: "Exact signalId, from get_top_signals or get_active_signals." } }, required: ["signalId"] } },
   { name: "get_agent_debate", title: "Agent debate", description: "For one signal: the debate turns, positions and counterarguments, or a statement that no debate was needed.", readOnlyHint: true, destructiveHint: false, idempotentHint: true, inputSchema: { type: "object", properties: { signalId: { type: "string", description: "Exact signalId, from get_top_signals or get_active_signals." } }, required: ["signalId"] } },
-  { name: "get_signal_performance", title: "Paper performance", description: "Results of closed paper trades: win rate with its range, expectancy, profit factor, drawdown and duration, by pair, regime, rating and strategy version. There are no live trades.", readOnlyHint: true, destructiveHint: false, idempotentHint: true, inputSchema: { type: "object", properties: {} } },
+  { name: "get_signal_performance", title: "Signal performance", description: "allSignals: win rate, average result and profit factor of every signal the system gave on M15, H1 and H4, traded or not. The rest are results of closed paper trades: win rate with its range, expectancy, profit factor, drawdown and duration, by pair, regime, rating and strategy version. There are no live trades.", readOnlyHint: true, destructiveHint: false, idempotentHint: true, inputSchema: { type: "object", properties: {} } },
   { name: "get_strategy_versions", title: "Strategy versions", description: "The running strategy version, all others with their stage, and the history of changes.", readOnlyHint: true, destructiveHint: false, idempotentHint: true, inputSchema: { type: "object", properties: {} } },
   { name: "get_learning_reports", title: "Learning reports", description: "Post-trade reviews, recurring failure patterns, improvement proposals and their validation results.", readOnlyHint: true, destructiveHint: false, idempotentHint: true, inputSchema: { type: "object", properties: {} } },
   { name: "get_system_health", title: "System health", description: "Exchange connection, price stream, scanner, database, agents and recent health events.", readOnlyHint: true, destructiveHint: false, idempotentHint: true, inputSchema: { type: "object", properties: {} } },
@@ -267,7 +268,7 @@ const impls: Record<string, (args: Record<string, unknown>) => Promise<unknown>>
   },
   async get_signal_performance() {
     const { curve: _curve, ...rest } = await performance();
-    return rest;
+    return { allSignals: await signalResults({ tf: null, days: 0 }).then(({ recent: _r, daily: _d, ...x }) => x), ...rest };
   },
   async get_strategy_versions() {
     const { current, versions, events } = await learning();

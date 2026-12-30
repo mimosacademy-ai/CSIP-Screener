@@ -271,6 +271,7 @@ database in `.env`.
 | `npm run test:continuous` | nine scans of 150 pairs with a socket, REST and delisting fault, on a simulated clock. Same database rule as `test:e2e` |
 | `npm run test:intel` | regimes without look ahead, quality, exposure, statistics, judging, roles. Part of `npm test` |
 | `npm run test:research` | the research loop: restart, two processes, pause, faults, shadow test. Same database rule as `test:e2e` |
+| `npm run test:ledger` | the record of all signals and the figures of the Performance page. Same database rule as `test:e2e` |
 | `npm run test:scanner` | a real scan |
 | `npm run test:integration` | real exchange data |
 
@@ -279,6 +280,7 @@ database in `.env`.
 - **Awake only when used.** On a free plan nothing is scanned while the page is closed, so setups in that time are missed and Telegram stays silent. After waking, the first scan of 150 pairs takes about two minutes on 0.1 CPU, and until then the page says its results are old. For scanning around the clock use plans that do not sleep, for the app and for the database. Run one scanning copy; set `DISABLE_SCHEDULER=1` on others.
 - **Alerts.** Set `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` on the server; Settings has the steps and a test button. You get signals, exits, and a warning when no scan has finished for 15 minutes.
 - **Setups of the last 24 hours.** After every newly closed candle the same rules read the last 24 hours again from closed candles, so setups that formed while the server slept are listed with their result (`src/lib/engine/recent.ts`, `GET /api/v3/recent`). They are for reference: the panel does not judge them, and they are not published, traded or sent to Telegram.
+- **Performance of all signals.** After every closed candle each graded M15, H1 and H4 signal is stored with its result in `signal_ledger`, traded or not, and an ended one is never changed. The Performance page counts these and the published signals; the paper account is on the Intelligence page (`src/lib/engine/ledger.ts`, `src/lib/engine/signalResults.ts`). A backup holds the newest 20,000 of them, about a month.
 - **Uptime monitor.** Only for an app that should never sleep, because its visits keep the app awake. `/api/health?scan=1` answers 503 when scans have stopped and needs no password. A server that is down cannot send its own warning, so let an outside monitor check this.
 - **Backup.** Settings downloads a file that a new, empty database can be restored from, with the panel, paper and learning records. With Telegram connected, a copy is sent there every day. History exports CSV.
 - **Database changes.** The start command runs `npm run db:push`, which so far only adds tables and columns. Take a backup and review the change before deploying anything that removes or renames one.
