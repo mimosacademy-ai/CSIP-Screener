@@ -1,6 +1,7 @@
 /** The intelligence layer without a database: regimes, quality, exposure, statistics, judging, the search space and the roles. */
 import "./env.mts";
-import { DEFAULT_SETTINGS, type AppSettings } from "../src/lib/config";
+import { DEFAULT_SETTINGS, PRESETS, type AppSettings } from "../src/lib/config";
+import { applyPresetToSettings } from "../src/lib/engine/presets";
 import { buildSeries } from "../src/lib/engine/confluence";
 import type { CandleLike } from "../src/lib/indicators/core";
 import { correlation, exposureOf } from "../src/lib/intel/exposure";
@@ -216,6 +217,15 @@ section("Settings of research");
   check("research and the opportunity switch can be saved", r.rejected.length === 0 && r.patch.research?.enabled === true && r.patch.opportunities?.enabled === true, r);
   check("research stays inside its limits", (r.patch.research?.pairs ?? 999) <= 100 && (r.patch.research?.unitSeconds ?? 0) >= 15 && (r.patch.research?.dutyPct ?? 999) <= 100, r.patch.research);
   check("it is off unless someone turns it on", DEFAULT_SETTINGS.research.enabled === false);
+}
+
+section("Intraday gives H4 signals only");
+{
+  const now = applyPresetToSettings(PRESETS.intraday, s);
+  const before = applyPresetToSettings({ ...PRESETS.intraday, signalTimeframes: ["1h", "4h"] }, s);
+  check("H4 is the only signal timeframe", now.signalTimeframes.join() === "4h");
+  check("the H4 rules are the ones that were tested", now.preferredTimeframe === "1h" && JSON.stringify({ ...now, signalTimeframes: 0 }) === JSON.stringify({ ...before, signalTimeframes: 0 }));
+  check("a stored preset is replaced by the new one", PRESETS.intraday.version === 5);
 }
 
 section("When to go back");

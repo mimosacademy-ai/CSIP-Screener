@@ -177,7 +177,7 @@ section("5. Trading presets");
 {
   check("three built-in presets exist", ["scalper", "intraday", "swing"].every((p) => isPresetId(p)));
   check("scalper: M15 preferred, 0.20 ATR tolerance, 3-candle expiry, RR 1.5", PRESETS.scalper.preferredTimeframe === "15m" && PRESETS.scalper.entryToleranceAtr === 0.2 && PRESETS.scalper.expiryCandles === 3 && PRESETS.scalper.minRiskReward === 1.5);
-  check("intraday: H1 preferred, 0.35 ATR tolerance, 4-candle expiry, RR 2.0", PRESETS.intraday.preferredTimeframe === "1h" && PRESETS.intraday.entryToleranceAtr === 0.35 && PRESETS.intraday.expiryCandles === 4 && PRESETS.intraday.minRiskReward === 2);
+  check("intraday: limits set for H1, 0.35 ATR tolerance, 4-candle expiry, RR 2.0", PRESETS.intraday.preferredTimeframe === "1h" && PRESETS.intraday.entryToleranceAtr === 0.35 && PRESETS.intraday.expiryCandles === 4 && PRESETS.intraday.minRiskReward === 2);
   check("swing: H4 preferred, 0.50 ATR tolerance, 6-candle expiry, RR 2.5", PRESETS.swing.preferredTimeframe === "4h" && PRESETS.swing.entryToleranceAtr === 0.5 && PRESETS.swing.expiryCandles === 6 && PRESETS.swing.minRiskReward === 2.5);
   check("only the scalper scans 15m", presetDefinitions().every((p) => p.signalTimeframes.includes("15m") === (p.id === "scalper")));
   check("score weights sum to 100", Object.values(baseSettings.scoreWeights).reduce((a, b) => a + b, 0) === 100);

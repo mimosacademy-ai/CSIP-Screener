@@ -386,10 +386,11 @@ export const PRESETS: Record<PresetId, PresetConfig> = {
   intraday: {
     id: "intraday",
     name: "Intraday",
-    version: 4,
-    description: "Intraday trend continuation and structured reversals on H1.",
+    version: 5,
+    description: "Trend continuation and structured reversals on H4. H1 was turned off after it lost in tests.",
+    // The volatility limits below are set for one hour and scaled to the others, so this stays 1h. Changing it changes the H4 rules.
     preferredTimeframe: "1h",
-    signalTimeframes: ["1h", "4h"],
+    signalTimeframes: ["4h"],
     confirmationTimeframes: ["1d", "4h"],
     minRating: "B",
     minScore: 70,

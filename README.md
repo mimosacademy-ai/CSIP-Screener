@@ -206,6 +206,8 @@ On 100 pairs from June 2024 to December 2026 the same rules averaged -0.04R on 1
 positive in every part, and made +0.13R over 303 trades from 2021 to 2024, but missed the proof set beforehand
 (93.5% belief, 95% needed). No indicator combination, parameter value or market regime did better on data that did not choose it.
 
+For that reason the Intraday preset gives H4 signals only. Settings can turn 1h back on.
+
 The graded opportunities give about 46 times as many ideas and lose money too. On 99,298 trades of 50 pairs from periods
 not used to set them, after costs, they averaged -0.079R (strict rules, same periods: -0.126R). A averaged -0.037R,
 B -0.074R and C -0.089R. The smaller loss comes with lower costs per trade; whether it is really better than the strict

@@ -127,7 +127,7 @@ console.log("Markets, settings and records");
 check("coins", ["BTCUSDT", "AVAXUSDT", "TRXUSDT", "SPXUSDT", "SNXUSDT", "1000XUSDT", "0GUSDT", "PEPEUSDT"].every((x) => marketOf(x) === "crypto"));
 check("shares, share funds and revised contracts", ["AAPLXUSDT", "QQQXUSDT", "MUXUSDT", "SNDKXV1USDT", "8SNDKXUSDT", "OPENAIUSDT"].every((x) => marketOf(x) === "stock"));
 check("commodities", ["XAUUSDT", "WTIUSDT", "BRENTOILUSDT", "XAGUSDT"].every((x) => marketOf(x) === "commodity"));
-check("defaults: crypto only, 1h and 4h, two per side, trailing 3 ATR", s.markets.crypto && !s.markets.stock && !s.markets.commodity && s.signalTimeframes.join() === "1h,4h" && s.maxOpenPerSide === 2 && s.trailAtr === 3);
+check("defaults: crypto only, 4h signals only, two per side, trailing 3 ATR", s.markets.crypto && !s.markets.stock && !s.markets.commodity && s.signalTimeframes.join() === "4h" && s.maxOpenPerSide === 2 && s.trailAtr === 3);
 check("at least one market must stay on", sanitizeSettingsPatch({ markets: { crypto: false, stock: false, commodity: false } }).rejected.length === 1);
 check("the new settings are accepted and bounded", JSON.stringify(sanitizeSettingsPatch({ trailAtr: 99, maxOpenPerSide: 3.4 })) === JSON.stringify({ patch: { trailAtr: 20, maxOpenPerSide: 3 }, rejected: [] }));
 check("scans count as stopped only after the limit", !isStale(0, 15 * 60_000, 15) && isStale(0, 15 * 60_000 + 1, 15) && !isStale(null, 1e12, 15) && !isStale(0, 1e12, 0));
