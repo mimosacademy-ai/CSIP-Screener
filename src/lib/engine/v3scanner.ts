@@ -292,6 +292,7 @@ async function scanOnce(opts: ScanOptions): Promise<V3ScanSummary> {
     for (const src of Object.values(mtf.sources)) sources[src] = (sources[src] ?? 0) + 1;
     const frames = Object.fromEntries(mtf.rows.map((r) => [r.tf, { stale: r.stale, gaps: r.gaps }]));
     slowestChartMs = Math.max(slowestChartMs, Date.now() - chartStart);
+    await new Promise((r) => setTimeout(r, 0)); // lets prices, visitors and the host's health check through in between
 
     for (const tf of signalTfs) {
       const taskStart = Date.now();
