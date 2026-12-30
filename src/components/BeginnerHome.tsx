@@ -11,6 +11,7 @@ import { startPriceStream, stopPriceStream } from "@/lib/stream/priceStore";
 import { type Json, useApi } from "@/lib/useApi";
 import { DecisionCard, type RankedResponse } from "./DecisionCard";
 import { MarketField } from "./MarketField";
+import { RecentSetups } from "./RecentSetups";
 import { LivePrice } from "./ui";
 
 const SignalDetail = dynamic(() => import("./SignalDetail").then((m) => m.SignalDetail), { ssr: false, loading: () => <p className="text-muted">Memuatkan isyarat…</p> });
@@ -112,6 +113,8 @@ export function BeginnerHome() {
           </div>
         )}
       </section>
+
+      <RecentSetups lang="ms" />
     </div>
   );
 }

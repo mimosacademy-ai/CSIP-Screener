@@ -37,6 +37,9 @@ export type ReplayTrade = {
   regime?: Regime;
 };
 
+/** One setup that met every condition, and where its trade stands on the last candle. */
+export type ReplaySetup = { anchorMs: number; score: number; plan: TradePlan; state: TradeState };
+
 /** How many SMC signals survived each condition in turn. */
 export type FunnelStep = { name: string; count: number };
 
@@ -135,14 +138,14 @@ export type ReplayInput = {
   noChance?: boolean;
 };
 
-export type ReplayResult = { trades: ReplayTrade[]; signals: number; unfilled: number; openAtEnd: number; funnel: FunnelStep[]; chance?: ChanceDraws | null };
+export type ReplayResult = { trades: ReplayTrade[]; signals: number; unfilled: number; openAtEnd: number; funnel: FunnelStep[]; setups: ReplaySetup[]; chance?: ChanceDraws | null };
 
 export function replay({ symbol, tf, candles, htf, settings: s, fromMs = 0, noChance }: ReplayInput): ReplayResult {
   const series = buildSeries(candles, s);
   const frames = HTF_CONTEXT[tf].map((t) => ({ tf: t, at: htfLookup(htf[t] ?? [], s) }));
   const cost = roundTripCostPct(s);
   const trades: ReplayTrade[] = [];
-  const setups: Array<{ index: number; plan: TradePlan }> = [];
+  const setups: Array<ReplaySetup & { index: number }> = [];
   const reached = new Map<string, number>(); // anchor -> furthest funnel step
   const used = new Set<string>();
   let signals = 0;
@@ -166,7 +169,6 @@ export function replay({ symbol, tf, candles, htf, settings: s, fromMs = 0, noCh
       used.add(key);
       signals++;
       const plan = planFrom(result, tf, candles[i].closeTimeMs + 1, s);
-      setups.push({ index: i, plan });
       let st: TradeState = newTrade();
       let j = i;
       while (st.phase !== "CLOSED" && j + 1 < candles.length) {
@@ -177,6 +179,7 @@ export function replay({ symbol, tf, candles, htf, settings: s, fromMs = 0, noCh
         if (st.phase === "PENDING" && (direction === "LONG" ? series.smc.bearCHoCH : series.smc.bullCHoCH)[j]) st = { ...st, phase: "CLOSED", status: "INVALIDATED" };
       }
       busyUntil = j;
+      setups.push({ index: i, anchorMs: leg.smc.anchorMs, score: result.score, plan, state: st });
       if (st.phase !== "CLOSED") {
         openAtEnd++;
       } else if (st.fill === null || st.r === null) {
@@ -194,6 +197,7 @@ export function replay({ symbol, tf, candles, htf, settings: s, fromMs = 0, noCh
   const depths = [...reached.values()];
   return {
     trades, signals, unfilled, openAtEnd,
+    setups: setups.map(({ anchorMs, score, plan, state }) => ({ anchorMs, score, plan, state })),
     funnel: FUNNEL.map((f, k) => ({ name: f.name, count: depths.filter((d) => d > k).length })),
     chance: noChance ? null : chanceDraws(candles, series.atr, setups, fromMs, s),
   };
@@ -300,6 +304,7 @@ export function mergeRuns(runs: ReplayResult[]): ReplayResult {
     signals: runs.reduce((a, r) => a + r.signals, 0),
     unfilled: runs.reduce((a, r) => a + r.unfilled, 0),
     openAtEnd: runs.reduce((a, r) => a + r.openAtEnd, 0),
+    setups: runs.flatMap((r) => r.setups),
     funnel: FUNNEL.map((f, k) => ({ name: f.name, count: runs.reduce((a, r) => a + (r.funnel[k]?.count ?? 0), 0) })),
     chance: mergeDraws(runs.map((r) => r.chance)),
   };

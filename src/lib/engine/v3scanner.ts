@@ -47,6 +47,7 @@ import type { MarketFlow } from "@/lib/providers/flow";
 import { buildSnapshot, consider, expireCandidates, marketView } from "./candidates";
 import { advance, statesOf } from "./lifecycle";
 import { OVER_LIMIT, syncPaper } from "./paper";
+import { renewRecent, setupId } from "./recent";
 import { levelProblem, type PositionSize, roundTripCostPct, stepTrade, stopNow, type PriceBar, type TradeState } from "./trade";
 import { markHistoryOk, refreshUniverse, type UniverseRow } from "./universe";
 import { evidenceEn } from "@/lib/evidence";
@@ -406,6 +407,8 @@ async function scanOnce(opts: ScanOptions): Promise<V3ScanSummary> {
   // The full count is for the scans of the last day. Older ones keep the market reading they always had.
   await db.update(scanJobs).set({ market: sql`${scanJobs.market} - 'report' - 'holds'` }).where(and(eq(scanJobs.id, job.id - 288), sql`${scanJobs.market} is not null`));
   forgetAnswers();
+  // Not awaited: what was missed while the server slept is found beside the scans, not inside one.
+  void renewRecent(rows.map((r) => ({ symbol: r.symbol, exchange: r.exchange, hold: r.hold ?? null })), signalTfs, settings);
 
   return {
     jobId: job.id,
@@ -577,7 +580,7 @@ async function readBtcAlignment(symbol: string, direction: Direction, tf: Timefr
  * signal, so rescans of the same setup never create a second signal, and published
  * levels never change.
  */
-const signalIdOf = (row: UniverseRow, tf: Timeframe, rec: CandidateEvaluation) => `${row.exchange}-${row.symbol}-${tf}-${rec.direction}-${activePresetId()}-${rec.anchorMs}`;
+const signalIdOf = (row: UniverseRow, tf: Timeframe, rec: CandidateEvaluation) => setupId(row, tf, rec.direction, rec.anchorMs);
 
 export async function publishSignal(ctx: SignalContext, rec: CandidateEvaluation, tf: Timeframe, flow: MarketFlow | null): Promise<"NEW" | "PUBLISHED"> {
   const wrong = levelProblem(rec.direction, rec.triggerPrice, rec.stopLoss, [rec.tp1, rec.tp2, rec.tp3]);

@@ -20,6 +20,8 @@ const { CANDLE_FEEDS, combine, combineRange, soundCandle } = await import("../sr
 const stream = await import("../src/lib/stream/candleStream");
 const { analyzeFrame } = await import("../src/lib/engine/frame");
 const { evaluateCandidate } = await import("../src/lib/engine/signal");
+const { recentSetups, standingOf } = await import("../src/lib/engine/recent");
+const { RecentList } = await import("../src/components/RecentSetups");
 const { diagnose, mustJudge } = await import("../src/lib/engine/diagnostics");
 const { byCloseness, classify, DEVELOPING_MIN } = await import("../src/lib/engine/setups");
 const { cardState, LIFECYCLE, lifecycleOf } = await import("../src/lib/card");
@@ -352,7 +354,43 @@ console.log("14. What the page shows");
   check("what is not drawn yet is counted on a button", lists.includes("Show the other 10") && lists.includes("Show the other 80"));
 }
 
-console.log("15. A day without a pause");
+console.log("15. Setups that formed while the server slept");
+{
+  const eth = load<Recorded>("eth-okx");
+  const all = (tf: Timeframe): Candle[] => eth.frames[tf].bars.map(([open, high, low, close, volume, turnover], i) => ({ openTimeMs: eth.frames[tf].from + i * TF_MS[tf], closeTimeMs: eth.frames[tf].from + (i + 1) * TF_MS[tf] - 1, open, high, low, close, volume, turnover }));
+  const until = (tf: Timeframe, ms: number) => all(tf).filter((c) => c.closeTimeMs < ms);
+  const back = (now: number) => recentSetups({ symbol: "ETHUSDT", tf: "15m", candles: until("15m", now), htf: { "1h": until("1h", now), "4h": until("4h", now), "1d": until("1d", now) }, settings: s, now });
+  const live = (now: number) => {
+    const read = Object.fromEntries((["15m", "1h", "4h", "1d"] as const).map((tf) => [tf, analyzeFrame(until(tf, now), tf, s)]));
+    const mtf = { rows: Object.keys(read).map((tf) => ({ tf, stale: false, gaps: 0 })), analyses: read } as never;
+    return evaluateCandidate("15m", "SHORT", mtf, s, { symbol: "ETHUSDT", tickSize: 0, pricePrecision: 8 });
+  };
+  const found = back(eth.closedAt);
+  check("both setups of a recorded day are found again", found.length === 2 && found.every((x) => x.plan.direction === "SHORT"), found);
+  const [lost, open] = found;
+  const then = live(lost.plan.confirmedMs);
+  check("a scan at that moment gives the same setup, with the same stop and score", then.setup && Math.abs((then.stopLoss as number) - lost.plan.stop) < 1e-9 && then.score === lost.score && then.anchorMs === lost.anchorMs, [then.stopLoss, lost.plan.stop, then.score, lost.score]);
+  check("a scan after the sleep does not see it, which is why it was lost", !live(eth.closedAt).setup);
+  check("the one that ended has a result after costs, the other is still open", lost.state.status === "STOP_LOSS_HIT" && (lost.state.r as number) < -1 && open.state.phase === "OPEN" && open.state.r === null, found.map((x) => x.state));
+  check("nothing older than 24 hours is listed", back(lost.plan.confirmedMs + 86_400_000 + QUARTER).every((x) => x.anchorMs !== lost.anchorMs));
+  check("looking again later changes no level", back(eth.closedAt - 2 * QUARTER).find((x) => x.anchorMs === lost.anchorMs)?.plan.stop === lost.plan.stop);
+
+  const { plan, state } = open;
+  const mid = (plan.zoneLow + plan.zoneHigh) / 2;
+  const soon = plan.confirmedMs + 60_000;
+  check("in the zone within the entry time", standingOf({ plan, state }, mid, soon) === "IN_ZONE");
+  check("outside it, without a price, too late, after TP1 and ended are told apart", standingOf({ plan, state }, plan.zoneHigh * 1.01, soon) === "AWAY" && standingOf({ plan, state }, null, soon) === "NO_PRICE" && standingOf({ plan, state }, mid, plan.entryExpiresMs) === "RUNNING" && standingOf({ plan, state: { ...state, tpHit: 1 } }, mid, soon) === "RUNNING" && standingOf({ plan, state: lost.state }, mid, soon) === "ENDED");
+  check("one that was never entered ends with its entry time", standingOf({ plan, state: { ...state, phase: "PENDING" } }, mid, plan.entryExpiresMs) === "ENDED");
+
+  const row = { id: "a", symbol: "ETHUSDT", exchange: "OKX", tf: "15m", direction: "SHORT", score: 80, hold: null, published: false, confirmedAt: plan.confirmedMs, expiresAt: plan.entryExpiresMs, zoneLow: 1, zoneHigh: 2, stop: 3, tp1: 0.5, price: 1.5, standing: "IN_ZONE", status: "ACTIVE", tpHit: 0, r: null, openR: 0.1 };
+  const show = (lang: "ms" | "en", d: object) => renderToStaticMarkup(createElement(RecentList, { lang, error: null, data: { at: 0, hours: 24, ready: true, pairs: 150, unread: 0, rows: [], ended: { trades: 0, up: 0, averageR: null }, ...d } as never }));
+  const full = show("ms", { rows: [row, { ...row, id: "b", standing: "ENDED", status: "STOP_LOSS_HIT", r: -1.12, published: true }], ended: { trades: 1, up: 0, averageR: -1.12 } });
+  check("the page says they are for reference and shows the losses", full.includes("bukan isyarat yang disahkan") && full.includes("Kena stop loss") && full.includes("0 untung, 1 rugi") && full.includes("rugi 1.12 USDT"), full);
+  check("a published signal is marked as one", full.split(">Isyarat<").length === 2);
+  check("before the first look back it says so, instead of saying there were none", show("ms", { ready: false }).includes("sedang membaca semula") && show("en", {}).includes("No setup met every condition on 150 pairs"));
+}
+
+console.log("16. A day without a pause");
 {
   activate("OKX");
   stream.tickCandleStream();
