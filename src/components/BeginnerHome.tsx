@@ -9,6 +9,7 @@ import type { overview } from "@/lib/queries";
 import { startPriceStream, stopPriceStream } from "@/lib/stream/priceStore";
 import { type Json, useApi } from "@/lib/useApi";
 import { DecisionCard, type RankedResponse } from "./DecisionCard";
+import { MarketField } from "./MarketField";
 import { LivePrice } from "./ui";
 
 const SignalDetail = dynamic(() => import("./SignalDetail").then((m) => m.SignalDetail), { ssr: false, loading: () => <p className="text-muted">Memuatkan isyarat…</p> });
@@ -35,18 +36,26 @@ export function BeginnerHome() {
   const rows = (signals.data?.rows ?? []).filter((r) => r.published);
   const stale = signals.data?.freshness.stale ?? true;
   return (
-    <div className="page space-y-8" lang="ms">
-      <div className="lesson">
-        <h1>Belajar membaca pasaran crypto</h1>
-        <p className="unproven mt-3">
-          <strong>Isyarat di sini belum terbukti untung.</strong> Dalam ujian {EVIDENCE.trades.toLocaleString("en-US")} dagangan lalu, strategi ini rugi purata {Math.abs(EVIDENCE.averageR).toFixed(2)} USDT bagi setiap 1 USDT yang dirisikokan. Gunakan untuk
-          berlatih, bukan dengan duit sebenar.
-        </p>
-        <p className="mt-3">
-          <Link className="text-[var(--accent)] hover:underline" href="/belajar">
-            Cara membaca isyarat dan maksud istilah
-          </Link>
-        </p>
+    <div className="page space-y-12" lang="ms">
+      <div className="intro">
+        <div>
+          <h1>Belajar membaca pasaran crypto</h1>
+          <p className="text-lead mt-4 max-w-[36ch]" role="status">
+            {!signals.data ? "Pasaran sedang dibaca." : stale ? "Pelayan sedang menyemak pasaran." : rows.length === 0 ? "Tiada isyarat sekarang. Itu biasa: kebanyakan masa, syarat belum cukup." : `${rows.length} isyarat untuk latihan sekarang.`}
+          </p>
+          <div className="sheet mt-8 max-w-[560px]">
+            <p>
+              <strong>Isyarat di sini belum terbukti untung.</strong>
+              <span className="block mt-2">
+                Dalam ujian {EVIDENCE.trades.toLocaleString("en-US")} dagangan lalu, strategi ini rugi purata {Math.abs(EVIDENCE.averageR).toFixed(2)} USDT bagi setiap 1 USDT yang dirisikokan. Gunakan untuk berlatih, bukan dengan duit sebenar.
+              </span>
+            </p>
+            <Link className="btn mt-4" href="/belajar">
+              Belajar cara membaca isyarat
+            </Link>
+          </div>
+        </div>
+        <MarketField />
       </div>
 
       <section aria-label="Pasaran sekarang">
@@ -54,17 +63,17 @@ export function BeginnerHome() {
         {!market.data ? (
           <p className="text-muted">{market.error ? "Data pasaran tidak dapat dibaca. Cuba lagi sebentar." : "Memuatkan…"}</p>
         ) : (
-          <div className="grid sm:grid-cols-2 gap-3 max-w-[900px]">
+          <dl className="border-t border-[var(--border)]">
             {[market.data.btc, market.data.eth].map((c) => (
-              <div key={c.symbol} className="panel p-4">
-                <p className="text-muted">{c.symbol === "BTCUSDT" ? "Bitcoin" : "Ether"}</p>
-                <p className="text-[20px] font-semibold">
+              <div key={c.symbol} className="grid grid-cols-[1fr_auto] sm:grid-cols-[120px_160px_1fr] items-baseline gap-x-4 py-3 border-b border-[var(--rule)]">
+                <dt className="font-semibold">{c.symbol === "BTCUSDT" ? "Bitcoin" : "Ether"}</dt>
+                <dd className="num text-lead font-semibold">
                   <LivePrice symbol={c.symbol} fallback={c.price} />
-                </p>
-                <p>{marketText(c)}</p>
+                </dd>
+                <dd className="text-muted col-span-2 sm:col-span-1">{marketText(c)}</dd>
               </div>
             ))}
-          </div>
+          </dl>
         )}
       </section>
 
@@ -73,8 +82,8 @@ export function BeginnerHome() {
         {!signals.data ? (
           <p className="text-muted">{signals.error ? "Isyarat tidak dapat dibaca. Cuba lagi sebentar." : "Memuatkan…"}</p>
         ) : rows.length === 0 ? (
-          <div className="panel p-4 lesson">
-            <p>{stale ? "Pelayan sedang menyemak pasaran. Ini biasanya mengambil masa kurang seminit selepas link dibuka." : "Tiada isyarat sekarang. Ini biasa: isyarat hanya keluar apabila semua syarat dipenuhi."}</p>
+          <div className="panel p-6">
+            <p className="max-w-[72ch]">{stale ? "Pelayan sedang menyemak pasaran. Ini biasanya mengambil masa kurang seminit selepas link dibuka." : "Tiada isyarat sekarang. Ini biasa: isyarat hanya keluar apabila semua syarat dipenuhi."}</p>
           </div>
         ) : (
           <div className="signal-cards">

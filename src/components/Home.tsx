@@ -8,7 +8,7 @@ export function Home() {
   const [mode, setMode] = useMode();
   return (
     <>
-      <div className="page !pb-0">
+      <div className="page !pb-0 !-mb-2">
         <div className="modes" role="group" aria-label="Paparan">
           <button aria-pressed={mode === "PEMULA"} onClick={() => setMode("PEMULA")}>
             Pemula

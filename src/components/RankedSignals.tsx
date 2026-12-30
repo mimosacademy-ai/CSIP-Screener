@@ -62,19 +62,21 @@ export function RankedSignals({ onOpen }: { onOpen: (r: { signalId: string; publ
     <section>
       <div className="flex flex-wrap items-end gap-2 mb-2">
         <h2 className="flex-1 basis-40">Ranked signals</h2>
-        {pick("status", "Status", [...STATUS])}
-        {pick("direction", "Side", [["", "Long and short"], ["LONG", "Long"], ["SHORT", "Short"]])}
-        {pick("rating", "Rating", [["", "All ratings"], ["A+", "A+"], ["A", "A"], ["B", "B"], ["NONE", "Below B"]])}
-        {pick("tf", "Timeframe", [["", "All timeframes"], ["15m", "15m"], ["1h", "1h"], ["4h", "4h"]])}
-        {pick("exchange", "Exchange", [["", "All exchanges"], ...EXCHANGES.map((id) => [id, exchangeName(id)] as [string, string])])}
-        {pick("validity", "Validity", [["", "Any validity"], ...VALIDITIES.map((v) => [v, words(v)] as const)])}
+        <div className="filters">
+          {pick("status", "Status", [...STATUS])}
+          {pick("direction", "Side", [["", "Long and short"], ["LONG", "Long"], ["SHORT", "Short"]])}
+          {pick("rating", "Rating", [["", "All ratings"], ["A+", "A+"], ["A", "A"], ["B", "B"], ["NONE", "Below B"]])}
+          {pick("tf", "Timeframe", [["", "All timeframes"], ["15m", "15m"], ["1h", "1h"], ["4h", "4h"]])}
+          {pick("exchange", "Exchange", [["", "All exchanges"], ...EXCHANGES.map((id) => [id, exchangeName(id)] as [string, string])])}
+          {pick("validity", "Validity", [["", "Any validity"], ...VALIDITIES.map((v) => [v, words(v)] as const)])}
+        </div>
       </div>
       {!data ? (
         <p className="text-muted">{error ?? "Loading…"}</p>
       ) : rows.length === 0 ? (
         <p className="text-muted max-w-[80ch]">{filtered ? "No signal matches these filters." : EMPTY[f.status]}</p>
       ) : (
-        <div className="panel overflow-x-auto">
+        <div className="panel overflow-x-auto" tabIndex={0}>
           <table className="grid-table screener">
             <thead>
               <tr>
@@ -127,7 +129,7 @@ export function RankedSignals({ onOpen }: { onOpen: (r: { signalId: string; publ
           </table>
         </div>
       )}
-      <p className="text-[13px] text-muted mt-2">The score measures how complete a setup is. Neither the score nor agreement between agents is a chance of winning. The strategy lost money in its test, so use these signals for practice only.</p>
+      <p className="text-note text-muted mt-2">The score measures how complete a setup is. Neither the score nor agreement between agents is a chance of winning. The strategy lost money in its test, so use these signals for practice only.</p>
     </section>
   );
 }

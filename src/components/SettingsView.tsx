@@ -51,7 +51,7 @@ function DataSources() {
                 <span className="text-muted">{i + 1}</span>
                 <span>
                   <strong className="font-semibold">{exchangeName(r.id)}</strong> <span className={`badge badge-${s.tone}`}>{s.text}</span>
-                  {(r.status === "DEGRADED" || r.status === "DISCONNECTED" || back) && <span className="block text-[13px] text-muted break-words">{r.detail}</span>}
+                  {(r.status === "DEGRADED" || r.status === "DISCONNECTED" || back) && <span className="block text-note text-muted break-words">{r.detail}</span>}
                 </span>
               </li>
             );
@@ -169,7 +169,7 @@ export function SettingsView() {
               <Check key={t} label={t} checked={preset.signalTimeframes.includes(t)} onChange={(on) => setP({ signalTimeframes: (["15m", "1h", "4h"] as Timeframe[]).filter((x) => (x === t ? on : preset.signalTimeframes.includes(x))) })} />
             ))}
           </div>
-          <p className="text-[13px] text-muted mt-1">15m is the main mode. Its backtests have been weaker than 1h, and neither has shown an edge.</p>
+          <p className="text-note text-muted mt-1">15m is the main mode. Its backtests have been weaker than 1h, and neither has shown an edge.</p>
         </fieldset>
         <fieldset>
           <legend className="mb-2">
@@ -339,7 +339,7 @@ function Num({ label, help, unit, step = 1, min, max, value, onChange }: Field &
         <input type="number" required min={min} max={max} step={step} value={Number.isFinite(value) ? value : ""} onChange={(e) => onChange(e.target.valueAsNumber)} className="w-full max-w-36" />
         {unit && <span className="text-muted">{unit}</span>}
       </span>
-      {help && <span className="block text-[13px] text-muted mt-1">{help}</span>}
+      {help && <span className="block text-note text-muted mt-1">{help}</span>}
     </label>
   );
 }

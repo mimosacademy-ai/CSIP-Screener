@@ -85,7 +85,7 @@ export function HistoryView() {
       {buckets.length > 0 && (
         <section>
           <h2 className="mb-2">Results by rating</h2>
-          <div className="panel overflow-x-auto">
+          <div className="panel overflow-x-auto" tabIndex={0}>
             <table className="grid-table">
               <thead>
                 <tr>
@@ -129,7 +129,7 @@ export function HistoryView() {
       {btc.length > 0 && (
         <section>
           <h2 className="mb-2">With or against Bitcoin</h2>
-          <div className="panel overflow-x-auto">
+          <div className="panel overflow-x-auto" tabIndex={0}>
             <table className="grid-table">
               <thead>
                 <tr>
@@ -177,7 +177,7 @@ export function HistoryView() {
           {data.history.rows.length === 0 ? (
             <p className="text-muted">Nothing here yet. Signals appear as soon as the scanner publishes one.</p>
           ) : (
-            <div className="panel overflow-x-auto">
+            <div className="panel overflow-x-auto" tabIndex={0}>
               <table className="grid-table">
                 <thead>
                   <tr>
@@ -212,7 +212,7 @@ export function HistoryView() {
                       <td className="num">{r.score}</td>
                       <td className={`num ${tone(r.realizedR)}`}>{signed(r.realizedR, 2, "R")}</td>
                       <td className="num">
-                        <button className="text-[var(--accent)] hover:underline">Open chart</button>
+                        <button className="link">Open chart</button>
                       </td>
                     </tr>
                   ))}

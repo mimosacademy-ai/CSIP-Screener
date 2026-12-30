@@ -33,10 +33,10 @@ function Figure({ k, v, note, cls = "" }: { k: string; v: string; note?: string;
     <div>
       <dt className="text-muted">{k}</dt>
       <dd>
-        <span className={`text-[22px] font-semibold ${cls}`} style={{ fontStretch: "88%" }}>
+        <span className={`text-title font-semibold ${cls}`} style={{ fontStretch: "88%" }}>
           {v}
         </span>
-        {note && <span className="block text-[13px] text-muted">{note}</span>}
+        {note && <span className="block text-note text-muted">{note}</span>}
       </dd>
     </div>
   );

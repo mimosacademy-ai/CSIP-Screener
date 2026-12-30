@@ -170,7 +170,7 @@ function Funnel({ steps }: { steps: BacktestMetrics["funnel"] }) {
         <li key={s.name} title={`${((s.count / top) * 100).toFixed(1)}% of SMC signals`}>
           <div className="mb-1">{s.name}</div>
           <div className="flex items-center gap-2">
-            <span className="h-3.5 rounded-r-[4px] bg-[var(--accent)]" style={{ width: `${(s.count / top) * 82}%`, minWidth: s.count ? 3 : 0 }} />
+            <span className="h-4 rounded-r-[4px] bg-[var(--accent)]" style={{ width: `${(s.count / top) * 82}%`, minWidth: s.count ? 3 : 0 }} />
             <span className="num">{s.count.toLocaleString("en-US")}</span>
           </div>
         </li>
@@ -181,7 +181,7 @@ function Funnel({ steps }: { steps: BacktestMetrics["funnel"] }) {
 
 function PairTable({ rows }: { rows: BacktestRow[] }) {
   return (
-    <div className="panel overflow-x-auto">
+    <div className="panel overflow-x-auto" tabIndex={0}>
       <table className="grid-table">
         <thead>
           <tr>
@@ -214,7 +214,7 @@ function TradeTable({ trades }: { trades: ReplayTrade[] }) {
   const [limit, setLimit] = useState(25);
   if (!trades.length) return <p className="text-muted">No trades in this period.</p>;
   return (
-    <div className="panel overflow-x-auto">
+    <div className="panel overflow-x-auto" tabIndex={0}>
       <table className="grid-table">
         <thead>
           <tr>

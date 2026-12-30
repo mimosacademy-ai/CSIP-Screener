@@ -8,6 +8,7 @@ import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import { startPriceStream, stopPriceStream } from "@/lib/stream/priceStore";
+import { GATE_COLUMNS, OLD_MS } from "@/lib/gates";
 import type { BoardResponse, BoardRow } from "@/lib/types";
 import { whileVisible } from "@/lib/visible";
 import { Dossier } from "./Dossier";
@@ -36,18 +37,6 @@ type Progress = {
 
 type Presets = { active: string; presets: Array<{ id: string; name: string }> };
 
-const GATE_COLUMNS: Array<{ name: string; label: string; group: string }> = [
-  { name: "Ultimate SMC", label: "SMC", group: "Signals" },
-  { name: "VuManChu Cipher B", label: "Cipher B", group: "Signals" },
-  { name: "EMA200", label: "EMA200", group: "Confirmation" },
-  { name: "MACD", label: "MACD", group: "Confirmation" },
-  { name: "ASI(10)", label: "ASI(10)", group: "Confirmation" },
-  { name: "ATR(14)", label: "ATR(14)", group: "Confirmation" },
-  { name: "Higher timeframes", label: "Higher TF", group: "Trade checks" },
-  { name: "Stop distance", label: "Stop", group: "Trade checks" },
-  { name: "Reward after costs", label: "Reward", group: "Trade checks" },
-  { name: "Minimum score", label: "Score", group: "Trade checks" },
-];
 const startsGroup = (i: number) => i === 0 || GATE_COLUMNS[i].group !== GATE_COLUMNS[i - 1].group;
 
 const getJson = async <T,>(url: string): Promise<T | null> => {
@@ -58,9 +47,6 @@ const getJson = async <T,>(url: string): Promise<T | null> => {
     return null; // keep what is on screen; the next poll retries
   }
 };
-
-/** Three missed scans. The server sleeps when nobody has the page open, so the last board can be days old. */
-const OLD_MS = 15 * 60_000;
 
 export function DashboardV3() {
   const [board, setBoard] = useState<BoardResponse | null>(null);
@@ -142,7 +128,7 @@ export function DashboardV3() {
   }
 
   return (
-    <div className="page space-y-8">
+    <div className="page space-y-12">
       <div className="flex flex-wrap items-end gap-x-6 gap-y-3">
         <div className="min-w-0 flex-1 basis-80">
           <h1>{oldSince ? (stopped ? "The market has not been checked" : "Checking the market now") : board ? headline(board) : "Signals"}</h1>
@@ -168,7 +154,7 @@ export function DashboardV3() {
         </div>
       </div>
       {message && (
-        <p role="status" className="pending !mt-3">
+        <p role="status" className="pending">
           {message}
         </p>
       )}
@@ -179,9 +165,8 @@ export function DashboardV3() {
         </div>
       )}
 
-      <SignalCards onOpen={setSelected} scan={progress} />
       <MarketOverview />
-      <RankedSignals onOpen={setSelected} />
+      <SignalCards onOpen={setSelected} scan={progress} />
 
       <section>
         <div className="flex flex-wrap items-end gap-3 mb-2">
@@ -189,18 +174,20 @@ export function DashboardV3() {
             <h2>Setup board</h2>
             <p className="text-muted">A filled cell is a condition that is met. Closest setups first; select a row for the readings.</p>
           </div>
-          <select aria-label="Timeframe" value={tf} onChange={(e) => setTf(e.target.value)}>
-            <option value="">All timeframes</option>
-            <option value="15m">15m</option>
-            <option value="1h">1h</option>
-            <option value="4h">4h</option>
-          </select>
-          <select aria-label="Side" value={side} onChange={(e) => setSide(e.target.value)}>
-            <option value="">Long and short</option>
-            <option value="LONG">Long</option>
-            <option value="SHORT">Short</option>
-          </select>
-          <input aria-label="Find a pair" placeholder="Find a pair" value={search} onChange={(e) => setSearch(e.target.value)} className="w-36" />
+          <div className="filters">
+            <select aria-label="Timeframe" value={tf} onChange={(e) => setTf(e.target.value)}>
+              <option value="">All timeframes</option>
+              <option value="15m">15m</option>
+              <option value="1h">1h</option>
+              <option value="4h">4h</option>
+            </select>
+            <select aria-label="Side" value={side} onChange={(e) => setSide(e.target.value)}>
+              <option value="">Long and short</option>
+              <option value="LONG">Long</option>
+              <option value="SHORT">Short</option>
+            </select>
+            <input aria-label="Find a pair" placeholder="Find a pair" value={search} onChange={(e) => setSearch(e.target.value)} className="w-36" />
+          </div>
         </div>
         {!board ? (
           <p className="text-muted">Loading…</p>
@@ -214,6 +201,8 @@ export function DashboardV3() {
           <Board rows={rows} expanded={expanded} onToggle={setExpanded} />
         )}
       </section>
+
+      <RankedSignals onOpen={setSelected} />
     </div>
   );
 }
@@ -256,7 +245,7 @@ function Board({ rows, expanded, onToggle }: { rows: BoardRow[]; expanded: strin
     return a;
   }, []);
   return (
-    <div className="panel overflow-x-auto">
+    <div className="panel overflow-x-auto" tabIndex={0}>
       <table className="grid-table board">
         <thead>
           <tr>
@@ -287,10 +276,11 @@ function Board({ rows, expanded, onToggle }: { rows: BoardRow[]; expanded: strin
             const toggle = () => onToggle(open ? null : key);
             return (
               <Fragment key={key}>
-                <tr className="clickable" aria-expanded={open} onClick={toggle}>
+                <tr className="clickable" data-open={open || undefined} onClick={toggle}>
                   <td>
-                    <button className="text-left" aria-label={`${r.symbol} ${r.timeframe}, ${open ? "hide" : "show"} readings`}>
+                    <button className="text-left" aria-expanded={open}>
                       <span className="font-semibold">{r.symbol.replace("USDT", "")}</span> <span className="text-muted">{r.timeframe}</span>
+                      <span className="sr-only"> readings</span>
                     </button>
                   </td>
                   <td className={r.detail.direction === "LONG" ? "bull" : "bear"}>{r.detail.direction === "LONG" ? "▲ Long" : "▼ Short"}</td>
@@ -317,8 +307,8 @@ function Board({ rows, expanded, onToggle }: { rows: BoardRow[]; expanded: strin
                     <td colSpan={GATE_COLUMNS.length + 4} className="!whitespace-normal bg-[var(--panel-2)] !p-0">
                       <div className="pt-3 max-w-[900px]">
                         <GateList gates={r.detail.gates} direction={r.detail.direction} />
-                        <p className="px-3.5 pb-4">
-                          <Link className="text-[var(--accent)] hover:underline" href={`/analysis/${r.symbol}`}>
+                        <p className="px-4 pb-4">
+                          <Link className="link" href={`/analysis/${r.symbol}`}>
                             Open {r.symbol.replace("USDT", "")} charts
                           </Link>
                         </p>

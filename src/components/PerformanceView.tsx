@@ -63,7 +63,7 @@ export function PerformanceView() {
           <h2>Backtests and live trading</h2>
           <p className="text-muted">
             Backtests replay old candles and are kept apart from the paper account.{" "}
-            <Link className="text-[var(--accent)] hover:underline" href="/backtest">
+            <Link className="link" href="/backtest">
               Open backtests
             </Link>
           </p>
@@ -76,7 +76,7 @@ export function PerformanceView() {
 
 function Breakdown({ title, rows, format = (v) => v }: { title: string; rows: Performance["byPair"]; format?: (v: string) => string }) {
   return (
-    <div className="panel overflow-x-auto">
+    <div className="panel overflow-x-auto" tabIndex={0}>
       <h2 className="panel-title">{title}</h2>
       <table className="grid-table">
         <thead>

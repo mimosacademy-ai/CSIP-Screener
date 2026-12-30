@@ -40,13 +40,13 @@ export function ChancePanel({ m }: { m: BacktestMetrics }) {
         <dl className="mt-4 grid grid-cols-2 gap-x-8">
           <div>
             <dt className="text-muted">Strategy</dt>
-            <dd className={`text-[22px] font-semibold ${tone(m.avgR)}`}>{signed(m.avgR, 2, "R")}</dd>
+            <dd className={`text-title font-semibold ${tone(m.avgR)}`}>{signed(m.avgR, 2, "R")}</dd>
           </div>
           <div>
             <dt className="text-muted">Other times</dt>
             <dd>
-              <span className={`text-[22px] font-semibold ${tone(c.mean)}`}>{signed(c.mean, 2, "R")}</span>
-              <span className="block text-[13px] text-muted">
+              <span className={`text-title font-semibold ${tone(c.mean)}`}>{signed(c.mean, 2, "R")}</span>
+              <span className="block text-note text-muted">
                 usually {signed(c.range[0], 2, "R")} to {signed(c.range[1], 2, "R")}
               </span>
             </dd>
@@ -68,11 +68,11 @@ export function ChancePanel({ m }: { m: BacktestMetrics }) {
             ))}
           </div>
           <div className="pointer-events-none absolute -top-1 bottom-0 w-0.5 bg-[var(--text)]" style={{ left: `${mark}%` }} />
-          <span className="absolute -top-6 whitespace-nowrap text-[13px]" style={{ left: `${mark}%`, transform: `translateX(-${mark}%)` }}>
+          <span className="absolute -top-6 whitespace-nowrap text-note" style={{ left: `${mark}%`, transform: `translateX(-${mark}%)` }}>
             Strategy {signed(m.avgR, 2, "R")}
           </span>
         </div>
-        <div className="mt-1 flex justify-between text-[13px] text-muted">
+        <div className="mt-1 flex justify-between text-note text-muted">
           <span>{signed(lo, 2, "R")}</span>
           <span>{signed(hi, 2, "R")}</span>
         </div>
