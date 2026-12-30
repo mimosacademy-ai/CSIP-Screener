@@ -145,6 +145,12 @@ const market = (n: number, seed: number, edge: (o: Observation) => number) => { 
   const { rankScore } = await import("../src/lib/engine/ranking");
   const row = { score: 90, status: "READY" as const, used: 0, lean: 0 };
   check("strong indicators with a poor past do not rank above good ones with a better past", rankScore({ ...row, past: { points: -8 } }) < rankScore({ ...row, score: 85, past: { points: 4 } }) && rankScore({ ...row, past: null }) === 90);
+  // As many as four years of M15 give.
+  const big = market(300_000, 3, (o) => (o.side === "AGAINST" ? -0.1 : 0.02)).map((o) => ({ ...o, at: o.at / 20, exit: o.exit / 20 }));
+  const { cellsOf, judge } = await import("../src/lib/lab/study");
+  const { calibrate } = await import("../src/lib/research/stats");
+  const said = await fails(() => { const d = diagnose(big, 0.1); hypotheses(d, big as never); P.pastWorth(big, parts); cellsOf(big); calibrate(big as never); judge({ mine: big, running: big, neighbours: [], walkForward: { learned: T.summary({}, 0.1), running: T.summary({}, 0.1), ahead: null }, costPct: 0.1, priorLooks: 0 }); });
+  check("a history of 300,000 signals can be read", said === null, said);
   check("the deepest fall is counted week by week", T.summary({ 1: [1, 5, 1, 1, 5, 0], 2: [1, -3, 0, 1, 0, 3], 3: [1, -4, 0, 1, 0, 4], 4: [1, 9, 1, 1, 9, 0] } as Tally, 0.1).fall === 7);
 }
 {

@@ -111,7 +111,10 @@ export function cellRules(trades: Trade[]): { lose: string[]; unproven: string[]
   const cells = new Map<string, Trade[]>();
   for (const t of trades) { const k = `${t.strategy}|${t.regime}|${t.side}`; (cells.get(k) ?? cells.set(k, []).get(k))?.push(t); }
   const lose: string[] = [], unproven: string[] = [];
-  const from = Math.min(...trades.map((t) => t.at)), step = (Math.max(...trades.map((t) => t.at)) + 1 - from) / 3;
+  // A loop, because four years of M15 are more numbers than a call takes as arguments.
+  let from = Infinity, to = -Infinity;
+  for (const t of trades) { from = Math.min(from, t.at); to = Math.max(to, t.at); }
+  const step = (to + 1 - from) / 3;
   for (const [k, list] of cells) {
     const t = tallyOf(list);
     const thirds = [0, 1, 2].map((i) => list.filter((x) => x.at >= from + i * step && x.at < from + (i + 1) * step)).filter((x) => x.length >= 10).map((x) => mean(x.map((y) => y.r)));

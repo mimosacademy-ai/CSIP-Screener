@@ -28,7 +28,7 @@ function studyView(r: LabRun) {
     before: s.before, sealed: s.sealed && { running: s.sealed.running, candidate: s.sealed.candidate, regimes: s.sealed.regimes }, checks: s.checks, walkForward: s.walkForward,
     folds: s.folds.map((f) => ({ from: f.test.fromMs, to: f.test.toMs, compared: f.compared, chosen: f.chosen ? brief(f.chosen.key) : null, why: f.why, after: f.after, carriesOver: f.carriesOver })),
     families: s.families, suited: s.diagnosis.suited, findings: s.diagnosis.findings.map(short), total: s.diagnosis.total, anatomy: s.diagnosis.anatomy, regimes: s.diagnosis.groups.regime ?? [], strategies: s.diagnosis.groups.strategy ?? [], scores: s.diagnosis.groups.score ?? [],
-    runnersUp: s.runnersUp.slice(0, 5).map((x) => ({ key: brief(x.key), origin: x.origin, searched: x.searched, ahead: x.ahead })), calibration: s.calibration,
+    runnersUp: s.runnersUp.slice(0, 5).map((x) => ({ key: brief(x.key), origin: x.origin, searched: x.searched, ahead: x.ahead })), calibration: s.calibration, past: s.past ?? null,
   };
 }
 

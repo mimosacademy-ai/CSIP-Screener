@@ -213,6 +213,7 @@ function LastStudy({ s, name }: { s: Study; name: string }) {
           <Mini title="Score of the signal" rows={[...s.scores].sort((x, y) => (x.name < y.name ? 1 : -1)).map((x) => [x.name, x])} />
         </div>
         <p className="mt-3">Best strategy in each market: {s.suited.map((x) => `${words(x.regime).toLowerCase()}, ${x.strategy ? `${strategy(x.strategy)} (${r3(x.average)} over ${x.trades})` : "none that clearly made money"}`).join("; ")}.</p>
+        {s.past && <p className="mt-2">Does the past of a strategy in a market say how it does next? {s.past.helps ? "Yes, so it moves a signal in the ranking by a few points." : "Not reliably, so it is shown on a signal but gives no points."} <span className="text-muted">Best third less worst third, half year by half year: {s.past.spreads.map(r3).join(", ")}.</span></p>}
         <p className="text-note text-muted mt-2">{s.calibration.calibrated ? "The score can be read as a chance of winning." : `The score is a ranking score, not a chance of winning. ${s.calibration.note}`}</p>
       </details>
     </div>
