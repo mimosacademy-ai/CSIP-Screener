@@ -68,6 +68,7 @@ const TEXT = {
     wait: "Pelayan baru bangun dan sedang membaca pasaran. Senarai muncul selepas semakan pertama.", fail: "Senarai ini tidak dapat dibaca. Cuba lagi sebentar.",
     evidence: (n: string, avg: string, grades: string) => `Belum terbukti untung. Dalam ujian ${n} dagangan, purata ${avg} bagi setiap 1 USDT yang dirisikokan, selepas kos (${grades}). Untuk latihan sahaja.`,
     loss: (v: string) => `rugi ${v} USDT`, gain: (v: string) => `untung ${v} USDT`,
+    off: "Senarai ini dimatikan di Settings.",
     none: "Tiada peluang yang sepadan dengan tapisan ini.", empty: (n: number) => `Tiada peluang pada ${n} pair dalam 24 jam lalu.`,
     head: ["Gred", "Pair", "Arah", "Status", "Strategi", "Harga", "Masuk pada", "Stop loss", "TP1", "RR ke TP3", "Skor", "Umur"],
     all: { grade: "Semua gred", side: "Long dan short", status: "Aktif sahaja", strategy: "Semua strategi" }, everything: "Aktif dan tamat",
@@ -83,6 +84,7 @@ const TEXT = {
     wait: "The server has just woken up and is reading the market. The list appears after the first check.", fail: "This list could not be read. It is tried again by itself.",
     evidence: (n: string, avg: string, grades: string) => `Not proven to make money. Over ${n} tested trades these averaged a ${avg} for every 1 USDT at risk, after costs (${grades}). For practice only.`,
     loss: (v: string) => `loss of ${v} USDT`, gain: (v: string) => `gain of ${v} USDT`,
+    off: "This list is turned off in Settings.",
     none: "No opportunity matches these filters.", empty: (n: number) => `No opportunity on ${n} pairs in the last 24 hours.`,
     head: ["Grade", "Pair", "Side", "Status", "Strategy", "Price", "Enter at", "Stop", "TP1", "RR to TP3", "Score", "Age"],
     all: { grade: "All grades", side: "Long and short", status: "Active only", strategy: "All strategies" }, everything: "Active and ended",
@@ -132,7 +134,9 @@ export function OpportunityList({ data, error, lang }: { data: Data | null; erro
       </h2>
       <p className="text-muted max-w-[80ch]">{t.intro}</p>
       <p className="pending max-w-[80ch] mt-1 mb-3">{t.evidence(E.trades.toLocaleString("en-US"), E.averageR < 0 ? t.loss(avg) : t.gain(avg), Object.entries(E.grades).map(([g, v]) => `${g} ${signed(v)}`).join(", "))}</p>
-      {!data || !data.ready ? (
+      {data?.enabled === false ? (
+        <p className="text-muted">{t.off}</p>
+      ) : !data || !data.ready ? (
         <p className="text-muted">{error && !data ? t.fail : t.wait}</p>
       ) : (
         <>

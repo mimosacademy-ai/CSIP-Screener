@@ -7,6 +7,7 @@ import { db } from "@/db";
 import { marketSnapshots, signalCandidates } from "@/db/schema";
 import { type AppSettings, type Timeframe, TF_LABEL, TF_MS } from "@/lib/config";
 import { log } from "@/lib/health";
+import { emit } from "@/lib/intel/orchestrator";
 import type { MarketFlow } from "@/lib/providers/flow";
 import { HTF_CONTEXT } from "./confluence";
 import { advance } from "./lifecycle";
@@ -56,6 +57,17 @@ export function dataProblems(tf: Timeframe, mtf: MtfResult, flow: MarketFlow | n
   return out;
 }
 
+function basisOf(s: AppSettings, mtf: MtfResult, tf: Timeframe): Snapshot["basis"] {
+  const { smc, vuManChu, macd, asi, emaPeriod, atrPeriod, confluence, scoreWeights, minScore, minRiskReward, tpR, trailAtr, maxHoldBars, entryExpiryCandles, entryToleranceAtr, slAtrBuffer, feeRatePct, slippagePct, fundingReservePct } = s;
+  return {
+    parameters: { smc, vuManChu, macd, asi, emaPeriod, atrPeriod, confluence, scoreWeights, minScore, minRiskReward },
+    exits: { tpR, trailAtr, maxHoldBars, entryExpiryCandles, entryToleranceAtr, slAtrBuffer },
+    costs: { feeRatePct, slippagePct, fundingReservePct },
+    sources: Object.fromEntries(Object.keys(mtf.analyses).map((f) => [f, mtf.provider])),
+    regime: mtf.analyses[tf].intel,
+  };
+}
+
 export function buildSnapshot(a: {
   symbol: string; exchange: string; tf: Timeframe; rec: CandidateEvaluation; mtf: MtfResult; flow: MarketFlow | null; market: Snapshot["market"]; settings: AppSettings; now?: number;
 }): Snapshot {
@@ -74,6 +86,7 @@ export function buildSnapshot(a: {
       tp1: rec.tp1, tp2: rec.tp2, tp3: rec.tp3, netRr: rec.netRr, stopAtr: rec.stopAtr, atrPct: rec.atrPct,
     },
     frames: Object.fromEntries(Object.entries(mtf.analyses).map(([f, x]) => [f, frameView(x)])),
+    basis: basisOf(a.settings, mtf, tf),
     market: a.market, flow, problems: dataProblems(tf, mtf, flow, a.exchange, now),
   };
 }
@@ -103,15 +116,18 @@ export async function consider(signalId: string, snap: Snapshot, presetId: strin
     // The SMC signal is usable for this many candles after the one that carried it.
     expiresAt: new Date(anchorMs + (s.confluence.smcWindowBars + 2) * TF_MS[snap.tf]),
   };
+  let created = false;
   await db.transaction(async (tx) => {
     const [made] = await tx
       .insert(signalCandidates)
       .values({ signalId, symbol: snap.symbol, exchange: snap.exchange, direction: snap.direction, tf: snap.tf, state: "CANDIDATE", ...fresh })
       .onConflictDoNothing()
       .returning({ id: signalCandidates.signalId });
+    if (made) created = true;
     if (made) await advance(tx, signalId, ["CANDIDATE"], "The screen found an SMC signal", { score: snap.setup.score, failing: snap.setup.failing });
     await tx.update(signalCandidates).set({ ...fresh, evaluations: sql`${signalCandidates.evaluations} + 1`, updatedAt: new Date() }).where(eq(signalCandidates.signalId, signalId));
   });
+  if (created) emit("CANDIDATE_FOUND", signalId, `${snap.symbol} ${snap.tf} ${snap.direction}`, { score: snap.setup.score, failing: snap.setup.failing, regime: snap.basis?.regime?.regime ?? null });
   const { final } = await runAndStore(signalId, snap, await accountState(s), s);
   return final.decision === "APPROVED";
 }

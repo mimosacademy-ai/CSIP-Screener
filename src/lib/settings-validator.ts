@@ -121,6 +121,7 @@ export function sanitizeSettingsPatch(input: unknown): { patch: SettingsPatch; r
     if (Math.abs(total - 100) > 0.01) rejected.push(`opportunity weights must sum to 100 (got ${total.toFixed(1)})`);
     else if (!(grades.A > grades.B && grades.B > grades.C)) rejected.push("the grades must go down from A to C");
     else patch.opportunities = {
+      enabled: bool(o.enabled, b.enabled),
       weights, grades, minStopAtr,
       strategies: Object.fromEntries(OPPORTUNITY_STRATEGIES.map((k) => [k, bool(on[k], b.strategies[k])])) as typeof b.strategies,
       entry: o.entry === "CLOSE" || o.entry === "BREAK" ? o.entry : b.entry,

@@ -1,9 +1,10 @@
 /** The contracts between the agents. Everything an agent reads is in a Snapshot; everything it says is an Assessment. */
-import type { Direction, Timeframe } from "@/lib/config";
+import type { AppSettings, Direction, Timeframe } from "@/lib/config";
 import type { Gate } from "@/lib/engine/confluence";
 import type { Regime } from "@/lib/engine/regime";
 import type { ScorePart } from "@/lib/engine/score";
 import type { FeatureReading } from "@/lib/indicators/features";
+import type { RegimeState } from "@/lib/intel/regime";
 import type { MarketFlow } from "@/lib/providers/flow";
 
 export const AGENTS = ["MARKET", "TECHNICAL", "SMART_MONEY", "ORDER_FLOW", "TIMEFRAMES", "RISK", "STRATEGIST", "LEARNING"] as const;
@@ -79,6 +80,15 @@ export type Snapshot = {
   frames: Partial<Record<Timeframe, FrameView>>;
   market: { btc: MarketView; eth: MarketView };
   flow: MarketFlow | null;
+  /** What the numbers were made with, so the decision can be repeated later. Missing in snapshots from before it was kept. */
+  basis?: {
+    parameters: Pick<AppSettings, "smc" | "vuManChu" | "macd" | "asi" | "emaPeriod" | "atrPeriod" | "confluence" | "scoreWeights" | "minScore" | "minRiskReward">;
+    exits: Pick<AppSettings, "tpR" | "trailAtr" | "maxHoldBars" | "entryExpiryCandles" | "entryToleranceAtr" | "slAtrBuffer">;
+    costs: Pick<AppSettings, "feeRatePct" | "slippagePct" | "fundingReservePct">;
+    /** Exchange each timeframe's candles came from. */
+    sources: Record<string, string>;
+    regime: RegimeState | null;
+  };
   /** Reasons this data cannot support a signal. Empty when it can. */
   problems: string[];
 };

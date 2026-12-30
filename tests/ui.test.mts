@@ -28,7 +28,7 @@ const { chromium } = createRequire(import.meta.url)("playwright") as { chromium:
 
 const BASE = process.env.BASE_URL ?? "http://localhost:3000";
 const SHOTS = process.env.SHOTS;
-const PAGES = ["/", "/trade", "/belajar", "/agents", "/performance", "/learning", "/screener", "/backtest", "/history", "/system", "/settings", "/mcp", "/analysis/BTCUSDT"];
+const PAGES = ["/", "/trade", "/belajar", "/agents", "/intelligence", "/performance", "/learning", "/screener", "/backtest", "/history", "/system", "/settings", "/mcp", "/analysis/BTCUSDT"];
 const WIDTHS = [375, 768, 1280];
 const httpCredentials = process.env.APP_PASSWORD ? { username: "test", password: process.env.APP_PASSWORD } : undefined;
 

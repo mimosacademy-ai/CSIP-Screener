@@ -2,7 +2,7 @@
 
 /** What the panel knew and decided about one setup, and everything that happened to it since. */
 import Link from "next/link";
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import type { dossier } from "@/lib/queries";
 import { onlyOverLimit, type RiskCheck } from "@/lib/agents/risk";
 import type { Evidence } from "@/lib/agents/types";
@@ -229,6 +229,7 @@ export function DebateView({ debate }: { debate: { trigger: string; turns: unkno
 
 export function ReviewView({ review }: { review: { kind: string; evaluation: unknown; answers: unknown; conference: unknown; createdAt: string } }) {
   const e = review.evaluation as Evaluation;
+  const questions = (review.evaluation as { questions?: Array<{ question: string; answer: string }> }).questions;
   const answers = review.answers as Array<{ agent: string; worked: string; failed: string; usefulEvidence: string[]; misleadingEvidence: string[]; regimeChanged: string; entryTiming: string; stopPlacement: string; betterFilter: string }>;
   const talk = review.conference as { lesson: string; ideas: string[]; engine: string };
   const pct = (v: number | null) => (v === null ? "–" : `${Math.round(v * 100)}%`);
@@ -242,6 +243,16 @@ export function ReviewView({ review }: { review: { kind: string; evaluation: unk
           <p className="text-muted">
             Best {signed(e.mfeR, 2, "R")}, worst {signed(e.maeR === null ? null : -Math.abs(e.maeR), 2, "R")}, open for {Math.round(e.minutes ?? 0)} minutes. Entry quality {pct(e.entryQuality)}, exit quality {pct(e.exitQuality)}. Planned reward {e.plannedRr?.toFixed(2) ?? "–"}R.
           </p>
+        )}
+        {questions && (
+          <dl className="grid sm:grid-cols-[250px_1fr] gap-x-4 gap-y-1">
+            {questions.map((q) => (
+              <Fragment key={q.question}>
+                <dt className="text-muted">{q.question}</dt>
+                <dd>{q.answer}</dd>
+              </Fragment>
+            ))}
+          </dl>
         )}
         <details>
           <summary className="cursor-pointer text-[var(--accent)]">Answers of each analyst</summary>

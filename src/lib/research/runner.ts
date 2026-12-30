@@ -22,7 +22,7 @@ import { regimeProfiles } from "./adaptive";
 import { choose, judge, rank } from "./judge";
 import { applyPoint, around, asVersionParams, coarse, describePoint, type Point, pointKey, pointProblem } from "./space";
 import { splitPeriod, type Split } from "./split";
-import { beats, metrics, type T } from "./stats";
+import { beats, believe, metrics, type T } from "./stats";
 import { type Bench, comboKey, COMBOS, type Part, PARTS, prepareInSteps, runCombo, runRules, seriesInSteps } from "./variants";
 
 export const KINDS = ["ABLATION", "OPTIMIZE", "SHADOW"] as const;
@@ -217,6 +217,12 @@ async function gather(id: number, phases: string[]): Promise<{ runs: Map<string,
 
 
 
+/** How the running rules did on the part that may be looked at. The signal list shows it beside each signal. */
+function runningOf(list: T[], cost: number) {
+  const m = metrics(list, cost);
+  return { trades: m.trades, expectancy: m.trades ? m.expectancy : null, low: believe(list)?.low ?? null };
+}
+
 /** Moves an experiment on when every pair of its phase is done. */
 async function nextPhase(e: Experiment, now: number): Promise<Partial<typeof researchExperiments.$inferInsert>> {
   const spec = e.spec as Spec;
@@ -243,6 +249,7 @@ async function nextPhase(e: Experiment, now: number): Promise<Partial<typeof res
   }
   const choice = choose(own);
   const result = {
+    running: runningOf(runs.get(BASE) ?? [], cost),
     choice, pairs, candles, exchange: spec.exchange,
     ranked: ranked.map((r) => ({ key: r.key, strength: Number.isFinite(r.strength) ? r.strength : null, train: r.train, validation: r.validation })),
     regimes: regimeProfiles(runs, BASE, spec.split, cost),

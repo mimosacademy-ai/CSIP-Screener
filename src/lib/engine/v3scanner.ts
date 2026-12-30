@@ -42,6 +42,9 @@ import type { Snapshot } from "@/lib/agents/types";
 import { signalLight, type SignalLight } from "@/db/light";
 import { forgetAnswers } from "@/lib/answers";
 import { log } from "@/lib/health";
+import { breadthOf, type MarketState, observeMarket } from "@/lib/intel/market";
+import { emit } from "@/lib/intel/orchestrator";
+import type { MarketRegime } from "@/lib/intel/regime";
 import { recordSignalLatency } from "@/lib/metrics";
 import type { MarketFlow } from "@/lib/providers/flow";
 import { buildSnapshot, consider, expireCandidates, marketView } from "./candidates";
@@ -192,6 +195,8 @@ async function scanOnce(opts: ScanOptions): Promise<V3ScanSummary> {
   const readings: PairReading[] = [];
   const sources: Record<string, number> = {};
   let newestClose = 0;
+  const charts: Partial<Record<Timeframe, Array<{ regime: MarketRegime; emaSide: number }>>> = {};
+  const btcRegime: MarketState["btc"] = {};
   let slowestChartMs = 0;
 
   // Task rows are accumulated per pair and written in ONE batched statement; the
@@ -290,6 +295,11 @@ async function scanOnce(opts: ScanOptions): Promise<V3ScanSummary> {
     let pairHadError = false;
     higherFrames.push(...newHigherFrames(row.symbol, mtf));
     if (mtf.rows.length) scannedOk.push(row.symbol);
+    for (const [tf, a] of Object.entries(mtf.analyses) as Array<[Timeframe, MtfResult["analyses"][Timeframe]]>) {
+      if (!a.intel) continue;
+      (charts[tf] ??= []).push({ regime: a.intel.regime, emaSide: a.emaSide });
+      if (row.symbol === BTC_SYMBOL) btcRegime[tf] = a.intel;
+    }
     for (const src of Object.values(mtf.sources)) sources[src] = (sources[src] ?? 0) + 1;
     const frames = Object.fromEntries(mtf.rows.map((r) => [r.tf, { stale: r.stale, gaps: r.gaps }]));
     slowestChartMs = Math.max(slowestChartMs, Date.now() - chartStart);
@@ -361,6 +371,8 @@ async function scanOnce(opts: ScanOptions): Promise<V3ScanSummary> {
       log("error", "setup-failed", { symbol: f.ctx.row.symbol, tf: f.tf, error: (err as Error).message });
     }
   }
+  emit("MARKET_READ", String(job.id));
+  observeMarket({ at: Date.now(), exchange: provider, btc: btcRegime, breadth: Object.fromEntries(Object.entries(charts).map(([tf, list]) => [tf, breadthOf(list)])) });
   await expireCandidates();
   await markHistoryOk(scannedOk);
   // A scan writes one row per pair and frame; a day of them is plenty.
@@ -679,6 +691,7 @@ export async function publishSignal(ctx: SignalContext, rec: CandidateEvaluation
   });
   if (!inserted.length) return "PUBLISHED";
   recordSignalLatency(Date.now() - confirmedMs);
+  emit("SIGNAL_PUBLISHED", id, `${row.symbol} ${tf} ${direction}`, { score: rec.score, rating: rec.rating, version: settings.strategyVersion, paper: !overLimit });
 
   await storeIndicatorSnapshots(id, analysis, rec, settings.strategyVersion);
   if (settings.alerts.enabled && rec.score >= settings.minScore) {

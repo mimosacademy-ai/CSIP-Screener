@@ -247,6 +247,7 @@ export function SettingsView() {
           <h2>Opportunities A, B and C</h2>
           <p className="text-muted max-w-[75ch]">These decide what the graded list shows. They do not change the strict signals or the paper account. The test result on the list was measured with the values set at first; other values have not been tested.</p>
         </div>
+        <Check label="Look for them" checked={opp.enabled} onChange={(on) => setO({ enabled: on })} />
         <div className="grid sm:grid-cols-2 gap-x-8 gap-y-4">
           <div className="grid grid-cols-3 gap-2">
             {(["A", "B", "C"] as const).map((k) => (
@@ -284,7 +285,7 @@ export function SettingsView() {
         className="panel p-4 sm:p-6 space-y-5"
         onSubmit={(e) => {
           e.preventDefault();
-          void send("/api/settings", "PUT", { risk: settings.risk, maxSpreadPct: settings.maxSpreadPct, agents: settings.agents, learning: settings.learning }, "Risk and agent settings saved.");
+          void send("/api/settings", "PUT", { research: settings.research, risk: settings.risk, maxSpreadPct: settings.maxSpreadPct, agents: settings.agents, learning: settings.learning }, "Risk and agent settings saved.");
         }}
       >
         <div>
@@ -292,6 +293,9 @@ export function SettingsView() {
           <p className="text-muted max-w-[75ch]">These limits apply to the paper account. This application has no way to place a real order.</p>
         </div>
         <div className="grid sm:grid-cols-2 gap-x-8 gap-y-4">
+          <Check label="Run research in the background" checked={settings.research.enabled} onChange={(on) => setS({ research: { ...settings.research, enabled: on } })} />
+          <Num label="Pairs in each experiment" min={5} max={100} value={settings.research.pairs} onChange={(v) => setS({ research: { ...settings.research, pairs: v } })} />
+          <Num label="Pause between two pieces of research" unit="seconds" min={15} max={3600} value={settings.research.unitSeconds} onChange={(v) => setS({ research: { ...settings.research, unitSeconds: v } })} />
           <Num label="Paper account" unit="USDT" min={100} max={1e8} step={100} value={settings.risk.paperEquity} onChange={(v) => setR({ paperEquity: v })} />
           <Num label="Risk per position" unit="% of the account" help="0.5 is the most this application allows" min={0.05} max={0.5} step={0.05} value={settings.risk.riskPerTradePct} onChange={(v) => setR({ riskPerTradePct: v })} />
           <Num label="Stop for the day after losing" unit="% of the account" min={0.5} max={20} step={0.5} value={settings.risk.dailyLossLimitPct} onChange={(v) => setR({ dailyLossLimitPct: v })} />

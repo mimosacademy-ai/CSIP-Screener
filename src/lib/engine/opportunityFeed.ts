@@ -4,6 +4,7 @@
  * It is found again from closed candles after every candle, 24 hours back, so nothing is lost while a free server
  * sleeps. Kept in memory: never judged by the agent panel, published, traded on paper or sent.
  */
+import { getSettings } from "@/lib/settings";
 import { sharedAnswer } from "@/lib/answers";
 import { type AppSettings, type EntryStatus, TF_MS, type Timeframe } from "@/lib/config";
 import type { CandleLike } from "@/lib/indicators/core";
@@ -98,6 +99,7 @@ function tally(rows: OpportunityView[]) {
 
 async function read() {
   const b = g.__opportunities;
+  const { opportunities } = await getSettings();
   const now = Date.now();
   const all = (b?.list ?? []).flatMap((o) => {
     const p = livePriceOn(o.symbol, o.exchange);
@@ -109,7 +111,7 @@ async function read() {
   all.sort(byQuality);
   const ended = (r: OpportunityView) => STAGE[r.status] === 2;
   return {
-    at: now, hours: OPPORTUNITY_HOURS, ready: Boolean(b), readAt: b?.at ?? null, pairs: b?.pairs ?? 0, onHold: b?.onHold ?? 0, unread: b?.unread ?? 0,
+    enabled: opportunities.enabled, at: now, hours: OPPORTUNITY_HOURS, ready: Boolean(b), readAt: b?.at ?? null, pairs: b?.pairs ?? 0, onHold: b?.onHold ?? 0, unread: b?.unread ?? 0,
     rows: [...all.filter((r) => !ended(r)), ...all.filter(ended).sort((x, y) => y.at - x.at).slice(0, ENDED_SHOWN)],
     ended: all.filter(ended).length,
     tally: tally(all.filter((r) => r.at >= now - WINDOW_MS)),

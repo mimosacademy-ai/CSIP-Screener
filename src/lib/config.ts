@@ -173,6 +173,8 @@ export const DEFAULT_SETTINGS = {
    * They are shown and followed, never sent to the agent panel or the paper account.
    */
   opportunities: {
+    /** Turned off, the finder computes nothing and its list is empty. It has not been shown to earn anything. */
+    enabled: true,
     /** Points of each part (must sum to 100). */
     weights: { htf: 20, structure: 25, momentum: 20, timing: 20, risk: 15 },
     /** Lowest score of each grade. */

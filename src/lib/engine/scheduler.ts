@@ -19,12 +19,16 @@ import { desc, inArray, lt } from "drizzle-orm";
 import { db } from "@/db";
 import { instruments, scanJobs, signals } from "@/db/schema";
 import { OPEN_SIGNAL_STATUSES } from "@/lib/config";
+import { getEffectiveSettings } from "./presets";
 import { isScanRunning, monitorEntryValidity, runV3Scan } from "./v3scanner";
 import { watchScans } from "./watch";
 
 import { log, recordHealth } from "@/lib/health";
+import { beat, emit, on } from "@/lib/intel/orchestrator";
+import { adviseRollback } from "@/lib/intel/rollback";
 import { reviewEnded } from "@/lib/learning/review";
 import { closeInterrupted } from "@/lib/learning/validate";
+import { tickResearch } from "@/lib/research/runner";
 import { startCandleStream, tickCandleStream } from "@/lib/stream/candleStream";
 import { setUrgentSymbols, startPriceHub, priceHubStats, tickPriceHub } from "@/lib/stream/priceHub";
 
@@ -164,6 +168,7 @@ async function loop() {
   tickPriceHub();
   tickCandleStream();
   // Open signals are followed during a scan too; a scan must not delay a stop.
+  const load = beat(LOOP_MS);
   void tick(s).catch((err) => log("error", "tick", { error: (err as Error).message }));
   if (s.busy) return;
   let settings;
@@ -178,6 +183,9 @@ async function loop() {
   const now = Date.now();
 
   await refreshUniverseIfNeeded(s, settings.universeRefreshSeconds);
+
+  // Last in line, and only in the quiet time between scans.
+  if (!load.overloaded) tickResearch(await getEffectiveSettings(), { scanning: isScanRunning(), nextScanAt: s.nextScanAt }, now);
 
   const scanDue = s.lastScanStartedAt === null || now >= (s.nextScanAt ?? 0);
   if (scanDue && !isScanRunning()) {
@@ -222,7 +230,7 @@ async function tick(s: SchedState) {
       // A signal ends here or in a scan. The second kind, and a review that failed, wait five minutes at most.
       if (counts.changed || now - s.lastReviewAt >= REVIEW_EVERY_MS) {
         s.lastReviewAt = now;
-        void reviewEnded().catch((err) => log("error", "review", { error: (err as Error).message }));
+        emit("SIGNAL_ENDED", String(now));
       }
     }
   } finally {
@@ -233,6 +241,8 @@ async function tick(s: SchedState) {
 export function ensureScheduler() {
   const s = state();
   if (s.timer || process.env.DISABLE_SCHEDULER === "1") return s;
+  on("SIGNAL_ENDED", reviewEnded);
+  on("SIGNAL_REVIEWED", adviseRollback);
   s.timer = setInterval(() => {
     void loop();
   }, LOOP_MS);

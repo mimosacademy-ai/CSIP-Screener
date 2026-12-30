@@ -4,7 +4,7 @@ import type { PgTable } from "drizzle-orm/pg-core";
 import { db } from "@/db";
 import {
   agentAssessments, agentDebates, improvementProposals, lifecycleEvents, marketSnapshots, modelInvocations, paperTrades, riskDecisions, signalCandidates, signalIndicatorSnapshots, signals, strategyEvents, strategyVersions, tradeReviews, tradingPresets,
-  validationRuns,
+  researchExperiments, validationRuns,
 } from "@/db/schema";
 import { resetVersionCache } from "@/lib/learning/versions";
 import { getSettings, saveSettings } from "@/lib/settings";
@@ -15,7 +15,7 @@ export type Backup = { app: "confluence"; format: 1; createdAt: string; settings
 
 /** The panel's records, parents before children. */
 const RECORDS = {
-  signalIndicatorSnapshots, strategyVersions, strategyEvents, signalCandidates, marketSnapshots, agentAssessments, agentDebates, riskDecisions, lifecycleEvents, paperTrades, tradeReviews, improvementProposals, validationRuns, modelInvocations,
+  signalIndicatorSnapshots, strategyVersions, strategyEvents, signalCandidates, marketSnapshots, agentAssessments, agentDebates, riskDecisions, lifecycleEvents, paperTrades, tradeReviews, improvementProposals, validationRuns, modelInvocations, researchExperiments,
 } satisfies Record<string, PgTable>;
 
 export async function exportBackup(): Promise<Backup> {

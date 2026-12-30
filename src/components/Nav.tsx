@@ -14,6 +14,7 @@ const MAIN = [
   ["/history", "History"],
 ] as const;
 const MORE = [
+  ["/intelligence", "Intelligence"],
   ["/agents", "Agents"],
   ["/learning", "Learning Lab"],
   ["/backtest", "Backtest"],

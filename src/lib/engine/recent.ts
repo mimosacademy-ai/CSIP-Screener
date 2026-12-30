@@ -74,7 +74,7 @@ export async function renewRecent(rows: RecentRow[], tfs: Timeframe[], settings:
           const htf: Partial<Record<Timeframe, CandleLike[]>> = {};
           for (const t of HTF_CONTEXT[tf]) htf[t] = (await read(t)).candles;
           const series = buildSeries(own.candles, settings);
-          if (!row.hold) opportunities.push(...readOpportunities(row, tf, own.candles, htf, settings, now, series));
+          if (!row.hold && settings.opportunities.enabled) opportunities.push(...readOpportunities(row, tf, own.candles, htf, settings, now, series));
           for (const s of recentSetups({ symbol: row.symbol, tf, candles: own.candles, htf, settings, now, series })) list.push({ ...s, ...row, tf, id: setupId(row, tf, s.plan.direction, s.anchorMs) });
         } catch {
           unread++;
