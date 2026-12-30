@@ -1,7 +1,7 @@
 /** The intelligence layer without a database: regimes, quality, exposure, statistics, judging, the search space and the roles. */
 import "./env.mts";
-import { DEFAULT_SETTINGS, PRESETS, type AppSettings } from "../src/lib/config";
-import { applyPresetToSettings } from "../src/lib/engine/presets";
+import { DEFAULT_SETTINGS, PRESETS, SIGNAL_TIMEFRAMES, type AppSettings } from "../src/lib/config";
+import { applyPresetToSettings, presetForTimeframe } from "../src/lib/engine/presets";
 import { buildSeries } from "../src/lib/engine/confluence";
 import type { CandleLike } from "../src/lib/indicators/core";
 import { correlation, exposureOf } from "../src/lib/intel/exposure";
@@ -219,13 +219,16 @@ section("Settings of research");
   check("it is off unless someone turns it on", DEFAULT_SETTINGS.research.enabled === false);
 }
 
-section("Intraday gives H4 signals only");
+section("Three timeframes at once");
 {
-  const now = applyPresetToSettings(PRESETS.intraday, s);
-  const before = applyPresetToSettings({ ...PRESETS.intraday, signalTimeframes: ["1h", "4h"] }, s);
-  check("H4 is the only signal timeframe", now.signalTimeframes.join() === "4h");
-  check("the H4 rules are the ones that were tested", now.preferredTimeframe === "1h" && JSON.stringify({ ...now, signalTimeframes: 0 }) === JSON.stringify({ ...before, signalTimeframes: 0 }));
-  check("a stored preset is replaced by the new one", PRESETS.intraday.version === 5);
+  const rules = Object.fromEntries(SIGNAL_TIMEFRAMES.map((tf) => [tf, { ...presetForTimeframe(tf), settings: applyPresetToSettings(presetForTimeframe(tf).config, s) }]));
+  check("M15, H1 and H4 each have a preset of their own", Object.entries(rules).map(([tf, r]) => `${tf} ${r.id}`).join() === "15m scalper,1h intraday,4h swing");
+  check("each is written for its own timeframe and finds signals there only", SIGNAL_TIMEFRAMES.every((tf) => rules[tf].config.preferredTimeframe === tf && rules[tf].config.signalTimeframes.join() === tf));
+  check("whichever preset is chosen, all three are scanned", Object.values(PRESETS).every((p) => applyPresetToSettings(p, s).signalTimeframes.join() === "15m,1h,4h"));
+  const own = SIGNAL_TIMEFRAMES.map((tf) => rules[tf].settings);
+  check("volatility limits, entry window in hours and reward differ", new Set(own.map((x) => x.maxAtrPctOfPrice)).size === 3 && new Set(own.map((x) => x.minRiskReward)).size === 3 && new Set(own.map((x, i) => x.entryExpiryCandles * [0.25, 1, 4][i])).size === 3);
+  check("H1 opportunities have the wider stop that held up in the study, the others the default", own.map((x) => x.opportunities.minStopAtr).join() === "1.5,2,1.5");
+  check("risk limits are the same for all", new Set(own.map((x) => JSON.stringify(x.risk))).size === 1);
 }
 
 section("When to go back");

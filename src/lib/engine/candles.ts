@@ -161,6 +161,19 @@ function withoutAsking(provider: string, symbol: string, tf: Timeframe, from: nu
   return combineRange(quarter, tf, from, to);
 }
 
+/** Closed 15-minute candles from `from` on that are held already, without asking anyone. It stops at the first one missing. */
+export function heldQuarters(provider: string, symbol: string, from: number, now = Date.now()): Candle[] {
+  const step = TF_MS["15m"];
+  const held = new Map((memCache.get(quarters.get(`${provider}:${symbol}`) ?? "")?.candles ?? []).slice(-20).map((c) => [c.openTimeMs, c]));
+  const out: Candle[] = [];
+  for (let t = Math.ceil(from / step) * step; t + step <= now; t += step) {
+    const c = streamedQuarter(provider, symbol, t) ?? held.get(t);
+    if (!c) break;
+    out.push(c);
+  }
+  return out;
+}
+
 export type GetCandlesOptions = {
   persist?: boolean;
   refreshFromApi?: boolean;

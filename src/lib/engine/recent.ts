@@ -13,12 +13,11 @@ import { sharedAnswer } from "@/lib/answers";
 import { type AppSettings, type Direction, type Timeframe } from "@/lib/config";
 import { log } from "@/lib/health";
 import type { CandleLike } from "@/lib/indicators/core";
-import { formingCandle } from "@/lib/stream/candleStream";
 import { livePriceOn } from "@/lib/stream/priceHub";
 import { getCandles, latestClosedOpenTime } from "./candles";
-import { buildSeries, HTF_CONTEXT, type StrategySeries } from "./confluence";
-import { keepOpportunities, type KeptOpportunity, readOpportunities } from "./opportunityFeed";
-import { activePresetId } from "./presets";
+import { buildSeries, ENTRY_FRAME, HTF_CONTEXT, type StrategySeries } from "./confluence";
+import { barsSince, keepOpportunities, type KeptOpportunity, readOpportunities } from "./opportunityFeed";
+import { presetForTimeframe } from "./presets";
 import { replay, type ReplaySetup } from "./replay";
 import { roundTripCostPct, stepTrade, type TradeState } from "./trade";
 
@@ -26,7 +25,7 @@ export const RECENT_HOURS = 24;
 const WINDOW_MS = RECENT_HOURS * 3_600_000;
 
 /** The id a setup has as a signal: one for each SMC signal of a pair, timeframe, side and preset. */
-export const setupId = (row: { exchange: string; symbol: string }, tf: Timeframe, direction: Direction, anchorMs: number | null) => `${row.exchange}-${row.symbol}-${tf}-${direction}-${activePresetId()}-${anchorMs}`;
+export const setupId = (row: { exchange: string; symbol: string }, tf: Timeframe, direction: Direction, anchorMs: number | null) => `${row.exchange}-${row.symbol}-${tf}-${direction}-${presetForTimeframe(tf).id}-${anchorMs}`;
 
 /** Setups confirmed in the last 24 hours before `now`, by the same rules as a live scan. */
 export function recentSetups(input: { symbol: string; tf: Timeframe; candles: CandleLike[]; htf: Partial<Record<Timeframe, CandleLike[]>>; settings: AppSettings; now: number; series?: StrategySeries }): ReplaySetup[] {
@@ -45,23 +44,34 @@ export function standingOf(s: Pick<ReplaySetup, "plan"> & { state: TradeState },
 }
 
 export type RecentRow = { symbol: string; exchange: string; hold: string | null };
-type Kept = ReplaySetup & RecentRow & { id: string; tf: Timeframe };
-type State = { key: string; at: number; busy: boolean; pairs: number; unread: number; costPct: number; list: Kept[] };
+type Kept = ReplaySetup & RecentRow & { id: string; tf: Timeframe; readTo: number };
+/** What one chart gave at its newest closed candle. Kept until the next one closes, so H1 and H4 are not computed again every quarter. */
+type Reading = { key: string; hold: boolean; setups: Kept[]; opportunities: KeptOpportunity[] };
+type State = { key: string; at: number; busy: boolean; pairs: number; unread: number; costPct: number; list: Kept[]; charts: Map<string, Reading> };
 const g = globalThis as typeof globalThis & { __recentSetups?: State };
-const state = () => (g.__recentSetups ??= { key: "", at: 0, busy: false, pairs: 0, unread: 0, costPct: 0, list: [] });
+const state = () => (g.__recentSetups ??= { key: "", at: 0, busy: false, pairs: 0, unread: 0, costPct: 0, list: [], charts: new Map() });
 
-/** Reads the last 24 hours again, once for every closed candle. Call it after a scan: the candles are in memory then. */
-export async function renewRecent(rows: RecentRow[], tfs: Timeframe[], settings: AppSettings, now = Date.now()): Promise<void> {
+/** The settings of each timeframe that finds signals. */
+export type RulesOf = Partial<Record<Timeframe, { settings: AppSettings }>>;
+
+/** Reads the last hours again, once for every closed candle of each timeframe. Call it after a scan: the candles are in memory then. */
+export async function renewRecent(rows: RecentRow[], rules: RulesOf, now = Date.now()): Promise<void> {
   const st = state();
-  const key = [rows[0]?.exchange, activePresetId(), JSON.stringify(settings), rows.length, ...tfs.map((tf) => latestClosedOpenTime(tf, now))].join("|");
-  if (st.busy || !rows.length || st.key === key) return;
+  const frames = Object.entries(rules).map(([tf, r]) => ({ tf: tf as Timeframe, settings: r.settings, key: [rows[0]?.exchange, presetForTimeframe(tf as Timeframe).id, JSON.stringify(r.settings), latestClosedOpenTime(tf as Timeframe, now)].join("|") }));
+  const key = [rows.length, ...frames.map((f) => f.key)].join("|");
+  if (st.busy || !rows.length || !frames.length || st.key === key) return;
   st.busy = true;
   try {
-    const list: Kept[] = [];
-    const opportunities: KeptOpportunity[] = [];
+    const charts = new Map<string, Reading>();
     let unread = 0;
     for (const row of rows) {
-      for (const tf of tfs) {
+      for (const { tf, settings, key: wanted } of frames) {
+        const id = `${row.exchange}:${row.symbol}:${tf}`;
+        const known = st.charts.get(id);
+        if (known?.key === wanted && known.hold === Boolean(row.hold)) {
+          charts.set(id, known);
+          continue;
+        }
         try {
           const read = async (t: Timeframe) => {
             const r = await getCandles(row.symbol, t, settings.candlesPerTimeframe[t]);
@@ -71,19 +81,28 @@ export async function renewRecent(rows: RecentRow[], tfs: Timeframe[], settings:
             return r;
           };
           const own = await read(tf);
-          const htf: Partial<Record<Timeframe, CandleLike[]>> = {};
-          for (const t of HTF_CONTEXT[tf]) htf[t] = (await read(t)).candles;
+          const others: Partial<Record<Timeframe, CandleLike[]>> = {};
+          for (const t of HTF_CONTEXT[tf]) others[t] = (await read(t)).candles;
+          // Only a finer reading of the entry, so a hole in it costs that reading and nothing else.
+          const below = ENTRY_FRAME[tf];
+          if (below) others[below] = await read(below).then((r) => r.candles, () => undefined);
           const series = buildSeries(own.candles, settings);
-          if (!row.hold && settings.opportunities.enabled) opportunities.push(...readOpportunities(row, tf, own.candles, htf, settings, now, series));
-          for (const s of recentSetups({ symbol: row.symbol, tf, candles: own.candles, htf, settings, now, series })) list.push({ ...s, ...row, tf, id: setupId(row, tf, s.plan.direction, s.anchorMs) });
+          const readTo = own.candles[own.candles.length - 1].closeTimeMs + 1;
+          charts.set(id, {
+            key: wanted, hold: Boolean(row.hold),
+            opportunities: !row.hold && settings.opportunities.enabled ? readOpportunities(row, tf, own.candles, others, settings, now, series) : [],
+            setups: recentSetups({ symbol: row.symbol, tf, candles: own.candles, htf: others, settings, now, series }).map((s) => ({ ...s, ...row, tf, readTo, id: setupId(row, tf, s.plan.direction, s.anchorMs) })),
+          });
         } catch {
           unread++;
         }
         await new Promise((r) => setTimeout(r, 5)); // prices, visitors and the host's health check go first
       }
     }
-    keepOpportunities({ at: Date.now(), pairs: rows.length, onHold: rows.filter((r) => r.hold).length, unread, list: opportunities }, settings);
-    Object.assign(st, { key, at: Date.now(), pairs: rows.length, unread, costPct: roundTripCostPct(settings), list });
+    const all = [...charts.values()];
+    const costPct = roundTripCostPct(frames[0].settings);
+    keepOpportunities({ at: Date.now(), pairs: rows.length, onHold: rows.filter((r) => r.hold).length, unread, costPct, frames: frames.map((f) => f.tf), list: all.flatMap((c) => c.opportunities) });
+    Object.assign(st, { key, at: Date.now(), pairs: rows.length, unread, costPct, charts, list: all.flatMap((c) => c.setups) });
   } catch (err) {
     log("warn", "recent-setups", { error: (err as Error).message });
   } finally {
@@ -99,9 +118,8 @@ async function read() {
   const rows = st.list
     .filter((s) => s.plan.confirmedMs >= now - WINDOW_MS)
     .map((s) => {
-      // The candle that is still open may already have reached the stop or the target.
-      const open = formingCandle(s.exchange, s.symbol, now)?.candle;
-      const seen = open && s.tf === "15m" && open.openTimeMs >= s.plan.confirmedMs ? stepTrade(s.plan, s.state, { openMs: open.openTimeMs, closeMs: now, open: open.open, high: open.high, low: open.low, close: open.close }, st.costPct) : s.state;
+      // The minutes since its last closed candle may already have reached the stop or the target.
+      const seen = barsSince(s, now).reduce((a, bar) => stepTrade(s.plan, a, bar, st.costPct), s.state);
       const p = livePriceOn(s.symbol, s.exchange);
       const price = p && now - p.updatedAt <= 60_000 ? p.price : null;
       const { plan } = s;

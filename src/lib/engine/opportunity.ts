@@ -13,7 +13,7 @@
 import { TF_MS, type AppSettings, type Direction, type OpportunityStrategy, type Timeframe } from "@/lib/config";
 import { asiSide } from "@/lib/indicators/asi";
 import { type CandleLike, isNum } from "@/lib/indicators/core";
-import { buildSeries, emaSideAt, HTF_CONTEXT, type HtfSide, type StrategySeries } from "./confluence";
+import { buildSeries, emaSideAt, ENTRY_FRAME, HTF_CONTEXT, type HtfSide, type StrategySeries } from "./confluence";
 import { type FunnelStep, htfLookup, type ReplayResult, type ReplayTrade } from "./replay";
 import { regimeOf } from "./regime";
 import { readFeatures } from "@/lib/indicators/features";
@@ -30,7 +30,10 @@ export type Opportunity = {
   /** The strategy that started it, then any others that fired on the same candle. They are one opportunity, not several. */
   strategies: OpportunityStrategy[];
   kind: OpportunityKind;
+  /** Points on the scale all timeframes share. */
   score: number;
+  /** The plain sum of the five parts, before it was put on that scale. */
+  raw: number;
   grade: Grade;
   parts: OpportunityPart[];
   supports: string[];
@@ -48,13 +51,12 @@ export type Opportunity = {
   atrPct: number;
 };
 
-const BREAK_BARS = 20;
 const SQUEEZE_BARS = 100;
 /** Order matters: when several fire on one candle the first one names the opportunity. */
 const ORDER: OpportunityStrategy[] = ["STRUCTURE_SHIFT", "BREAKOUT", "VOLATILITY", "PULLBACK", "SR_REACTION", "TREND", "EARLY_REVERSAL", "EMA_TREND", "MACD_SHIFT", "RSI_RECOVERY"];
 const REVERSALS: OpportunityStrategy[] = ["STRUCTURE_SHIFT", "SR_REACTION", "EARLY_REVERSAL", "RSI_RECOVERY"];
 
-type At = { s: StrategySeries; i: number; sign: 1 | -1 };
+type At = { s: StrategySeries; i: number; sign: 1 | -1; o: AppSettings["opportunities"] };
 
 /** Highest high (or lowest low) of the `n` candles before bar i. NaN until there are enough. */
 function extreme(c: CandleLike[], i: number, n: number, sign: number): number {
@@ -81,10 +83,10 @@ function squeezed(s: StrategySeries, i: number): boolean {
 const DETECT: Record<OpportunityStrategy, (a: At) => boolean> = {
   TREND: ({ s, i, sign }) => (sign > 0 ? s.smc.bullBOS[i] && !s.smc.bullCHoCH[i] : s.smc.bearBOS[i] && !s.smc.bearCHoCH[i]),
   STRUCTURE_SHIFT: ({ s, i, sign }) => (sign > 0 ? s.smc.bullCHoCH : s.smc.bearCHoCH)[i],
-  BREAKOUT: ({ s, i, sign }) => {
+  BREAKOUT: ({ s, i, sign, o }) => {
     const c = s.candles;
-    const beyond = (k: number) => sign * (c[k].close - extreme(c, k, BREAK_BARS, sign)) > 0;
-    return i > BREAK_BARS && s.features.relVolume[i] >= 1.5 && beyond(i) && !beyond(i - 1);
+    const beyond = (k: number) => sign * (c[k].close - extreme(c, k, o.breakoutBars, sign)) > 0;
+    return i > o.breakoutBars && s.features.relVolume[i] >= o.breakoutVolume && beyond(i) && !beyond(i - 1);
   },
   VOLATILITY: ({ s, i, sign }) => {
     const c = s.candles[i];
@@ -112,7 +114,7 @@ const DETECT: Record<OpportunityStrategy, (a: At) => boolean> = {
 /** The strategies that fire on closed candle i, in one direction. */
 export function detect(s: StrategySeries, i: number, direction: Direction, cfg: AppSettings): OpportunityStrategy[] {
   if (i < 2) return [];
-  const a: At = { s, i, sign: direction === "LONG" ? 1 : -1 };
+  const a: At = { s, i, sign: direction === "LONG" ? 1 : -1, o: cfg.opportunities };
   return ORDER.filter((id) => cfg.opportunities.strategies[id] && DETECT[id](a));
 }
 
@@ -120,7 +122,7 @@ export function detect(s: StrategySeries, i: number, direction: Direction, cfg: 
 type Check = [name: string, weight: number, got: boolean | number | null];
 
 /** How the evidence of bar i stands for one direction. The same readings for every strategy, so grades compare. */
-export function weigh(s: StrategySeries, i: number, direction: Direction, htf: HtfSide[], levels: { stopAtr: number; costShare: number }, cfg: AppSettings) {
+export function weigh(s: StrategySeries, i: number, direction: Direction, htf: HtfSide[], levels: { stopAtr: number; costShare: number }, cfg: AppSettings, entry: HtfSide | null = null) {
   const sign = direction === "LONG" ? 1 : -1;
   const o = cfg.opportunities;
   const f = readFeatures(s.features, s.candles, i);
@@ -171,6 +173,7 @@ export function weigh(s: StrategySeries, i: number, direction: Direction, htf: H
       ["distance from EMA20", 4, late === null ? null : late <= 1 ? 1 : late >= 3 ? 0 : (3 - late) / 2],
       ["candle close", 3, span > 0 ? (sign > 0 ? bar.close - bar.low : bar.high - bar.close) / span : 0.5],
       ["volume", 3, f.relVolume === null ? null : f.relVolume / 1.5],
+      ...(entry?.trend ? [[`${entry.tf} structure`, 2, side(entry.trend)] as Check] : []),
     ]),
     risk: mean([
       ["cost against risk", 5, 1 - levels.costShare / (2 * o.maxCostShare)],
@@ -180,6 +183,22 @@ export function weigh(s: StrategySeries, i: number, direction: Direction, htf: H
   };
   const parts = (Object.keys(o.weights) as PartKey[]).map((key) => ({ key, weight: o.weights[key], value: value[key] }));
   return { parts, supports, against, missing, score: Math.round(parts.reduce((a, p) => a + p.weight * p.value, 0)) };
+}
+
+/**
+ * The same 100 points mean the same thing on M15, H1 and H4. Raw points do not: some timeframes reach them more
+ * often. So each timeframe has the raw points that 60%, 75% and 90% of its own past candidates stayed below, and
+ * these become 55, 70 and 85. Nothing is added for a timeframe, and the order inside one never changes.
+ * Measured on the older part of the history only; see docs/KAJIAN-STRATEGI.md, study 6.
+ */
+export const SCORE_SCALE: Partial<Record<Timeframe, readonly [number, number, number]>> = { "15m": [57, 63, 72], "1h": [57, 64, 72], "4h": [58, 65, 75] };
+const ANCHORS = [55, 70, 85] as const;
+export function fairScore(raw: number, tf: Timeframe): number {
+  const own = SCORE_SCALE[tf];
+  if (!own) return raw;
+  const from = [0, ...own, 100], to = [0, ...ANCHORS, 100];
+  const k = Math.max(1, from.findIndex((x) => raw <= x));
+  return Math.round(to[k - 1] + ((raw - from[k - 1]) / (from[k] - from[k - 1])) * (to[k] - to[k - 1]));
 }
 
 /** A needs the higher timeframes and the structure behind it, whatever the total is. */
@@ -200,14 +219,16 @@ function kindOf(main: OpportunityStrategy, htfValue: number): OpportunityKind {
 export type Refusal = "Data" | "Volatility" | "Stop distance" | "Costs" | "Score";
 
 /** Levels, hard checks and grade for strategies that fired. A string says which check refused it. */
-export function assess(s: StrategySeries, i: number, direction: Direction, strategies: OpportunityStrategy[], tf: Timeframe, htf: HtfSide[], cfg: AppSettings, triggerAt?: number): Opportunity | Refusal {
+export function assess(s: StrategySeries, i: number, direction: Direction, strategies: OpportunityStrategy[], tf: Timeframe, htf: HtfSide[], cfg: AppSettings, triggerAt?: number, entry: HtfSide | null = null): Opportunity | Refusal {
   const o = cfg.opportunities;
   const sign = direction === "LONG" ? 1 : -1;
   const bar = s.candles[i];
   const atr = s.atr[i];
   if (i + 1 < cfg.confluence.emaWarmupBars || !isNum(atr) || !(atr > 0) || !isNum(s.ema[i])) return "Data";
   const atrPct = (atr / bar.close) * 100;
-  if (atrPct < cfg.minAtrPctOfPrice || atrPct > cfg.maxAtrPctOfPrice) return "Volatility";
+  // Volatility grows with the square root of time, so limits set for another timeframe are carried over.
+  const scale = Math.sqrt(TF_MS[tf] / TF_MS[cfg.preferredTimeframe]);
+  if (atrPct < cfg.minAtrPctOfPrice * scale || atrPct > cfg.maxAtrPctOfPrice * scale) return "Volatility";
   // Entry only once price trades beyond the signal candle, so a candle that is not followed up costs nothing.
   const waits = triggerAt !== undefined || o.entry === "BREAK";
   const trigger = triggerAt ?? (waits ? (sign > 0 ? bar.high : bar.low) : bar.close);
@@ -223,8 +244,9 @@ export function assess(s: StrategySeries, i: number, direction: Direction, strat
   const tp = o.tpR.map((m) => trigger + sign * distance * m) as [number, number, number];
   if (levelProblem(direction, trigger, stop, tp)) return "Stop distance";
   const costShare = cost / distance;
-  const w = weigh(s, i, direction, htf, { stopAtr, costShare }, cfg);
-  const grade = gradeOf(w.score, w.parts, cfg);
+  const w = weigh(s, i, direction, htf, { stopAtr, costShare }, cfg, entry);
+  const score = fairScore(w.score, tf);
+  const grade = gradeOf(score, w.parts, cfg);
   if (!grade) return "Score";
   const confirmedMs = bar.closeTimeMs + 1;
   const plan: TradePlan = {
@@ -236,7 +258,7 @@ export function assess(s: StrategySeries, i: number, direction: Direction, strat
     trail: o.trailAtr > 0 ? o.trailAtr * atr : null,
   };
   return {
-    direction, strategies, kind: kindOf(strategies[0], w.parts.find((p) => p.key === "htf")?.value ?? 0.5), score: w.score, grade, parts: w.parts,
+    direction, strategies, kind: kindOf(strategies[0], w.parts.find((p) => p.key === "htf")?.value ?? 0.5), score, raw: w.score, grade, parts: w.parts,
     supports: w.supports, against: w.against, missing: w.missing, htf, trigger, plan,
     rr: grossRiskReward(trigger, stop, tp[2]) ?? 0, netRr: netRiskReward(trigger, stop, tp[2], costPct), stopAtr, costShare, atrPct,
   };
@@ -256,6 +278,14 @@ export const barOf = (b: CandleLike): PriceBar => ({ openMs: b.openTimeMs, close
 export function findOpportunities({ tf, candles, htf, settings: s, fromMs = 0, series = buildSeries(candles, s) }: OpportunityInput): OpportunityRun {
   const o = s.opportunities;
   const frames = HTF_CONTEXT[tf].map((t) => ({ tf: t, at: htfLookup(htf[t] ?? [], s) }));
+  // Read at the close of the signal candle, like the frames above. Without its candles the check is left out.
+  const below = ENTRY_FRAME[tf];
+  const lower = below && htf[below]?.length ? { tf: below, at: htfLookup(htf[below], s) } : null;
+  // No reading at that time is the same as no finer candles: it is left out and costs nothing.
+  const entryAt = (i: number): HtfSide | null => {
+    const x = lower?.at(candles[i].closeTimeMs);
+    return lower && x?.trend ? { tf: lower.tf, ...x } : null;
+  };
   const context = (i: number): HtfSide[] => frames.map((x) => ({ tf: x.tf, ...x.at(candles[i].closeTimeMs) }));
   const cost = roundTripCostPct(s);
   const run: OpportunityRun = { list: [], refused: { Data: 0, Volatility: 0, "Stop distance": 0, Costs: 0, Score: 0, Cooldown: 0 }, fired: 0, watching: [] };
@@ -272,7 +302,7 @@ export function findOpportunities({ tf, candles, htf, settings: s, fromMs = 0, s
         run.refused.Cooldown++;
         continue;
       }
-      const found = assess(series, i, direction, strategies, tf, (ctx ??= context(i)), s);
+      const found = assess(series, i, direction, strategies, tf, (ctx ??= context(i)), s, undefined, entryAt(i));
       if (typeof found === "string") {
         run.refused[found]++;
         continue;
@@ -294,7 +324,7 @@ export function findOpportunities({ tf, candles, htf, settings: s, fromMs = 0, s
     if (freeFrom[direction] > last) continue;
     const next = forming(series, last, direction, s);
     if (!next) continue;
-    const found = assess(series, last, direction, [next.strategy], tf, context(last), s, next.trigger);
+    const found = assess(series, last, direction, [next.strategy], tf, context(last), s, next.trigger, entryAt(last));
     if (typeof found !== "string") run.watching.push(found);
   }
   return run;
@@ -310,7 +340,7 @@ function forming(s: StrategySeries, i: number, direction: Direction, cfg: AppSet
   const on = cfg.opportunities.strategies;
   if (!(sign * (ema20[i] - ema50[i]) > 0 && sign * (close - ema200[i]) > 0)) return null;
   if (on.PULLBACK && sign * (close - ema20[i]) < 0 && sign * (close - ema50[i]) > 0) return { strategy: "PULLBACK", trigger: ema20[i] };
-  const edge = extreme(s.candles, i + 1, BREAK_BARS, sign);
+  const edge = extreme(s.candles, i + 1, cfg.opportunities.breakoutBars, sign);
   const left = sign * (edge - close);
   return on.BREAKOUT && left > 0 && left <= 0.75 * atr ? { strategy: "BREAKOUT", trigger: edge } : null;
 }

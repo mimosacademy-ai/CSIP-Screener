@@ -7,7 +7,7 @@ import { pooledMap } from "@/lib/providers/http";
 import type { Candle } from "@/lib/providers/types";
 import { getHistoricalCandles } from "./candles";
 import { HTF_CONTEXT } from "./confluence";
-import { activePresetId, getEffectiveSettings } from "./presets";
+import { getEffectiveSettings, presetForTimeframe } from "./presets";
 import { replay, summarize, type BacktestMetrics, type ReplayResult, type ReplayTrade } from "./replay";
 
 /** Below this many decided trades a win rate says very little. */
@@ -68,7 +68,7 @@ export async function runBacktestForSymbol(
         metrics: m,
         walkForward: m.segments,
         trades: direction === "BOTH" ? run.trades : null,
-        presetId: activePresetId(),
+        presetId: presetForTimeframe(tf).id,
         strategyVersion: settings.strategyVersion,
         dataFromMs: fromMs,
         dataToMs: toMs,
@@ -104,14 +104,16 @@ export async function runningJobId(): Promise<number | null> {
 
 /** Creates the job row and starts it. `done` settles when every pair has been processed. */
 export async function startBacktestJob(params: JobParams): Promise<{ jobId: number; done: Promise<{ completed: number; errors: string[] }> }> {
-  const settings = await getEffectiveSettings();
+  const chosen = await getEffectiveSettings();
+  const entryTf = params.entryTf ?? chosen.backtestEntryTf;
+  // Tested by the rules that timeframe runs on.
+  const settings = await getEffectiveSettings(entryTf);
   const periodDays = params.periodDays ?? settings.backtestPeriodDays;
-  const entryTf = params.entryTf ?? settings.backtestEntryTf;
   const [job] = await db
     .insert(backtestJobs)
     .values({
       status: "RUNNING",
-      params: { periodDays, entryTf, preset: activePresetId(), strategyVersion: settings.strategyVersion },
+      params: { periodDays, entryTf, preset: presetForTimeframe(entryTf).id, strategyVersion: settings.strategyVersion },
       symbols: params.symbols,
       total: params.symbols.length,
     })
@@ -146,7 +148,7 @@ export async function startBacktestJob(params: JobParams): Promise<{ jobId: numb
 export type HistoricalReference = { winRate: number; sampleSize: number; periodDays: number };
 
 /** Replay statistics for this exact pair, direction, frame, preset and strategy version. */
-export async function historicalReference(symbol: string, direction: Direction, tf: Timeframe, strategyVersion: string): Promise<HistoricalReference | null> {
+export async function historicalReference(symbol: string, direction: Direction, tf: Timeframe, strategyVersion: string, presetId: string): Promise<HistoricalReference | null> {
   const [row] = await db
     .select()
     .from(backtestResults)
@@ -155,7 +157,7 @@ export async function historicalReference(symbol: string, direction: Direction, 
         eq(backtestResults.symbol, symbol),
         eq(backtestResults.direction, direction),
         eq(backtestResults.entryTf, tf),
-        eq(backtestResults.presetId, activePresetId()),
+        eq(backtestResults.presetId, presetId),
         eq(backtestResults.strategyVersion, strategyVersion),
       ),
     )

@@ -28,7 +28,7 @@ const cents = Math.abs(EVIDENCE.averageR).toFixed(2);
 /** The same rules on longer candles: 100 OKX pairs, June 2024 to December 2026 (docs/KAJIAN-STRATEGI.md, study 5). Neither passed. */
 const LONGER: Record<string, { ms: string; en: string }> = {
   "1h": { ms: "Pada carta 1 jam strategi ini belum lulus ujian: ia rugi purata 0.04 USDT bagi setiap 1 USDT yang dirisikokan dalam 2,508 dagangan lalu.", en: "Unproven: on 1h it lost 0.04R per trade on average over 2,508 past trades. For practice only." },
-  "4h": { ms: "Pada carta 4 jam strategi ini belum lulus ujian: 303 dagangan dari 2021 hingga 2024 untung purata 0.13 USDT bagi setiap 1 USDT yang dirisikokan, tetapi itu masih boleh berlaku secara kebetulan.", en: "Unproven: on 4h it made 0.13R per trade over 303 trades from 2021 to 2024, which can still be chance. For practice only." },
+  "4h": { ms: "Pada carta 4 jam strategi ini belum lulus ujian: 192 dagangan dari 2021 hingga 2024 untung purata 0.17 USDT bagi setiap 1 USDT yang dirisikokan, tetapi itu masih boleh berlaku secara kebetulan.", en: "Unproven: on 4h it made 0.17R per trade over 192 trades from 2021 to 2024, which can still be chance. For practice only." },
 };
 const longer = (timeframe: string, version: string) => (version === EVIDENCE.version && Object.hasOwn(LONGER, timeframe) ? LONGER[timeframe] : null);
 
@@ -46,5 +46,12 @@ export function evidenceEn(timeframe: string, version: string): string {
     : (longer(timeframe, version)?.en ?? "Unproven: this version or timeframe has not passed a test. For practice only.");
 }
 
-/** The graded opportunities (engine/opportunity.ts), measured apart from the strict signals. */
-export const OPPORTUNITY_EVIDENCE = { trades: 99_298, averageR: -0.079, grades: { A: -0.037, B: -0.074, C: -0.089 }, from: "2023-07-01", to: "2026-12-28" } as const;
+/**
+ * The graded opportunities (engine/opportunity.ts) of each timeframe with the settings in use, 1 January to 28 December 2026,
+ * the 50 most traded pairs, after costs. Measured apart from the strict signals. docs/KAJIAN-STRATEGI.md, study 6.
+ */
+export const OPPORTUNITY_EVIDENCE = {
+  "15m": { trades: 50009, averageR: -0.082 },
+  "1h": { trades: 16514, averageR: -0.031 },
+  "4h": { trades: 4413, averageR: 0 },
+} as const;

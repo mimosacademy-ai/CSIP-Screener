@@ -164,11 +164,11 @@ function decide(symbol: string, candidates: CandidateEvaluation[], mtf: MtfResul
   };
 }
 
-/** Best setup across all signal timeframes (pair analysis page). */
-export function decideSignal(symbol: string, mtf: MtfResult, settings: AppSettings, meta: InstrumentMeta): SignalDecision {
+/** Best setup across all signal timeframes (pair analysis page). `rules` holds the settings of each timeframe's own preset. */
+export function decideSignal(symbol: string, mtf: MtfResult, settings: AppSettings, meta: InstrumentMeta, rules: Record<string, { settings: AppSettings }> = {}): SignalDecision {
   const candidates = settings.signalTimeframes
     .filter((tf) => mtf.analyses[tf])
-    .flatMap((tf) => (["LONG", "SHORT"] as const).map((d) => evaluateCandidate(tf, d, mtf, settings, meta)));
+    .flatMap((tf) => (["LONG", "SHORT"] as const).map((d) => evaluateCandidate(tf, d, mtf, rules[tf]?.settings ?? settings, meta)));
   return decide(symbol, candidates, mtf, "No timeframe has enough candles yet.");
 }
 

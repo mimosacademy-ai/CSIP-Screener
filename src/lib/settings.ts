@@ -35,8 +35,14 @@ export function widen(old: AppSettings): AppSettings {
   };
 }
 
-async function upgradeCoverage(old: AppSettings): Promise<AppSettings> {
-  const value = { ...widen(old), revision: SETTINGS_REVISION };
+/** Revision 4 measures opportunities on one scale for all timeframes, on which the old grade limits mean something else. Limits the operator chose stay. */
+export function regrade(old: AppSettings): AppSettings {
+  const { A, B, C } = old.opportunities.grades;
+  return A === 75 && B === 66 && C === 58 ? { ...old, opportunities: { ...old.opportunities, grades: DEFAULT_SETTINGS.opportunities.grades } } : old;
+}
+
+async function upgradeStored(old: AppSettings, revision: number): Promise<AppSettings> {
+  const value = { ...regrade(revision < 3 ? widen(old) : old), revision: SETTINGS_REVISION };
   await db.update(appSettings).set({ value, updatedAt: new Date() }).where(eq(appSettings.key, SETTINGS_KEY));
   return value;
 }
@@ -49,7 +55,7 @@ async function upgradeCoverage(old: AppSettings): Promise<AppSettings> {
 async function upgrade(old: AppSettings): Promise<AppSettings> {
   const d = DEFAULT_SETTINGS;
   const value = {
-    ...old,
+    ...regrade(old),
     universeSize: d.universeSize, maxPairsPerScan: d.maxPairsPerScan, minTurnover24hUsd: d.minTurnover24hUsd,
     preferredTimeframe: d.preferredTimeframe, signalTimeframes: d.signalTimeframes, minScore: d.minScore, minRiskReward: d.minRiskReward, backtestEntryTf: d.backtestEntryTf,
     revision: SETTINGS_REVISION,
@@ -76,7 +82,7 @@ export async function getSettings(): Promise<AppSettings> {
     value = deepMerge(DEFAULT_SETTINGS, stored);
     const revision = Number(stored.revision ?? 1);
     if (revision < 2) value = await upgrade(value);
-    else if (revision < SETTINGS_REVISION) value = await upgradeCoverage(value);
+    else if (revision < SETTINGS_REVISION) value = await upgradeStored(value, revision);
   }
   g.__settings = { value, at: Date.now() };
   return value;

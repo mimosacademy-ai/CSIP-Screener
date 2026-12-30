@@ -131,7 +131,7 @@ console.log("The first scan reads everything");
 {
   const r = await scan(T, false);
   check("150 pairs are followed out of 220", r.totalPairs === 150 && r.report.monitored === 150 && r.report.eligible === 220 && DEFAULT_SETTINGS.universeSize === 150, r.report);
-  check("149 are analysed and the one that fails is an error, not a result", r.report.analysed === 149 && r.report.errors === 1 && r.failedTasks === 1 && r.status === "PARTIAL_FAILURE" && r.report.problems[0]?.symbol === BROKEN, r.report);
+  check("149 pairs are analysed on three timeframes and the one that fails is an error, not a result", r.report.analysed === 447 && r.report.errors === 3 && r.failedTasks === 3 && r.status === "PARTIAL_FAILURE" && r.report.problems[0]?.symbol === BROKEN, r.report);
   check("four timeframes were read for each", asked.length >= 150 * 4 - 3, asked.length);
   check("the board has every analysed pair", (await members()).size === 149, (await members()).size);
 }
@@ -140,7 +140,7 @@ console.log("Then the socket is enough");
 let watched = await members();
 {
   const r = await scan(T + QUARTER, true, watched);
-  check("a quarter closes and nothing is asked over REST", needless().length === 0 && r.report.analysed === 149 && r.report.fresh === 149, needless());
+  check("a quarter closes and nothing is asked over REST", needless().length === 0 && r.report.analysed === 447 && r.report.fresh === 447, needless());
   check("no signal before there is a setup", (await published()).length === 0);
 }
 
@@ -149,7 +149,7 @@ console.log("A real setup");
   const r = await scan(T + 2 * QUARTER, true, watched);
   const out = await published();
   // Bitcoin and Ether were read a moment earlier for the market view, so theirs come from memory.
-  check("at 04:00 the hour and the four hours close too, all three from the socket", needless().length === 0 && r.report.fresh === 149 && r.report.sources.STREAM === 147 * 3, [needless(), r.report.sources]);
+  check("at 04:00 the hour and the four hours close too, all three from the socket", needless().length === 0 && r.report.fresh === 447 && r.report.sources.STREAM === 147 * 3, [needless(), r.report.sources]);
   check("all six pairs with the setup are found and published, not one or two", r.report.candidates.ready === 6 && out.length === 6 && COPIES.every((x) => out.some((o) => o.symbol === x)), [r.report.candidates, out]);
   const beyond = out.filter((o) => o.paper === OVER_LIMIT).length;
   check("the paper account takes only what its limits allow, the rest is marked", beyond > 0 && beyond < 6, out.map((o) => o.paper));
@@ -159,14 +159,14 @@ console.log("Socket down");
 {
   const r = await scan(T + 3 * QUARTER, false);
   const n = needless().length;
-  check("one request per pair fills the gap", r.report.analysed === 149 && r.report.fresh === 149 && n === 149, n);
+  check("one request per pair fills the gap", r.report.analysed === 447 && r.report.fresh === 447 && n === 149, n);
 }
 
 console.log("Socket back");
 {
   const r = await scan(T + 4 * QUARTER, true, watched);
   const out = await published();
-  check("it goes on without requests", needless().length === 0 && r.report.fresh === 149, asked.length);
+  check("it goes on without requests", needless().length === 0 && r.report.fresh === 447, asked.length);
   check("the setup that still holds is not published again", out.length === 6 && new Set(out.map((o) => o.id)).size === 6 && r.signalsDetected === 0, out.map((o) => o.id));
 }
 
@@ -176,7 +176,7 @@ console.log("Six pairs are delisted");
   // The list of contracts is kept for ten minutes, so the clock has passed that.
   const r = await scan(T + 5 * QUARTER, true, watched);
   const now = await members();
-  check("they leave, six others come, and 150 stay", r.totalPairs === 150 && r.report.monitored === 150 && !COPIES.some((x) => now.has(x)) && r.report.analysed === 149, [r.report.analysed, [...now].slice(0, 3)]);
+  check("they leave, six others come, and 150 stay", r.totalPairs === 150 && r.report.monitored === 150 && !COPIES.some((x) => now.has(x)) && r.report.analysed === 447, [r.report.analysed, [...now].slice(0, 3)]);
   check("only the new ones are read from the start", new Set(needless().map((x) => x.split(" ")[0])).size === 6, needless());
   check("their signals stay on record", (await published()).length === 6);
   watched = now;
@@ -186,13 +186,13 @@ console.log("REST down, socket up");
 {
   rest = false;
   const r = await scan(T + 6 * QUARTER, true, watched);
-  check("the analysis does not notice", r.report.analysed === 149 && r.report.fresh === 149 && r.report.errors === 1, r.report);
+  check("the analysis does not notice", r.report.analysed === 447 && r.report.fresh === 447 && r.report.errors === 3, r.report);
 }
 
 console.log("Both down");
 {
   const r = await scan(T + 7 * QUARTER, false);
-  check("old candles are called out of date and nothing is claimed to be analysed", r.report.analysed === 0 && r.report.fresh === 0 && r.report.outdated === 149, r.report);
+  check("every M15 chart is called out of date; H1 and H4, whose next candle is not due yet, still stand", r.report.outdated === 149 && r.report.analysed === 298 && r.report.fresh === 298 && r.report.problems.every((x) => x.symbol === BROKEN || x.tf === "15m"), r.report);
   check("and no signal comes of them", r.signalsDetected === 0 && (await published()).length === 6);
 }
 
@@ -200,7 +200,7 @@ console.log("Both back");
 {
   rest = true;
   const r = await scan(T + 8 * QUARTER, true, watched);
-  check("the missed candle is fetched and all pairs are current again", r.report.analysed === 149 && r.report.fresh === 149, r.report);
+  check("the missed candle is fetched and all pairs are current again", r.report.analysed === 447 && r.report.fresh === 447, r.report);
   const [{ holes }] = (await db.execute(sql`select count(*)::int holes from (select open_time_ms - lag(open_time_ms) over (partition by symbol order by open_time_ms) d from candles where tf = '15m') x where d <> ${QUARTER}`)).rows as Array<{ holes: number }>;
   check("the stored candles have no hole", holes === 0, holes);
   const jobs = await db.select({ status: t.scanJobs.status }).from(t.scanJobs);

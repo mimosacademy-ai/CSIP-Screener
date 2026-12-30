@@ -128,6 +128,8 @@ export function sanitizeSettingsPatch(input: unknown): { patch: SettingsPatch; r
       entryToleranceAtr: num(o.entryToleranceAtr, 0.05, 2, b.entryToleranceAtr),
       validityCandles: Math.round(num(o.validityCandles, 1, 50, b.validityCandles)),
       cooldownCandles: Math.round(num(o.cooldownCandles, 0, 100, b.cooldownCandles)),
+      breakoutBars: Math.round(num(o.breakoutBars, 5, 100, b.breakoutBars)),
+      breakoutVolume: num(o.breakoutVolume, 1, 5, b.breakoutVolume),
       stopLookback: Math.round(num(o.stopLookback, 2, 50, b.stopLookback)),
       stopBufferAtr: num(o.stopBufferAtr, 0, 3, b.stopBufferAtr),
       maxStopAtr: Math.max(minStopAtr, num(o.maxStopAtr, 1, 20, b.maxStopAtr)),

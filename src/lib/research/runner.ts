@@ -63,7 +63,7 @@ type Ask = { kind: Kind; tf: Timeframe; by: "SYSTEM" | "USER"; variant?: Variant
 
 /** Stores a question, unless the same one has been asked. */
 export async function enqueue(a: Ask): Promise<{ id: number | null; reason: string | null }> {
-  const s = a.settings ?? (await getEffectiveSettings());
+  const s = a.settings ?? (await getEffectiveSettings(a.tf));
   const now = a.now ?? Date.now();
   const provider = await getProvider();
   const symbols = (await db.select({ symbol: instruments.symbol }).from(instruments).where(lt(instruments.rank, 9999)).orderBy(asc(instruments.rank)).limit(s.research.pairs)).map((r) => r.symbol);
@@ -119,7 +119,8 @@ export async function plan(s: AppSettings, now = Date.now()): Promise<number | n
   for (const kind of ["ABLATION", "OPTIMIZE"] as const) {
     for (const tf of s.signalTimeframes) {
       if (recent.some((r) => r.kind === kind && r.tf === tf)) continue;
-      const { id } = await enqueue({ kind, tf, by: "SYSTEM", settings: s, now });
+      // Asked about the rules that timeframe runs on.
+      const { id } = await enqueue({ kind, tf, by: "SYSTEM", settings: { ...(await getEffectiveSettings(tf)), research: s.research }, now });
       if (id) return id;
     }
   }

@@ -2,7 +2,7 @@
  * MULTI-TIMEFRAME SCANNER.
  *
  * Every full scan evaluates all selected pairs on each signal timeframe of the active
- * preset (150 pairs on 15m by default). Each pair and timeframe is one task in
+ * preset (150 pairs on 15m, 1h and 4h). Each pair and timeframe is one task in
  * scan_tasks, so the live monitor can report exact progress.
  *
  * Every setup that meets the conditions then goes to the agent panel together with its live
@@ -15,7 +15,7 @@
  *    by all three tasks for that pair
  *  - entry validity is evaluated with the live price, never by re-running indicators
  */
-import { and, desc, eq, inArray, lt, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, lt, or, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { paperTrades, riskDecisions, scanJobs, scanTasks, signalCandidates, signalIndicatorSnapshots, signals as signalsTable, tfAnalyses } from "@/db/schema";
 import {
@@ -26,7 +26,7 @@ import {
   OPEN_SIGNAL_STATUSES,
   TF_MS,
 } from "@/lib/config";
-import { activePresetConfig, activePresetId, getEffectiveSettings } from "./presets";
+import { getEffectiveSettings, rulesByTimeframe } from "./presets";
 import { analyzeMultiTimeframe, EXCHANGE_CHANGED, type MtfResult } from "./mtf";
 import { screenReading } from "./reading";
 import { decideSignalForTimeframe, evaluateCandidate, type CandidateEvaluation } from "./signal";
@@ -89,6 +89,7 @@ type SignalContext = {
   mtf: MtfResult;
   settings: AppSettings;
   preset: PresetConfig;
+  presetId: string;
   provider: string;
 };
 
@@ -136,9 +137,12 @@ export async function runV3Scan(opts: ScanOptions = {}): Promise<V3ScanSummary> 
 }
 
 async function scanOnce(opts: ScanOptions): Promise<V3ScanSummary> {
+  // Every timeframe is judged by its own preset on every scan. What a page shows or which preset is chosen stops none of them.
+  const rules = await rulesByTimeframe();
+  // Pairs, limits and indicators are shared, so a chart is read and computed once for all three.
   const settings = await getEffectiveSettings();
-  const preset = activePresetConfig();
-  const signalTfs = preset.signalTimeframes ?? settings.signalTimeframes;
+  const signalTfs = Object.keys(rules) as Timeframe[];
+  const presetNames = Object.values(rules).map((r) => r.presetId).join("+");
 
   const errors: Array<{ symbol: string; timeframe: string; error: string }> = [];
   let provider = "";
@@ -153,7 +157,7 @@ async function scanOnce(opts: ScanOptions): Promise<V3ScanSummary> {
     .insert(scanJobs)
     .values({
       status: "SCANNING",
-      presetId: preset.id,
+      presetId: presetNames,
       strategyVersion: settings.strategyVersion,
       provider,
       signalTimeframes: signalTfs,
@@ -291,7 +295,7 @@ async function scanOnce(opts: ScanOptions): Promise<V3ScanSummary> {
       return;
     }
 
-    const ctx: SignalContext = { row, mtf, settings, preset, provider: mtf.provider || provider };
+    const context = (tf: Timeframe): SignalContext => ({ row, mtf: mtf as MtfResult, ...rules[tf], provider: (mtf as MtfResult).provider || provider });
     let pairHadError = false;
     higherFrames.push(...newHigherFrames(row.symbol, mtf));
     if (mtf.rows.length) scannedOk.push(row.symbol);
@@ -310,7 +314,7 @@ async function scanOnce(opts: ScanOptions): Promise<V3ScanSummary> {
       const failure = mtf.failures?.join("; ") ?? null;
       const needed = [tf, ...HTF_CONTEXT[tf]];
       try {
-        const decision = decideSignalForTimeframe(row.symbol, tf, mtf, settings, {
+        const decision = decideSignalForTimeframe(row.symbol, tf, mtf, rules[tf].settings, {
           symbol: row.symbol,
           tickSize: row.tickSize,
           pricePrecision: row.pricePrecision,
@@ -321,7 +325,7 @@ async function scanOnce(opts: ScanOptions): Promise<V3ScanSummary> {
         readings.push({ symbol: row.symbol, tf, rec, error: failure, frames, needed });
         newestClose = Math.max(newestClose, mtf.analyses[tf].closeTimeMs);
         await endTurned(row, mtf, tf);
-        for (const c of decision.candidates) if (hasTrigger(c)) found.push({ ctx, rec: c, tf });
+        for (const c of decision.candidates) if (hasTrigger(c)) found.push({ ctx: context(tf), rec: c, tf });
         byRating[decision.rating] = (byRating[decision.rating] ?? 0) + 1;
         bump(row.symbol, tf, {
           ok: true,
@@ -420,13 +424,13 @@ async function scanOnce(opts: ScanOptions): Promise<V3ScanSummary> {
   await db.update(scanJobs).set({ market: sql`${scanJobs.market} - 'report' - 'holds'` }).where(and(eq(scanJobs.id, job.id - 288), sql`${scanJobs.market} is not null`));
   forgetAnswers();
   // Not awaited: what was missed while the server slept is found beside the scans, not inside one.
-  void renewRecent(rows.map((r) => ({ symbol: r.symbol, exchange: r.exchange, hold: r.hold ?? null })), signalTfs, settings);
+  void renewRecent(rows.map((r) => ({ symbol: r.symbol, exchange: r.exchange, hold: r.hold ?? null })), rules);
 
   return {
     jobId: job.id,
     runId: null,
     status,
-    presetId: preset.id,
+    presetId: presetNames,
     strategyVersion: settings.strategyVersion,
     provider,
     totalPairs: rows.length,
@@ -456,9 +460,10 @@ async function readMarket(settings: AppSettings): Promise<Snapshot["market"]> {
 
 /** Takes one setup to the panel with its live order book, and publishes it when it is approved. */
 async function judge({ ctx, rec: found, tf }: Found, market: Snapshot["market"]): Promise<"NEW" | "PUBLISHED" | "NOT_APPROVED"> {
-  const { row, mtf, settings } = ctx;
+  const { row, mtf, settings, presetId } = ctx;
   const id = signalIdOf(row, tf, found);
-  const [known] = await db.select({ id: signalsTable.id }).from(signalsTable).where(eq(signalsTable.signalId, id)).limit(1);
+  // The same setup may have been published while another preset looked after this timeframe.
+  const [known] = await db.select({ id: signalsTable.id }).from(signalsTable).where(or(eq(signalsTable.signalId, id), and(eq(signalsTable.symbol, row.symbol), eq(signalsTable.exchange, row.exchange), eq(signalsTable.entryTf, tf), eq(signalsTable.direction, found.direction), eq(signalsTable.anchorTimeMs, found.anchorMs as number)))).limit(1);
   if (known) return "PUBLISHED";
   const provider = await getProvider();
   if (provider.id !== row.provider) throw new Error(EXCHANGE_CHANGED);
@@ -472,7 +477,7 @@ async function judge({ ctx, rec: found, tf }: Found, market: Snapshot["market"])
   // The same rules again, now with the order book in the score.
   const rec = evaluateCandidate(tf, found.direction, mtf, settings, { symbol: row.symbol, tickSize: row.tickSize, pricePrecision: row.pricePrecision }, flow ?? undefined);
   const snapshot = buildSnapshot({ symbol: row.symbol, exchange: row.exchange, tf, rec, mtf, flow, market, settings });
-  if (!(await consider(id, snapshot, activePresetId(), settings, rec.anchorMs as number))) return "NOT_APPROVED";
+  if (!(await consider(id, snapshot, presetId, settings, rec.anchorMs as number))) return "NOT_APPROVED";
   return publishSignal(ctx, rec, tf, flow);
 }
 
@@ -597,14 +602,14 @@ const signalIdOf = (row: UniverseRow, tf: Timeframe, rec: CandidateEvaluation) =
 export async function publishSignal(ctx: SignalContext, rec: CandidateEvaluation, tf: Timeframe, flow: MarketFlow | null): Promise<"NEW" | "PUBLISHED"> {
   const wrong = levelProblem(rec.direction, rec.triggerPrice, rec.stopLoss, [rec.tp1, rec.tp2, rec.tp3]);
   if (wrong) throw new Error(`Not published: ${wrong}`);
-  const { row, mtf, settings, preset } = ctx;
+  const { row, mtf, settings, preset, presetId } = ctx;
   const analysis = mtf.analyses[tf];
   const direction = rec.direction;
   const id = signalIdOf(row, tf, rec);
 
   const now = new Date();
   const confirmedMs = analysis.closeTimeMs + 1;
-  const history = await historicalReference(row.symbol, direction, tf, settings.strategyVersion);
+  const history = await historicalReference(row.symbol, direction, tf, settings.strategyVersion, presetId);
   const stop = rec.stopLoss as number;
   const btc = await readBtcAlignment(row.symbol, direction, tf, analysis.closeTimeMs, settings);
   const fundingRate = flow?.fundingRate ?? null;
@@ -629,7 +634,7 @@ export async function publishSignal(ctx: SignalContext, rec: CandidateEvaluation
       entryTf: tf,
       status: "SETUP_DETECTED",
       entryStatus: "WAITING_FOR_ENTRY",
-      presetId: activePresetId(),
+      presetId,
       strategyVersion: settings.strategyVersion,
       candleOpenTimeMs: analysis.openTimeMs,
       anchorTimeMs: rec.anchorMs,
@@ -684,7 +689,7 @@ export async function publishSignal(ctx: SignalContext, rec: CandidateEvaluation
     if (!made.length) return made;
     await advance(tx, id, ["WAITING_ENTRY"], "Published; waiting for price to reach the entry zone", { zoneLow: rec.entryZoneLow, zoneHigh: rec.entryZoneHigh });
     await tx.insert(paperTrades).values({
-      signalId: id, strategyVersion: settings.strategyVersion, presetId: activePresetId(), symbol: row.symbol, direction, tf, regime: candidate?.regime ?? null, status: overLimit ? OVER_LIMIT : "PLANNED",
+      signalId: id, strategyVersion: settings.strategyVersion, presetId, symbol: row.symbol, direction, tf, regime: candidate?.regime ?? null, status: overLimit ? OVER_LIMIT : "PLANNED",
       equityBefore: (risk.account as AccountState).equity, riskPct: Math.min(MAX_RISK_PCT, settings.risk.riskPerTradePct), quantity: size.quantity, plannedEntry: rec.entryPrice, plannedStop: stop, plannedRr: rec.netRr,
     });
     return made;
@@ -702,7 +707,7 @@ export async function publishSignal(ctx: SignalContext, rec: CandidateEvaluation
       symbol: row.symbol,
       signalId: id,
       severity: rec.rating === "A+" || rec.rating === "A" ? "success" : "info",
-      payload: { score: rec.score, rating: rec.rating, tf, preset: activePresetId() },
+      payload: { score: rec.score, rating: rec.rating, tf, preset: presetId },
     });
   }
   return "NEW";

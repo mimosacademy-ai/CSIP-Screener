@@ -41,6 +41,9 @@ export const HTF_CONTEXT: Record<Timeframe, Timeframe[]> = {
   "1d": [],
 };
 
+/** The frame below, read for a better entry. It adds to the timing part of an opportunity and refuses nothing. */
+export const ENTRY_FRAME: Partial<Record<Timeframe, Timeframe>> = { "1h": "15m", "4h": "1h" };
+
 export type StrategySeries = IndicatorSet & { candles: CandleLike[]; features: FeatureSeries };
 
 export function buildSeries(candles: CandleLike[], s: AppSettings): StrategySeries {

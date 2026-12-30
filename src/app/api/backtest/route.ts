@@ -3,7 +3,7 @@ import { and, desc, eq, inArray, type SQL } from "drizzle-orm";
 import { db } from "@/db";
 import { backtestJobs, backtestResults, instruments } from "@/db/schema";
 import { MIN_SAMPLE, runningJobId, startBacktestJob } from "@/lib/engine/backtest";
-import { activePresetId, getEffectiveSettings } from "@/lib/engine/presets";
+import { getEffectiveSettings, presetForTimeframe } from "@/lib/engine/presets";
 import { mergeRuns, summarize, type BacktestMetrics, type ReplayTrade } from "@/lib/engine/replay";
 import type { Timeframe } from "@/lib/config";
 
@@ -12,18 +12,20 @@ export const maxDuration = 300;
 
 const FRAMES: Timeframe[] = ["15m", "1h", "4h"];
 
-/** Stored results for one frame and period under the active preset, plus their combined statistics. */
+/** Stored results for one frame and period under that frame's own preset, plus their combined statistics. */
 export async function GET(req: Request) {
   const url = new URL(req.url);
-  const settings = await getEffectiveSettings();
+  const chosen = await getEffectiveSettings();
   const symbol = url.searchParams.get("symbol")?.toUpperCase();
-  const tf = (url.searchParams.get("tf") ?? settings.backtestEntryTf) as Timeframe;
+  const tf = (url.searchParams.get("tf") ?? chosen.backtestEntryTf) as Timeframe;
+  const settings = await getEffectiveSettings(tf);
+  const presetId = presetForTimeframe(tf).id;
   const days = Number(url.searchParams.get("days")) || settings.backtestPeriodDays;
   const conds: SQL[] = [
     eq(backtestResults.direction, "BOTH"),
     eq(backtestResults.entryTf, tf),
     eq(backtestResults.periodDays, days),
-    eq(backtestResults.presetId, activePresetId()),
+    eq(backtestResults.presetId, presetId),
     eq(backtestResults.strategyVersion, settings.strategyVersion),
   ];
   if (symbol) conds.push(eq(backtestResults.symbol, symbol));
@@ -49,7 +51,7 @@ export async function GET(req: Request) {
         Math.max(...usable.map((r) => r.dataToMs ?? 0)),
       )
     : null;
-  return NextResponse.json({ tf, days, preset: activePresetId(), minSample: MIN_SAMPLE, combined, rows, jobs });
+  return NextResponse.json({ tf, days, preset: presetId, minSample: MIN_SAMPLE, combined, rows, jobs });
 }
 
 /** Starts a replay in the background. `wait: true` answers when it has finished. */

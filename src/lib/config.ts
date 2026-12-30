@@ -39,12 +39,17 @@ export const OPEN_SIGNAL_STATUSES: string[] = [
 
 export const ENTRY_TIMEFRAMES: Timeframe[] = ["5m", "15m", "1h", "4h"];
 
+/** The timeframes that find signals, side by side and each by its own preset. What a page shows never changes what is scanned. */
+export const SIGNAL_TIMEFRAMES = ["15m", "1h", "4h"] as const;
+export type SignalTimeframe = (typeof SIGNAL_TIMEFRAMES)[number];
+export const isSignalTimeframe = (v: unknown): v is SignalTimeframe => (SIGNAL_TIMEFRAMES as readonly unknown[]).includes(v);
+
 export type Direction = "LONG" | "SHORT";
 /** What can start an opportunity. The rules are in engine/opportunity.ts. */
 export const OPPORTUNITY_STRATEGIES = ["TREND", "BREAKOUT", "PULLBACK", "EARLY_REVERSAL", "STRUCTURE_SHIFT", "EMA_TREND", "MACD_SHIFT", "RSI_RECOVERY", "SR_REACTION", "VOLATILITY"] as const;
 export type OpportunityStrategy = (typeof OPPORTUNITY_STRATEGIES)[number];
 /** Raise to give stored settings the new defaults listed in settings.ts, once. */
-export const SETTINGS_REVISION = 3;
+export const SETTINGS_REVISION = 4;
 
 /** Where market data comes from, first choice first. The app moves between them by itself; see providers/registry.ts. */
 export const EXCHANGES = ["BINANCE", "BYBIT", "OKX", "BITGET", "GATE", "PIONEX"] as const;
@@ -177,8 +182,8 @@ export const DEFAULT_SETTINGS = {
     enabled: true,
     /** Points of each part (must sum to 100). */
     weights: { htf: 20, structure: 25, momentum: 20, timing: 20, risk: 15 },
-    /** Lowest score of each grade. */
-    grades: { A: 75, B: 66, C: 58 },
+    /** Lowest score of each grade, on the scale all timeframes share (opportunity.ts, fairScore). Below C nothing is shown. */
+    grades: { A: 85, B: 70, C: 55 },
     strategies: Object.fromEntries(OPPORTUNITY_STRATEGIES.map((k) => [k, true])) as Record<OpportunityStrategy, boolean>,
     /** BREAK: enter once price trades beyond the signal candle. CLOSE: enter around its close. */
     entry: "BREAK" as "BREAK" | "CLOSE",
@@ -187,6 +192,9 @@ export const DEFAULT_SETTINGS = {
     validityCandles: 4,
     /** Candles from one opportunity to the next on the same pair and side. */
     cooldownCandles: 4,
+    /** A breakout closes beyond this many candles, on this many times the usual volume. */
+    breakoutBars: 20,
+    breakoutVolume: 1.5,
     stopLookback: 8,
     stopBufferAtr: 0.25,
     minStopAtr: 1.5,
@@ -283,7 +291,7 @@ export const DEFAULT_SETTINGS = {
   /** Tighter structural stops are widened to N * ATR. */
   minStopAtrMultiple: 1,
   /** Timeframes that each independently generate their own signal. */
-  signalTimeframes: ["15m"] as Timeframe[],
+  signalTimeframes: [...SIGNAL_TIMEFRAMES] as Timeframe[],
   /** Macro context timeframes (never produce their own signal). */
   contextTimeframes: ["1d"] as Timeframe[],
   strategyVersion: STRATEGY_VERSION as string,
@@ -321,8 +329,8 @@ export const DEFAULT_SETTINGS = {
 export type AppSettings = typeof DEFAULT_SETTINGS;
 
 /* --------------------------------------------------------------------- *
- * TRADING PRESETS — Scalper / Intraday / Swing
- * Each preset defines its own preferred timeframe, confirmation timeframes, entry tolerance, expiry, risk-to-reward and minimum rating.
+ * TRADING PRESETS — Scalper (M15) / Intraday (H1) / Swing (H4)
+ * They run side by side; none has to be chosen. Each preset defines its own preferred timeframe, confirmation timeframes, entry tolerance, expiry, risk-to-reward and minimum rating.
  * These are configurable ENGINEERING STARTING POINTS, not validated optimal
  * settings; each is versioned so historical results remain reproducible.
  * --------------------------------------------------------------------- */
@@ -357,14 +365,19 @@ export type PresetConfig = {
   emphasis: string[];
   requireSmcStructure: boolean;
   atrIdeal: { min: number; max: number };
+  /** Where this timeframe's graded opportunities differ from the settings, which hold the M15 values. */
+  opportunities?: Partial<Pick<AppSettings["opportunities"], "entryToleranceAtr" | "validityCandles" | "cooldownCandles" | "breakoutBars" | "breakoutVolume" | "stopLookback" | "stopBufferAtr" | "minStopAtr" | "maxStopAtr" | "tpR" | "trailAtr" | "maxHoldBars">>;
 };
+
+/** The built-in preset of each timeframe. All three run at once. */
+export const PRESET_FOR: Record<SignalTimeframe, PresetId> = { "15m": "scalper", "1h": "intraday", "4h": "swing" };
 
 export const PRESETS: Record<PresetId, PresetConfig> = {
   scalper: {
     id: "scalper",
     name: "Scalper",
-    version: 4,
-    description: "Main mode: scalps on M15 with the 1H, 4H and 1D behind them.",
+    version: 5,
+    description: "Scalps on M15 with the 1H, 4H and 1D behind them.",
     preferredTimeframe: "15m",
     signalTimeframes: ["15m"],
     confirmationTimeframes: ["1d", "4h", "1h"],
@@ -386,11 +399,10 @@ export const PRESETS: Record<PresetId, PresetConfig> = {
   intraday: {
     id: "intraday",
     name: "Intraday",
-    version: 5,
-    description: "Trend continuation and structured reversals on H4. H1 was turned off after it lost in tests.",
-    // The volatility limits below are set for one hour and scaled to the others, so this stays 1h. Changing it changes the H4 rules.
+    version: 6,
+    description: "Trend continuation and structured reversals on H1, with the 4H and 1D behind them.",
     preferredTimeframe: "1h",
-    signalTimeframes: ["4h"],
+    signalTimeframes: ["1h"],
     confirmationTimeframes: ["1d", "4h"],
     minRating: "B",
     minScore: 70,
@@ -405,14 +417,16 @@ export const PRESETS: Record<PresetId, PresetConfig> = {
     ],
     requireSmcStructure: true,
     atrIdeal: { min: 0.1, max: 2 },
+    // The one value that did better on both the older and the newer half of the search data (study 6).
+    opportunities: { minStopAtr: 2 },
   },
   swing: {
     id: "swing",
     name: "Swing",
-    version: 4,
+    version: 5,
     description: "Higher-timeframe market structure and sustained movement on H4.",
     preferredTimeframe: "4h",
-    signalTimeframes: ["1h", "4h"],
+    signalTimeframes: ["4h"],
     confirmationTimeframes: ["1d"],
     minRating: "B",
     minScore: 70,

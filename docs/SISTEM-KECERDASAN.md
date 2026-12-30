@@ -45,7 +45,8 @@ Hanya operator boleh meluluskan, mengaktifkan atau rollback versi (Learning Lab,
 1. Strategi: Learning Lab, butang rollback. Rekod trade kekal.
 2. Penyelidikan: butang "Turn research off" pada `/intelligence`. Tiada kesan pada scanner.
 3. Aplikasi: dalam Render, pilih deploy sebelumnya dan Rollback, atau revert merge commit dalam GitHub.
-4. Database: tiga jadual baharu (`research_experiments`, `research_units`, `agent_events`) hanya ditambah. Kod lama tidak membacanya, jadi tiada apa perlu dipadam.
+4. Selepas rollback aplikasi, kod lama kembali mengimbas M15 sahaja. Gred tersimpan kekal 85/70/55, tetapi kod lama membaca skor mentah, jadi tukar gred kepada 75/66/58 di Settings. Tiada rekod isyarat atau trade yang berubah.
+5. Database: tiga jadual baharu (`research_experiments`, `research_units`, `agent_events`) hanya ditambah. Kod lama tidak membacanya, jadi tiada apa perlu dipadam.
 
 ## Had
 
