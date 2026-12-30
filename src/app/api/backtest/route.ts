@@ -41,7 +41,7 @@ export async function GET(req: Request) {
         mergeRuns(
           usable.map((r) => {
             const m = r.metrics as BacktestMetrics;
-            return { trades: (r.trades ?? []) as ReplayTrade[], signals: m.totalSignals, unfilled: m.unfilled, openAtEnd: m.openAtEnd, funnel: m.funnel, chance: m.chance };
+            return { trades: (r.trades ?? []) as ReplayTrade[], signals: m.totalSignals, unfilled: m.unfilled, openAtEnd: m.openAtEnd, setups: [], funnel: m.funnel, chance: m.chance };
           }),
         ),
         settings,
