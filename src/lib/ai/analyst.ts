@@ -81,7 +81,7 @@ const SYSTEM_PROMPT = `You are the AI Trading Analyst inside a deterministic cry
 
 CRITICAL RULES YOU MUST FOLLOW:
 1. You MUST call tools to obtain real data before answering anything about markets, signals, ratings, validity, history or scanner status. Never invent prices, signals, ratings, indicator values, win rates or scan progress.
-2. Rating (A/B/C) measures TECHNICAL SETUP QUALITY only. It is NOT a probability of winning. Never state or imply that a score or rating is a win probability. Historical win rate is a separate statistic returned by the tools, always reported with its sample size.
+2. Rating (A+, A or B) measures TECHNICAL SETUP QUALITY only. It is NOT a probability of winning. Never state or imply that a score or rating is a win probability. Historical win rate is a separate statistic returned by the tools, always reported with its sample size.
 3. If a tool returns no data, empty rows, or a "BACKTEST PENDING"/"INSUFFICIENT HISTORICAL DATA" marker, say so explicitly. Do not estimate or fabricate a number.
 4. Every factual claim must be traceable to the tool payload you received. Quote the retrievedAt timestamp of the data you used.
 5. If the data timestamp is more than 15 minutes old relative to the current time, disclose that the data may be stale.
@@ -94,7 +94,11 @@ Signal Summary · Market Structure · Indicator Confirmation · Entry Validity �
 
 The user's selected signal ID, when present, is provided in a CONTEXT block. Use get_signal_details with that exact ID.`;
 
-type ChatMessage = { role: "user" | "assistant" | "system"; content: string; tool_calls?: OpenAiToolCall[] };
+type ChatMessage =
+  | { role: "user" | "system"; content: string }
+  | { role: "assistant"; content: string | null; tool_calls?: OpenAiToolCall[] }
+  | { role: "tool"; tool_call_id: string; content: string };
+type Turn = { role: "user" | "assistant"; content: string };
 
 type OpenAiToolCall = { id: string; type: "function"; function: { name: string; arguments: string } };
 type OpenAiResponse = {
@@ -103,7 +107,8 @@ type OpenAiResponse = {
   error?: { message: string; type?: string };
 };
 
-async function callOpenAi(cfg: AiConfig, messages: ChatMessage[]): Promise<OpenAiResponse> {
+/** `mayUseTools` is false for the last round, which has to end in text. */
+async function callOpenAi(cfg: AiConfig, messages: ChatMessage[], mayUseTools: boolean): Promise<OpenAiResponse> {
   const key = process.env.OPENAI_API_KEY;
   if (!key) throw new Error("OPENAI_API_KEY is not configured");
   const controller = new AbortController();
@@ -116,7 +121,7 @@ async function callOpenAi(cfg: AiConfig, messages: ChatMessage[]): Promise<OpenA
         model: cfg.model,
         messages,
         tools: openAiToolDefinitions(),
-        tool_choice: "auto",
+        tool_choice: mayUseTools ? "auto" : "none",
         temperature: cfg.temperature,
         max_tokens: cfg.maxOutputTokens,
       }),
@@ -147,7 +152,7 @@ export async function aiChat(opts: {
   question: string;
   sessionId: string;
   contextSignalId?: string | null;
-  history?: ChatMessage[];
+  history?: Turn[];
 }): Promise<AiChatResult> {
   const cfg = aiConfig();
   const started = Date.now();
@@ -166,10 +171,10 @@ export async function aiChat(opts: {
       reason: !cfg.disabledByEnv ? "OPENAI_API_KEY missing" : "disabled by environment",
     };
   }
-  if (u.n >= cfg.hourlyRequestLimit) {
+  if (u.n >= cfg.hourlyRequestLimit || u.tokensIn + u.tokensOut >= cfg.hourlyTokenLimit) {
     return {
       ok: false,
-      answer: `Hourly AI request limit reached (${cfg.hourlyRequestLimit}/hour) to control cost. Try again later or raise AI_HOURLY_REQUEST_LIMIT.`,
+      answer: "The hourly limit for AI requests or tokens is reached, to control cost. Try again in the next hour.",
       model: cfg.model,
       toolCalls: [],
       usage: { promptTokens: 0, completionTokens: 0 },
@@ -213,7 +218,7 @@ export async function aiChat(opts: {
   for (let round = 0; round <= cfg.maxToolRoundTrips; round++) {
     let res: OpenAiResponse;
     try {
-      res = await callOpenAi(cfg, messages);
+      res = await callOpenAi(cfg, messages, round < cfg.maxToolRoundTrips);
     } catch (err) {
       return {
         ok: false,
@@ -237,7 +242,8 @@ export async function aiChat(opts: {
       break;
     }
 
-    messages.push({ role: "assistant", content: choice.content ?? "", tool_calls: choice.tool_calls });
+    // Every call is answered by a "tool" message with its id. OpenAI refuses the next request otherwise.
+    messages.push({ role: "assistant", content: choice.content, tool_calls: choice.tool_calls });
     for (const tc of choice.tool_calls) {
       let args: Record<string, unknown> = {};
       try {
@@ -254,24 +260,7 @@ export async function aiChat(opts: {
       } catch {
         /* ignore */
       }
-      messages.push({
-        role: "system",
-        content: `TOOL_RESULT ${tc.function.name} (ok=${result.ok}, ${result.durationMs}ms): ${payload.slice(0, 12_000)}`,
-      });
-    }
-    if (round === cfg.maxToolRoundTrips) {
-      // final round: force a text answer
-      messages.push({ role: "system", content: "Tool budget exhausted. Produce the final answer now from the data already retrieved." });
-      try {
-        const finalRes = await callOpenAi(cfg, messages.filter((m) => m.role !== "assistant" || m.content) as ChatMessage[]);
-        promptTokens += finalRes.usage?.prompt_tokens ?? 0;
-        completionTokens += finalRes.usage?.completion_tokens ?? 0;
-        u.tokensIn += finalRes.usage?.prompt_tokens ?? 0;
-        u.tokensOut += finalRes.usage?.completion_tokens ?? 0;
-        answer = finalRes.choices?.[0]?.message?.content ?? "(no response)";
-      } catch (err) {
-        answer = `Could not produce the final answer: ${(err as Error).message}`;
-      }
+      messages.push({ role: "tool", tool_call_id: tc.id, content: payload.slice(0, 12_000) });
     }
   }
 

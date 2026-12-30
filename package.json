@@ -22,6 +22,7 @@
     "test:sources": "tsx tests/sources.test.mts",
     "test:ui": "tsx tests/ui.test.mts",
     "test:e2e": "tsx tests/e2e.test.mts",
+    "test:openai": "tsx tests/openai.test.mts",
     "test:scanner": "tsx tests/v3.test.mts",
     "test:integration": "tsx tests/integration.test.mts"
   },
