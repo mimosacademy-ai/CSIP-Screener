@@ -4,8 +4,9 @@ import type { PgTable } from "drizzle-orm/pg-core";
 import { db } from "@/db";
 import {
   agentAssessments, agentDebates, improvementProposals, lifecycleEvents, marketSnapshots, modelInvocations, paperTrades, riskDecisions, signalCandidates, signalIndicatorSnapshots, signalLedger, signals, strategyEvents, strategyVersions, tradeReviews, tradingPresets,
-  researchExperiments, validationRuns,
+  researchExperiments, signalConfigEvents, signalConfigs, validationRuns,
 } from "@/db/schema";
+import { forgetConfigs } from "@/lib/lab/registry";
 import { resetVersionCache } from "@/lib/learning/versions";
 import { getSettings, saveSettings } from "@/lib/settings";
 import { sanitizeSettingsPatch } from "@/lib/settings-validator";
@@ -15,7 +16,7 @@ export type Backup = { app: "confluence"; format: 1; createdAt: string; settings
 
 /** The panel's records, parents before children. */
 const RECORDS = {
-  signalIndicatorSnapshots, strategyVersions, strategyEvents, signalCandidates, marketSnapshots, agentAssessments, agentDebates, riskDecisions, lifecycleEvents, paperTrades, tradeReviews, improvementProposals, validationRuns, modelInvocations, researchExperiments, signalLedger,
+  signalIndicatorSnapshots, strategyVersions, strategyEvents, signalCandidates, marketSnapshots, agentAssessments, agentDebates, riskDecisions, lifecycleEvents, paperTrades, tradeReviews, improvementProposals, validationRuns, modelInvocations, researchExperiments, signalLedger, signalConfigs, signalConfigEvents,
 } satisfies Record<string, PgTable>;
 
 /** About a month. The whole file is built in memory, and a free server has little of it. */
@@ -72,7 +73,7 @@ export async function restoreBackup(raw: unknown): Promise<{ added: number; know
     added += (await db.insert(signals).values(valid.slice(i, i + 200)).onConflictDoNothing({ target: signals.signalId }).returning({ id: signals.id })).length;
   }
   const records = await restoreRecords(file.records);
-  if (records) resetVersionCache();
+  if (records) { resetVersionCache(); forgetConfigs(); }
   let settings = false;
   if (!existing && typeof file.customPreset === "object" && file.customPreset !== null) {
     await db
@@ -105,6 +106,11 @@ async function restoreRecords(file: Backup["records"]): Promise<boolean> {
     if (Array.isArray(file.strategyVersions) && file.strategyVersions.length && (await tx.$count(strategyVersions)) <= 1) {
       await tx.delete(strategyEvents);
       await tx.delete(strategyVersions);
+    }
+    // The same for the first configuration of each timeframe.
+    if (Array.isArray(file.signalConfigs) && file.signalConfigs.length && !(await tx.$count(signalConfigEvents, eq(signalConfigEvents.actor, "USER")))) {
+      await tx.delete(signalConfigEvents);
+      await tx.delete(signalConfigs);
     }
     for (const [name, table] of Object.entries(RECORDS) as Array<[string, PgTable]>) {
       const raw = Array.isArray(file[name]) ? file[name] : [];

@@ -274,6 +274,23 @@ export const DEFAULT_SETTINGS = {
     cooldownDays: 30,
   },
 
+  /** The research lab (lib/lab). It runs outside the server; these say what the server does with what it finds. */
+  lab: {
+    /** Read the newest results of the scheduled research. Off: nothing new is read and nothing is followed. */
+    enabled: true,
+    /** Follow configurations that a study found better, beside the running one. */
+    shadow: true,
+    /** Activate a validated configuration without asking. Off until the operator has seen the validation prove itself. */
+    autoPromote: false,
+    /** Go back to the configuration before when the new one is clearly worse on the same candles. */
+    autoRollback: true,
+    /** What a configuration must have shown on new candles before it can be activated, by anyone. */
+    minShadowDays: 28,
+    minShadowTrades: 100,
+    /** Share of resampled weeks in which it must be ahead of the running one there. */
+    minAhead: 0.8,
+  },
+
   /** Risk management */
   minScore: 70,
   /** Reward to risk of the final target after costs. */

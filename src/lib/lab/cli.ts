@@ -14,7 +14,7 @@ import { belief, count, cut, mergeTally, weekFloor } from "./tally";
 
 const DAY = 86_400_000;
 /** Followed at once on each timeframe, beside the rules in the code. */
-const MAX_SHADOWS = 3;
+const MAX_SHADOWS = 6;
 /** A shadow is given up only after this long, and only when it is clearly behind. */
 export const SHADOW = { minDays: 28, minTrades: 100 } as const;
 
@@ -124,7 +124,7 @@ export function record(state: LabState, tf: SignalTimeframe, id: string, result:
       });
       // Only the newest few are followed. The oldest makes room; what it did stays in the record.
       const shadows = state.configs.filter((x) => x.tf === tf && x.status === "SHADOW");
-      for (const old of shadows.slice(0, Math.max(0, shadows.length - MAX_SHADOWS))) Object.assign(old, { status: "DROPPED", reason: `${old.reason} Made room for a newer one.`.slice(0, 1000) });
+      for (const old of shadows.slice(0, Math.max(0, shadows.length - MAX_SHADOWS))) Object.assign(old, { status: "RETIRED", reason: `${old.reason} Made room for a newer one.`.slice(0, 1000) });
     }
   }
   state.runs = [...state.runs.filter((r) => r.tf !== tf), { id, tf, at, ...about, rules: LAB_RULES, verdict: result.verdict, result }];
@@ -137,7 +137,7 @@ async function follow(state: LabState, work: ReturnType<typeof pool>, cache: str
   const by: NonNullable<LabState["shadow"]>["by"] = {};
   state.pulse = [];
   for (const tf of SIGNAL_TIMEFRAMES) {
-    const followed = state.configs.filter((c) => c.tf === tf && c.status !== "DROPPED");
+    const followed = state.configs.filter((c) => c.tf === tf && (c.status === "BASELINE" || c.status === "SHADOW"));
     const tail = Math.max(...followed.map((c) => { const o = applyPatch(baseSettings(tf), c.patch).opportunities; return o.maxHoldBars + o.validityCandles + 1; })) * TF_MS[tf];
     const toMs = endMs - tail;
     // Half a year back at most. Whole weeks, so that two configurations are compared week by week.

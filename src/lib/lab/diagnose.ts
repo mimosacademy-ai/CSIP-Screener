@@ -8,7 +8,7 @@ import type { Observation } from "./evaluate";
 import { familyOf, type Patch } from "./space";
 import { addTrade, average, belief, cautious, count, summary, type Summary, type Tally } from "./tally";
 
-export type Trade = Pick<Observation, "symbol" | "long" | "at" | "exit" | "status" | "tpHit" | "mfe" | "mae" | "hold" | "strategy" | "regime" | "side" | "grade" | "score" | "risk" | "stopAtr" | "costShare" | "htf" | "structure" | "momentum" | "stretch" | "atrRank"> & { r: number };
+export type Trade = Pick<Observation, "symbol" | "long" | "at" | "exit" | "status" | "tpHit" | "mfe" | "mae" | "hold" | "strategy" | "regime" | "side" | "grade" | "score" | "risk" | "costShare" | "stretch" | "atrRank"> & { r: number; /** Null where it was not recorded. */ stopAtr: number | null; htf: number | null; structure: number | null; momentum: number | null };
 
 export const CAUSES = ["COSTS", "WRONG_DIRECTION", "COUNTER_TREND", "LATE_ENTRY", "EARLY_ENTRY", "WEAK_MOMENTUM", "TOO_PERMISSIVE", "HIGHER_TIMEFRAME", "WEAK_STRUCTURE", "STOP_TOO_NEAR", "STOP_TOO_FAR", "PROFIT_GIVEN_BACK", "TARGET_TOO_FAR", "LOW_VOLATILITY", "HIGH_VOLATILITY", "FALSE_BREAKOUT", "WEAK_STRATEGY", "REGIME_MISMATCH", "ONE_SIDE"] as const;
 export type Cause = (typeof CAUSES)[number];
@@ -74,17 +74,17 @@ type Suspect = { cause: Cause; group: string; in: (t: Trade) => boolean; patch: 
 /** What the brief lists as possible causes, each as a group that can be counted and a change that would take it away. */
 const SUSPECTS: Suspect[] = [
   { cause: "COUNTER_TREND", group: "Against the trend of the market", in: (t) => t.side === "AGAINST", patch: { skip: ["*|*|AGAINST"] }, hypothesis: "Start nothing against the trend" },
-  { cause: "LATE_ENTRY", group: "More than 2 ATR from the fast EMA", in: (t) => (t.stretch ?? 0) >= 2, patch: { set: { notBeyond: 2 } }, hypothesis: "Refuse an entry more than 2 ATR from the fast EMA" },
-  { cause: "LATE_ENTRY", group: "More than 1 ATR from the fast EMA", in: (t) => (t.stretch ?? 0) >= 1, patch: { set: { notBeyond: 1 } }, hypothesis: "Refuse an entry more than 1 ATR from the fast EMA" },
-  { cause: "EARLY_ENTRY", group: "Still behind the fast EMA", in: (t) => (t.stretch ?? 0) < 0, patch: { set: { notBefore: 0 } }, hypothesis: "Wait until price has closed beyond the fast EMA" },
-  { cause: "EARLY_ENTRY", group: "Less than 1 ATR beyond the fast EMA", in: (t) => (t.stretch ?? 0) < 1, patch: { set: { notBefore: 1 } }, hypothesis: "Wait until price has closed at least 1 ATR beyond the fast EMA" },
-  { cause: "WEAK_MOMENTUM", group: "Momentum below 0.4", in: (t) => t.momentum < 0.4, patch: { set: { needMomentum: 0.4 } }, hypothesis: "Ask for momentum of at least 0.4" },
+  { cause: "LATE_ENTRY", group: "More than 2 ATR from the fast EMA", in: (t) => t.stretch !== null && t.stretch >= 2, patch: { set: { notBeyond: 2 } }, hypothesis: "Refuse an entry more than 2 ATR from the fast EMA" },
+  { cause: "LATE_ENTRY", group: "More than 1 ATR from the fast EMA", in: (t) => t.stretch !== null && t.stretch >= 1, patch: { set: { notBeyond: 1 } }, hypothesis: "Refuse an entry more than 1 ATR from the fast EMA" },
+  { cause: "EARLY_ENTRY", group: "Still behind the fast EMA", in: (t) => t.stretch !== null && t.stretch < 0, patch: { set: { notBefore: 0 } }, hypothesis: "Wait until price has closed beyond the fast EMA" },
+  { cause: "EARLY_ENTRY", group: "Less than 1 ATR beyond the fast EMA", in: (t) => t.stretch !== null && t.stretch < 1, patch: { set: { notBefore: 1 } }, hypothesis: "Wait until price has closed at least 1 ATR beyond the fast EMA" },
+  { cause: "WEAK_MOMENTUM", group: "Momentum below 0.4", in: (t) => t.momentum !== null && t.momentum < 0.4, patch: { set: { needMomentum: 0.4 } }, hypothesis: "Ask for momentum of at least 0.4" },
   { cause: "TOO_PERMISSIVE", group: "Score under 70", in: (t) => t.score < 70, patch: { set: { minScore: 70 } }, hypothesis: "Show nothing with a score under 70" },
   { cause: "TOO_PERMISSIVE", group: "Score under 80", in: (t) => t.score < 80, patch: { set: { minScore: 80 } }, hypothesis: "Show nothing with a score under 80" },
-  { cause: "HIGHER_TIMEFRAME", group: "Higher timeframes agree by less than 0.6", in: (t) => t.htf < 0.6, patch: { set: { needHtf: 0.6 } }, hypothesis: "Ask the higher timeframes to agree by 0.6" },
-  { cause: "WEAK_STRUCTURE", group: "Structure below 0.4", in: (t) => t.structure < 0.4, patch: { set: { needStructure: 0.4 } }, hypothesis: "Ask structure to agree by 0.4" },
-  { cause: "STOP_TOO_NEAR", group: "Stop under 2 ATR", in: (t) => t.stopAtr < 2, patch: { set: { minStop: 2.5 } }, hypothesis: "Keep the stop at least 2.5 ATR away" },
-  { cause: "STOP_TOO_FAR", group: "Stop over 4 ATR", in: (t) => t.stopAtr > 4, patch: { set: { maxStop: 4 } }, hypothesis: "Refuse a stop further than 4 ATR" },
+  { cause: "HIGHER_TIMEFRAME", group: "Higher timeframes agree by less than 0.6", in: (t) => t.htf !== null && t.htf < 0.6, patch: { set: { needHtf: 0.6 } }, hypothesis: "Ask the higher timeframes to agree by 0.6" },
+  { cause: "WEAK_STRUCTURE", group: "Structure below 0.4", in: (t) => t.structure !== null && t.structure < 0.4, patch: { set: { needStructure: 0.4 } }, hypothesis: "Ask structure to agree by 0.4" },
+  { cause: "STOP_TOO_NEAR", group: "Stop under 2 ATR", in: (t) => t.stopAtr !== null && t.stopAtr < 2, patch: { set: { minStop: 2.5 } }, hypothesis: "Keep the stop at least 2.5 ATR away" },
+  { cause: "STOP_TOO_FAR", group: "Stop over 4 ATR", in: (t) => t.stopAtr !== null && t.stopAtr > 4, patch: { set: { maxStop: 4 } }, hypothesis: "Refuse a stop further than 4 ATR" },
   { cause: "COSTS", group: "Costs over 6% of the risk", in: (t) => t.costShare > 0.06, patch: { set: { costShare: 0.06 } }, hypothesis: "Widen the stop until costs are at most 6% of the risk" },
   { cause: "LOW_VOLATILITY", group: "Quiet market", in: (t) => t.regime === "LOW_VOLATILITY", patch: { skip: ["*|LOW_VOLATILITY|*"] }, hypothesis: "Start nothing in a quiet market" },
   { cause: "HIGH_VOLATILITY", group: "Very volatile market", in: (t) => t.regime === "HIGH_VOLATILITY", patch: { skip: ["*|HIGH_VOLATILITY|*"] }, hypothesis: "Start nothing in a very volatile market" },

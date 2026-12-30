@@ -169,6 +169,15 @@ export function sanitizeSettingsPatch(input: unknown): { patch: SettingsPatch; r
       maxCandidates: Math.round(num(a.maxCandidates, 1, 30, b.maxCandidates)),
     };
   }
+  if (allow("lab") && typeof src.lab === "object" && src.lab !== null) {
+    const l = src.lab as Record<string, unknown>;
+    const b = d.lab;
+    patch.lab = {
+      enabled: bool(l.enabled, b.enabled), shadow: bool(l.shadow, b.shadow), autoPromote: bool(l.autoPromote, b.autoPromote), autoRollback: bool(l.autoRollback, b.autoRollback),
+      // A configuration that has not been watched for four weeks cannot be made to run by lowering a number.
+      minShadowDays: Math.round(num(l.minShadowDays, 28, 365, b.minShadowDays)), minShadowTrades: Math.round(num(l.minShadowTrades, 50, 10_000, b.minShadowTrades)), minAhead: num(l.minAhead, 0.7, 0.99, b.minAhead),
+    };
+  }
   if (allow("research") && typeof src.research === "object" && src.research !== null) {
     const r = src.research as Record<string, unknown>;
     const b = d.research;

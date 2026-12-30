@@ -3,6 +3,7 @@
 /** The market, the open signals, the nine roles, research, results and the server on one page. Every number has a source on the server; what is not known says so. */
 import Link from "next/link";
 import { useState } from "react";
+import { ControlCenter } from "./ControlCenter";
 import type { Intelligence } from "@/lib/intel/dashboard";
 import type { Breadth } from "@/lib/intel/market";
 import { type Json, send, useApi } from "@/lib/useApi";
@@ -10,7 +11,7 @@ import { ago, Figure, Side, signed, tone, utc, Validity, words } from "./ui";
 
 type Data = Json<Intelligence>;
 type Act = (body: Record<string, unknown>, done: string) => Promise<void>;
-const SECTIONS = [["market", "Market"], ["signals", "Signals"], ["agents", "Agents"], ["lab", "Strategy lab"], ["results", "Results"], ["system", "System"]] as const;
+const SECTIONS = [["control", "Control center"], ["market", "Market"], ["signals", "Signals"], ["agents", "Agents"], ["lab", "Strategy lab"], ["results", "Results"], ["system", "System"]] as const;
 const LEVEL: Record<string, string> = { GOOD: "bull", FAIR: "pending", POOR: "bear", UNKNOWN: "neutral" };
 const pct = (v: number | null | undefined) => (v == null ? "–" : `${Math.round(v * 100)}%`);
 const r3 = (v: number | null | undefined) => signed(v, 3, "R");
@@ -33,6 +34,7 @@ export function IntelligenceView() {
           {SECTIONS.map(([id, label]) => <a key={id} className="link" href={`#${id}`}>{label}</a>)}
         </nav>
       </div>
+      <ControlCenter />
       <Market m={data.market} />
       <Signals s={data.signals} />
       <Agents a={data.agents} at={Date.parse(data.at)} />
@@ -186,7 +188,7 @@ function Lab({ lab, act }: { lab: Data["lab"]; act: Act }) {
   const go = async (body: Record<string, unknown>, done: string) => { setBusy(true); await act(body, done); setBusy(false); };
   return (
     <section id="lab" className="space-y-3">
-      <h2>Strategy lab</h2>
+      <h2>Strategy lab of the strict signals</h2>
       <p className="max-w-[90ch]">
         Version {lab.active?.id ?? "–"} is running{lab.active?.since ? ` since ${utc(lab.active.since)} UTC` : ""}. Research can propose another one; only you can switch it.{" "}
         <Link className="link" href="/learning">Approve or roll back</Link>

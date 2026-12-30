@@ -53,12 +53,15 @@ const g = globalThis as typeof globalThis & { __recentSetups?: State };
 const state = () => (g.__recentSetups ??= { key: "", at: 0, busy: false, pairs: 0, unread: 0, costPct: 0, list: [], charts: new Map() });
 
 /** The settings of each timeframe that finds signals. */
-export type RulesOf = Partial<Record<Timeframe, { settings: AppSettings }>>;
+/** `signals` holds what the graded signals run with; without it they use the same settings as the strict strategy. */
+export type RulesOf = Partial<Record<Timeframe, { settings: AppSettings; signals?: { settings: AppSettings; configId: string } }>>;
+/** Do two sets of settings give the same indicator values? Then the values are computed once. */
+const sameIndicators = (a: AppSettings, b: AppSettings) => a === b || (["featurePeriods", "emaPeriod", "macd", "vuManChu", "smc", "atrPeriod", "asi"] as const).every((k) => JSON.stringify(a[k]) === JSON.stringify(b[k]));
 
 /** Reads the last hours again, once for every closed candle of each timeframe. Call it after a scan: the candles are in memory then. */
 export async function renewRecent(rows: RecentRow[], rules: RulesOf, now = Date.now()): Promise<void> {
   const st = state();
-  const frames = Object.entries(rules).map(([tf, r]) => ({ tf: tf as Timeframe, settings: r.settings, key: [rows[0]?.exchange, presetForTimeframe(tf as Timeframe).id, JSON.stringify(r.settings), latestClosedOpenTime(tf as Timeframe, now)].join("|") }));
+  const frames = Object.entries(rules).map(([tf, r]) => ({ tf: tf as Timeframe, settings: r.settings, own: r.signals?.settings ?? r.settings, configId: r.signals?.configId ?? null, key: [rows[0]?.exchange, presetForTimeframe(tf as Timeframe).id, JSON.stringify(r.settings), JSON.stringify(r.signals ?? null), latestClosedOpenTime(tf as Timeframe, now)].join("|") }));
   const key = [rows.length, ...frames.map((f) => f.key)].join("|");
   if (st.busy || !rows.length || !frames.length || st.key === key) return;
   st.busy = true;
@@ -66,7 +69,7 @@ export async function renewRecent(rows: RecentRow[], rules: RulesOf, now = Date.
     const charts = new Map<string, Reading>();
     let unread = 0;
     for (const row of rows) {
-      for (const { tf, settings, key: wanted } of frames) {
+      for (const { tf, settings, own: signalRules, configId, key: wanted } of frames) {
         const id = `${row.exchange}:${row.symbol}:${tf}`;
         const known = st.charts.get(id);
         if (known?.key === wanted && known.hold === Boolean(row.hold)) {
@@ -91,7 +94,7 @@ export async function renewRecent(rows: RecentRow[], rules: RulesOf, now = Date.
           const readTo = own.candles[own.candles.length - 1].closeTimeMs + 1;
           charts.set(id, {
             key: wanted, hold: Boolean(row.hold),
-            opportunities: !row.hold && settings.opportunities.enabled ? readChart(row, tf, own.candles, others, settings, now, series) : { shown: [], found: [] },
+            opportunities: !row.hold && settings.opportunities.enabled ? readChart(row, tf, own.candles, others, signalRules, now, sameIndicators(settings, signalRules) ? series : undefined, configId) : { shown: [], found: [] },
             setups: recentSetups({ symbol: row.symbol, tf, candles: own.candles, htf: others, settings, now, series }).map((s) => ({ ...s, ...row, tf, readTo, id: setupId(row, tf, s.plan.direction, s.anchorMs) })),
           });
         } catch {

@@ -28,6 +28,7 @@ import { beat, emit, on } from "@/lib/intel/orchestrator";
 import { adviseRollback } from "@/lib/intel/rollback";
 import { reviewEnded } from "@/lib/learning/review";
 import { closeInterrupted } from "@/lib/learning/validate";
+import { tickLab } from "@/lib/lab/sync";
 import { tickResearch } from "@/lib/research/runner";
 import { startCandleStream, tickCandleStream } from "@/lib/stream/candleStream";
 import { setUrgentSymbols, startPriceHub, priceHubStats, tickPriceHub } from "@/lib/stream/priceHub";
@@ -185,7 +186,10 @@ async function loop() {
   await refreshUniverseIfNeeded(s, settings.universeRefreshSeconds);
 
   // Last in line, and only in the quiet time between scans.
-  if (!load.overloaded) tickResearch(await getEffectiveSettings(), { scanning: isScanRunning(), nextScanAt: s.nextScanAt }, now);
+  if (!load.overloaded) {
+    tickResearch(await getEffectiveSettings(), { scanning: isScanRunning(), nextScanAt: s.nextScanAt }, now);
+    if (!isScanRunning()) tickLab(settings, now);
+  }
 
   const scanDue = s.lastScanStartedAt === null || now >= (s.nextScanAt ?? 0);
   if (scanDue && !isScanRunning()) {

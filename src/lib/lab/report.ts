@@ -26,8 +26,8 @@ const patch = z.unknown().transform((v, ctx) => {
 
 export const configSchema = z.object({
   id: z.string().regex(/^(M15|H1|H4)\.\d{1,5}$/), tf: frame, parent: z.string().max(20), patch, hash: z.string().max(20), rules: z.string().max(40),
-  /** SHADOW runs beside the others on new candles. DROPPED did worse there and is followed no longer. */
-  status: z.enum(["BASELINE", "SHADOW", "DROPPED"]), verdict: z.string().max(20), reason: z.string().max(1000), createdAt: time, run: z.string().max(60).nullable(),
+  /** SHADOW runs beside the others on new candles. DROPPED did worse there. RETIRED made room for newer ones. The last two are followed no longer. */
+  status: z.enum(["BASELINE", "SHADOW", "DROPPED", "RETIRED"]), verdict: z.string().max(20), reason: z.string().max(1000), createdAt: time, run: z.string().max(60).nullable(),
   evidence: z.object({ before: summary.nullable(), sealed: summary.nullable(), sealedRunning: summary.nullable(), walkForward: summary.nullable(), checks: z.array(z.object({ name: z.string().max(80), pass: z.boolean(), detail: z.string().max(400) })).max(20) }).nullable(),
 });
 export type LabConfig = z.infer<typeof configSchema>;

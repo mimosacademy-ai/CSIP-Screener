@@ -190,7 +190,7 @@ export function judge(q: JudgeInput): { verdict: Verdict; reason: string; checks
   const say = (v: number | null) => (v === null ? "too few weeks to tell" : `${pct(v)} of resampled weeks`);
   const checks: Check[] = [
     { name: "Enough trades in the sealed period", pass: x.trades >= FLOOR.sealed, detail: `${x.trades}, ${FLOOR.sealed} needed` },
-    { name: "Better than the running rules there", pass: (ahead ?? 0) >= 0.9, detail: `${signed(x.expectancy)} against ${signed(y.expectancy)}, ahead in ${say(ahead)}, 90% needed` },
+    { name: "Better than the running rules there", pass: (ahead ?? 0) >= need, detail: `${signed(x.expectancy)} against ${signed(y.expectancy)}, ahead in ${say(ahead)}, ${pct(need)} needed` },
     { name: "Choosing this way helped before", pass: (q.walkForward.ahead ?? 0) >= 0.9, detail: q.walkForward.ahead === null ? "No fold chose anything else" : `${signed(q.walkForward.learned.expectancy)} against ${signed(q.walkForward.running.expectancy)} over the later halves, ahead in ${say(q.walkForward.ahead)}, 90% needed` },
     { name: "Neighbouring settings agree", pass: q.neighbours.length === 0 || good >= (q.neighbours.length * 2) / 3, detail: q.neighbours.length ? `${good} of ${q.neighbours.length} also beat the running rules` : "It has no value to move" },
     { name: "Not one pair", pass: without > (y.expectancy ?? 0), detail: `${signed(without)} without ${top || "any pair"}` },

@@ -81,14 +81,17 @@ export async function getEffectiveSettings(tf?: Timeframe): Promise<typeof DEFAU
   return withVersion(applyPresetToSettings(tf ? presetForTimeframe(tf).config : preset, base), version.id, version.params);
 }
 
-export type FrameRules = Record<string, { presetId: PresetId | "custom"; preset: PresetConfig; settings: typeof DEFAULT_SETTINGS }>;
+/** `settings` are those of the strict strategy; `signals` are those of the graded signals, with the configuration the operator approved for them. */
+export type FrameRules = Record<string, { presetId: PresetId | "custom"; preset: PresetConfig; settings: typeof DEFAULT_SETTINGS; signals: { settings: typeof DEFAULT_SETTINGS; configId: string } }>;
 /** The rules of every timeframe that finds signals, all read at the same moment. */
 export async function rulesByTimeframe(): Promise<FrameRules> {
   const rules: FrameRules = {};
+  const { runningConfigs, signalSettings } = await import("@/lib/lab/registry");
+  const running = await runningConfigs();
   for (const tf of SIGNAL_TIMEFRAMES) {
     const settings = await getEffectiveSettings(tf);
     const { id, config } = presetForTimeframe(tf);
-    rules[tf] = { presetId: id, preset: config, settings };
+    rules[tf] = { presetId: id, preset: config, settings, signals: { settings: signalSettings(settings, running[tf]), configId: running[tf].id } };
   }
   return rules;
 }

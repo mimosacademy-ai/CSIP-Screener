@@ -828,6 +828,74 @@ export const signalLedger = pgTable(
     /** First written more than one candle after it formed: the server slept, or had just been updated. */
     late: boolean("late").notNull().default(false),
     recordedAt: at("recorded_at"),
+    /** Kind of market when it was given, and the configuration that gave it (signal_configs). Null on rows from before these were kept. */
+    regime: text("regime"),
+    configId: text("config_id"),
+    /** What was known when it was given: strategies, parts of the score, indicator values, costs. Written once and never changed. */
+    context: jsonb("context"),
   },
   (t) => [index("signal_ledger_confirmed_idx").on(t.confirmedAt), index("signal_ledger_closed_idx").on(t.closedAt)],
+);
+
+/**
+ * Every configuration of the graded signals there has been, for M15, H1 and H4 apart. The values of one are never
+ * changed: another set of values is another row with another id.
+ */
+export const signalConfigs = pgTable(
+  "signal_configs",
+  {
+    /** M15.0 is the rules in the code, M15.1 the first change to them that a study wanted followed. */
+    id: text("id").primaryKey(),
+    tf: text("tf").notNull(),
+    parentId: text("parent_id"),
+    /** Values, strategies and exclusions that differ from the rules in the code (lab/space.ts). */
+    patch: jsonb("patch").notNull(),
+    hash: text("hash").notNull(),
+    /** Rules the results were measured with. It cannot run on others. */
+    rules: text("rules").notNull(),
+    /** SHADOW, ACTIVE, RETIRED or REJECTED. */
+    stage: text("stage").notNull(),
+    verdict: text("verdict").notNull(),
+    reason: text("reason").notNull(),
+    evidence: jsonb("evidence"),
+    runId: text("run_id"),
+    /** What was active before it, to go back to. */
+    replacedId: text("replaced_id"),
+    createdAt: at("created_at"),
+    activatedAt: timestamp("activated_at", { withTimezone: true }),
+    retiredAt: timestamp("retired_at", { withTimezone: true }),
+  },
+  (t) => [index("signal_configs_tf_idx").on(t.tf, t.stage)],
+);
+
+/** Every change of stage, who made it and why. Rows are only ever added. */
+export const signalConfigEvents = pgTable(
+  "signal_config_events",
+  {
+    id: serial("id").primaryKey(),
+    configId: text("config_id").notNull().references(() => signalConfigs.id),
+    fromStage: text("from_stage"),
+    toStage: text("to_stage").notNull(),
+    /** LAB for the research job, SYSTEM for an automatic step, USER for the operator. */
+    actor: text("actor").notNull(),
+    note: text("note").notNull(),
+    at: timestamp("at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("signal_config_events_at_idx").on(t.at)],
+);
+
+/** What the research job and the daily diagnosis found, as they reported it. */
+export const labReports = pgTable(
+  "lab_reports",
+  {
+    /** The kind and what it covers, so that the same report is stored once. */
+    id: text("id").primaryKey(),
+    /** STUDY, STATE or LEDGER. */
+    kind: text("kind").notNull(),
+    tf: text("tf"),
+    at: timestamp("at", { withTimezone: true }).notNull(),
+    body: jsonb("body").notNull(),
+    storedAt: at("stored_at"),
+  },
+  (t) => [index("lab_reports_kind_idx").on(t.kind, t.at)],
 );

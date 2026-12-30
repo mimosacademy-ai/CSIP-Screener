@@ -17,7 +17,8 @@ import { livePriceOn, priceHubStats } from "@/lib/stream/priceHub";
 import { heldQuarters } from "./candles";
 import type { StrategySeries } from "./confluence";
 import { barOf, findOpportunities, type Opportunity } from "./opportunity";
-import type { Found } from "./ledger";
+import { contextOf, type Found } from "./ledger";
+import type { MarketRegime } from "@/lib/intel/regime";
 import { byRank, leaning, neighboursOf, type OpportunityStatus, rankScore, STAGE } from "./ranking";
 import { type PriceBar, stepTrade, type TradeState } from "./trade";
 
@@ -42,25 +43,25 @@ export function statusOf(state: TradeState | null, expiresMs: number, now: numbe
 
 type Row = { symbol: string; exchange: string };
 /** `state` is null for one that is only forming. `readTo` is the end of the last candle it was read with. */
-export type KeptOpportunity = Opportunity & Row & { id: string; tf: Timeframe; state: TradeState | null; readTo: number };
+export type KeptOpportunity = Opportunity & Row & { regime: MarketRegime; id: string; tf: Timeframe; state: TradeState | null; readTo: number };
 
 /** `found` is everything the chart gave, with the ones too old to show, so that the ledger can finish them. */
 export type ChartRead = { shown: KeptOpportunity[]; found: Found[] };
 
 /** Reads one chart. Callers pass complete, current candles of one exchange only. */
-export function readChart(row: Row, tf: Timeframe, candles: CandleLike[], htf: Partial<Record<Timeframe, CandleLike[]>>, settings: AppSettings, now: number, series?: StrategySeries): ChartRead {
+export function readChart(row: Row, tf: Timeframe, candles: CandleLike[], htf: Partial<Record<Timeframe, CandleLike[]>>, settings: AppSettings, now: number, series?: StrategySeries, configId: string | null = null): ChartRead {
   const from = now - windowMs(tf);
   // From one window earlier, so that one still running from before it holds back the same ones it did then.
   const run = findOpportunities({ tf, candles, htf, settings, fromMs: from - windowMs(tf), series });
   const readTo = (candles.at(-1)?.closeTimeMs ?? now) + 1;
   const id = (o: Opportunity, kind: string) => `${row.exchange}-${row.symbol}-${tf}-${o.direction}-${kind}-${o.plan.confirmedMs}`;
-  const keep = (o: Opportunity, state: TradeState | null, kind: string): KeptOpportunity => ({ ...o, symbol: row.symbol, exchange: row.exchange, tf, state, readTo, id: id(o, kind) });
+  const keep = (o: Opportunity & { regime: MarketRegime }, state: TradeState | null, kind: string): KeptOpportunity => ({ ...o, symbol: row.symbol, exchange: row.exchange, tf, state, readTo, id: id(o, kind) });
   const shown = [
     ...run.list.filter((o) => o.plan.confirmedMs >= from || o.state.phase === "OPEN").map((o) => keep(o, o.state, "OPP")),
     // What is forming is judged again on the next closed candle.
     ...run.watching.map((o) => keep({ ...o, plan: { ...o.plan, entryExpiresMs: o.plan.confirmedMs + TF_MS[tf] } }, null, "WATCH")),
   ];
-  return { shown, found: run.list.map((o) => ({ symbol: row.symbol, exchange: row.exchange, tf, direction: o.direction, grade: o.grade, score: o.score, strategy: o.strategies[0], plan: o.plan, state: o.state, readTo, inWindow: o.plan.confirmedMs >= from })) };
+  return { shown, found: run.list.map((o) => ({ symbol: row.symbol, exchange: row.exchange, tf, direction: o.direction, grade: o.grade, score: o.score, strategy: o.strategies[0], plan: o.plan, state: o.state, readTo, regime: o.regime, configId, context: contextOf(o), inWindow: o.plan.confirmedMs >= from })) };
 }
 export const readOpportunities = (...a: Parameters<typeof readChart>): KeptOpportunity[] => readChart(...a).shown;
 
