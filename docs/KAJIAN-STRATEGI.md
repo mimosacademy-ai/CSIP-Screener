@@ -207,7 +207,7 @@ Had: pasangan yang masih hidup sahaja, satu bursa, tiada buku pesanan, funding s
 
 **Tiada konfigurasi baharu lulus pada mana-mana timeframe, jadi peraturan semasa kekal.** 330 konfigurasi diuji. Setiap calon terbaik kelihatan lebih baik pada data lama, tetapi tiada yang terbukti lebih baik pada enam bulan yang dikunci. Dua daripadanya menjadi lebih teruk daripada peraturan semasa. Isyarat ini belum untung dan patut dibaca sebagai maklumat, bukan arahan untuk trade.
 
-Data: arkib rasmi Binance USD-M, 1 Januari 2023 hingga 21 Disember 2026, 50 pasangan paling aktif setiap bulan mengikut volume bulan **sebelumnya** (396 pasangan, termasuk yang sudah dinyahsenarai). Kos 0.19% setiap trade. Julat dalam kurungan ialah 95%, dikira mengikut minggu kerana trade dalam minggu yang sama bergerak bersama. Tempoh terkunci: 25 Jun hingga 21 Disember 2026.
+Data: arkib rasmi Binance USD-M, 1 Januari 2023 hingga Disember 2026, 50 pasangan paling aktif setiap bulan mengikut volume bulan **sebelumnya** (396 pasangan, termasuk yang sudah dinyahsenarai). Kos 0.19% setiap trade. Julat dalam kurungan ialah 95%, dikira mengikut minggu kerana trade dalam minggu yang sama bergerak bersama. Tempoh terkunci bermula 25 Jun 2026 dan berakhir pada 27 Disember (M15), 21 Disember (H1) dan 26 November (H4), supaya setiap trade sempat tamat.
 
 ## Kenapa angka live −0.18R lebih gelap daripada sebenar
 
