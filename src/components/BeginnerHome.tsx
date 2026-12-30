@@ -45,7 +45,7 @@ export function BeginnerHome() {
         <div>
           <h1>Belajar membaca pasaran crypto</h1>
           <p className="text-lead mt-4 max-w-[36ch]" role="status">
-            {!signals.data ? "Pasaran sedang dibaca." : stale ? "Pelayan sedang menyemak pasaran." : rows.length === 0 ? "Tiada isyarat sekarang. Itu biasa: kebanyakan masa, syarat belum cukup." : `${rows.length} isyarat untuk latihan sekarang.`}
+            {!signals.data ? "Pasaran sedang dibaca." : stale ? "Pelayan sedang menyemak pasaran." : rows.length === 0 ? "Isyarat M15, H1 dan H4 ada di bawah. Belum ada yang lulus semakan ketat sekarang." : `Isyarat M15, H1 dan H4 ada di bawah. ${rows.length} isyarat lulus semakan ketat.`}
           </p>
           <div className="sheet mt-8 max-w-[560px]">
             <p>
@@ -68,6 +68,8 @@ export function BeginnerHome() {
         </div>
         <MarketField />
       </div>
+
+      <Opportunities lang="ms" />
 
       <section aria-label="Pasaran sekarang">
         <h2 className="mb-2">Pasaran sekarang</h2>
@@ -98,13 +100,13 @@ export function BeginnerHome() {
         )}
       </section>
 
-      <section aria-label="Isyarat untuk latihan">
-        <h2 className="mb-2">Isyarat untuk latihan</h2>
+      <section aria-label="Isyarat yang disahkan">
+        <h2 className="mb-2">Isyarat yang disahkan untuk latihan</h2>
         {!signals.data ? (
           <p className="text-muted">{signals.error ? "Isyarat tidak dapat dibaca. Cuba lagi sebentar." : "Memuatkan…"}</p>
         ) : rows.length === 0 ? (
           <div className="panel p-6">
-            <p className="max-w-[72ch]">{stale ? "Pelayan sedang menyemak pasaran. Ini biasanya mengambil masa kurang seminit selepas link dibuka." : "Tiada isyarat sekarang. Ini biasa: isyarat hanya keluar apabila semua syarat dipenuhi."}</p>
+            <p className="max-w-[72ch]">{stale ? "Pelayan sedang menyemak pasaran. Ini biasanya mengambil masa kurang seminit selepas link dibuka." : "Belum ada yang disahkan sekarang. Ini biasa: isyarat hanya disahkan apabila semua syarat dipenuhi."}</p>
           </div>
         ) : (
           <div className="signal-cards">
@@ -114,8 +116,6 @@ export function BeginnerHome() {
           </div>
         )}
       </section>
-
-      <Opportunities lang="ms" />
 
       <RecentSetups lang="ms" />
     </div>

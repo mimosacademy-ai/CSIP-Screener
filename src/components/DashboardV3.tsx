@@ -1,7 +1,7 @@
 "use client";
 
 /**
- * Home page. The market and how much of it is watched, the confirmed signals, the setups that may
+ * Home page. The unified board of M15, H1 and H4 first, then the market and how much of it is watched, the confirmed signals, the setups that may
  * become one, the watchlist, then the board: every pair and timeframe
  * with one cell per condition, so it is plain what each setup still lacks.
  */
@@ -42,8 +42,6 @@ type Progress = {
   jobId: number | null;
 };
 
-type Presets = { active: string; presets: Array<{ id: string; name: string }> };
-
 const startsGroup = (i: number) => i === 0 || GATE_COLUMNS[i].group !== GATE_COLUMNS[i - 1].group;
 
 const getJson = async <T,>(url: string): Promise<T | null> => {
@@ -60,7 +58,6 @@ export function DashboardV3() {
   /** When the board on screen was read from the market, if that is too long ago to act on. */
   const [oldSince, setOldSince] = useState<string | null>(null);
   const [progress, setProgress] = useState<Progress | null>(null);
-  const [presets, setPresets] = useState<Presets | null>(null);
   const [selected, setSelected] = useState<{ signalId: string; published: boolean } | null>(null);
   const [aiOpen, setAiOpen] = useState(false);
   const [tf, setTf] = useState("");
@@ -83,16 +80,14 @@ export function DashboardV3() {
 
   useEffect(() => {
     startPriceStream();
-    void (async () => {
-      const [, p] = await Promise.all([loadBoard(), getJson<Presets>("/api/presets")]);
-      if (p) setPresets(p);
-    })();
+    const first = setTimeout(() => void loadBoard(), 0);
     const end = whileVisible(() => {
       const es = new EventSource("/api/stream/progress");
       es.addEventListener("progress", (ev) => setProgress(JSON.parse((ev as MessageEvent).data) as Progress));
       return () => es.close();
     });
     return () => {
+      clearTimeout(first);
       end();
       stopPriceStream();
     };
@@ -126,13 +121,6 @@ export function DashboardV3() {
     setMessage(j.accepted ? null : `Scan did not run: ${j.reason ?? "unknown reason"}`);
     await loadBoard();
   };
-  const choosePreset = async (id: string) => {
-    const res = await fetch("/api/presets", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "select", id }) });
-    if (!res.ok) return setMessage("The preset could not be changed. Try again.");
-    setPresets((p) => (p ? { ...p, active: id } : p));
-    setMessage("Preset changed. The board updates after the next scan.");
-  };
-
   if (selected) {
     return (
       <div className="page">
@@ -149,16 +137,6 @@ export function DashboardV3() {
           <ScanLine progress={progress} />
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <label className="flex items-center gap-2">
-            <span className="text-muted">Preset</span>
-            <select value={presets?.active ?? ""} onChange={(e) => void choosePreset(e.target.value)}>
-              {(presets?.presets ?? []).map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
-            </select>
-          </label>
           <button className="btn" onClick={() => setAiOpen(!aiOpen)}>
             {aiOpen ? "Close AI analyst" : "AI analyst"}
           </button>
@@ -179,11 +157,11 @@ export function DashboardV3() {
         </div>
       )}
 
+      <Opportunities lang="en" />
+
       <MarketOverview />
       <CoveragePanel data={coverage.data} error={coverage.error} at={coverage.at} />
       <SignalCards onOpen={setSelected} scan={progress} />
-      <Opportunities lang="en" />
-
       <RecentSetups lang="en" />
       <SetupLists data={setups.data} error={setups.error} at={setups.at} />
 

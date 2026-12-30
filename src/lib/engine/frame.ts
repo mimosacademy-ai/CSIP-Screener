@@ -2,12 +2,13 @@
 import type { AppSettings, Direction, Timeframe } from "@/lib/config";
 import { analyzeTimeframe, type TfAnalysis } from "@/lib/indicators";
 import { counters } from "@/lib/metrics";
+import { regimePath, type RegimeState } from "@/lib/intel/regime";
 import type { Candle } from "@/lib/providers/types";
 import { buildSeries, emaSideAt, readLeg, type LegState } from "./confluence";
 import { regimeOf, type Regime } from "./regime";
 
 /** Snapshot of one frame plus what the strategy needs from it. */
-export type FrameAnalysis = TfAnalysis & { legs: Record<Direction, LegState>; emaSide: number; regime: Regime };
+export type FrameAnalysis = TfAnalysis & { legs: Record<Direction, LegState>; emaSide: number; regime: Regime; /** The same market with a memory: confirmed over several candles. */ intel: RegimeState | null };
 
 /** Every value of a series in 64 bits, so that a corrected candle counts as a change and not only a new one. */
 export function fingerprint(candles: Candle[]): string {
@@ -52,9 +53,10 @@ export function analyzeFrame(candles: Candle[], tf: Timeframe, settings: AppSett
     macd: { ...settings.macd, signalMa: "sma" },
     atrPeriod: settings.atrPeriod,
     emaPeriod: settings.emaPeriod,
+    ready: series,
   });
   const legs = { LONG: readLeg(series, last, "LONG", settings), SHORT: readLeg(series, last, "SHORT", settings) };
-  return { ...snapshot, legs, emaSide: emaSideAt(series, last, settings.confluence.emaWarmupBars), regime: regimeOf(legs.LONG.features) };
+  return { ...snapshot, legs, emaSide: emaSideAt(series, last, settings.confluence.emaWarmupBars), regime: regimeOf(legs.LONG.features), intel: regimePath(series).last };
 }
 
 /** The same candles and settings always give the same reading, so it is computed once. Callers must not change it. */
@@ -66,7 +68,9 @@ export function frameOf(provider: string, symbol: string, tf: Timeframe, candles
     counters.analysesReused++;
     return known.analysis;
   }
+  const started = performance.now();
   const analysis = analyzeFrame(candles, tf, settings);
+  counters.analysisMs += performance.now() - started;
   counters.analysesComputed++;
   frames.delete(slot);
   frames.set(slot, { key, analysis });

@@ -136,7 +136,8 @@ async function load(symbols: string[], tf: Timeframe, fromMs: number, toMs: numb
 }
 
 const PAIRS = 15;
-const DAYS = 90;
+/** Four-hour candles give few trades, so they need years where the others need months. */
+const DAYS: Record<Timeframe, number> = { "5m": 90, "15m": 90, "1h": 90, "4h": 900, "1d": 900 };
 const g = globalThis as typeof globalThis & { __validating?: string | null };
 export const validating = () => g.__validating ?? null;
 
@@ -162,9 +163,10 @@ export async function startValidation(versionId: string, kind: "HISTORY" | "FORW
   if (candidate.stage !== need) throw new Error(`This test is for versions in ${need}; ${versionId} is ${candidate.stage}`);
   const running = await getEffectiveSettings();
   const base = await versionSettings(running.strategyVersion);
-  const tf = running.preferredTimeframe;
+  // A version is tested on a timeframe that gives signals.
+  const tf = running.signalTimeframes.includes(running.preferredTimeframe) ? running.preferredTimeframe : running.signalTimeframes[0];
   const toMs = Date.now();
-  const fromMs = kind === "HISTORY" ? toMs - DAYS * TF_MS["1d"] : candidate.createdAt.getTime();
+  const fromMs = kind === "HISTORY" ? toMs - DAYS[tf] * TF_MS["1d"] : candidate.createdAt.getTime();
   const symbols = (await db.select({ symbol: instruments.symbol }).from(instruments).where(lt(instruments.rank, 9999)).orderBy(asc(instruments.rank)).limit(PAIRS)).map((r) => r.symbol);
   if (!symbols.length) throw new Error("No pairs yet. Wait for the first scan.");
   g.__validating = versionId;

@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { activePresetConfig, activePresetId,  listPresets, setActivePreset, resetPreset, applyPresetToSettings } from "@/lib/engine/presets";
 import { PRESETS, isPresetId, type PresetId } from "@/lib/config";
+import { operatorProblem } from "@/lib/operator";
 import { getSettings, saveSettings } from "@/lib/settings";
 
 export const dynamic = "force-dynamic";
@@ -18,6 +19,8 @@ export async function GET() {
 
 /** Select / edit / reset / duplicate a preset. Persists it and applies it to the engine. */
 export async function POST(req: Request) {
+  const problem = operatorProblem(req);
+  if (problem) return NextResponse.json({ error: problem.error }, { status: problem.status });
   const body = (await req.json().catch(() => ({}))) as {
     action?: "select" | "edit" | "reset" | "duplicate";
     id?: string;

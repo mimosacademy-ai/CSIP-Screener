@@ -5,7 +5,8 @@
 import { eq, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { tradingPresets } from "@/db/schema";
-import { DEFAULT_SETTINGS, PRESETS, type PresetConfig, type PresetId, isPresetId } from "@/lib/config";
+import { log } from "@/lib/health";
+import { DEFAULT_SETTINGS, isPresetId, isSignalTimeframe, PRESET_FOR, PRESETS, type PresetConfig, type PresetId, SIGNAL_TIMEFRAMES, type Timeframe } from "@/lib/config";
 
 const BUILTIN_IDS: PresetId[] = ["scalper", "intraday", "swing"];
 
@@ -36,12 +37,24 @@ export function activePresetConfig(): PresetConfig {
   return activeConfig;
 }
 
+/**
+ * The preset that finds signals on a timeframe. The three built-in ones run side by side, so choosing one stops none.
+ * A Custom preset takes the place of the built-in one on the timeframes it lists.
+ */
+export function presetForTimeframe(tf: Timeframe): { id: PresetId | "custom"; config: PresetConfig } {
+  if (activePreset === "custom" && activeConfig.signalTimeframes.includes(tf)) return { id: "custom", config: activeConfig };
+  if (!isSignalTimeframe(tf)) return { id: activePreset, config: activeConfig };
+  const id = PRESET_FOR[tf];
+  return { id, config: PRESETS[id] };
+}
+
 /** Applies a preset to the effective engine settings (weights, tolerance, expiry, RR). */
 export function applyPresetToSettings(preset: PresetConfig, settings: typeof DEFAULT_SETTINGS): typeof DEFAULT_SETTINGS {
   return {
     ...settings,
     preferredTimeframe: preset.preferredTimeframe,
-    signalTimeframes: preset.signalTimeframes,
+    signalTimeframes: [...SIGNAL_TIMEFRAMES],
+    opportunities: { ...settings.opportunities, ...preset.opportunities },
     minScore: preset.minScore,
     minRiskReward: preset.minRiskReward,
     slAtrBuffer: preset.slAtrBuffer,
@@ -57,12 +70,27 @@ export function applyPresetToSettings(preset: PresetConfig, settings: typeof DEF
   };
 }
 
-/** Stored settings with the active preset and the active strategy version applied: what the scanner and backtest use. */
-export async function getEffectiveSettings(): Promise<typeof DEFAULT_SETTINGS> {
+/**
+ * Stored settings with a preset and the active strategy version applied: what the scanner and backtest use.
+ * With a timeframe it is that timeframe's own preset; without one, the preset chosen for the pages that show a single set of rules.
+ */
+export async function getEffectiveSettings(tf?: Timeframe): Promise<typeof DEFAULT_SETTINGS> {
   const { getSettings } = await import("@/lib/settings");
   const { activeVersion, withVersion } = await import("@/lib/learning/versions");
   const [base, preset, version] = await Promise.all([getSettings(), loadActivePreset(), activeVersion()]);
-  return withVersion(applyPresetToSettings(preset, base), version.id, version.params);
+  return withVersion(applyPresetToSettings(tf ? presetForTimeframe(tf).config : preset, base), version.id, version.params);
+}
+
+export type FrameRules = Record<string, { presetId: PresetId | "custom"; preset: PresetConfig; settings: typeof DEFAULT_SETTINGS }>;
+/** The rules of every timeframe that finds signals, all read at the same moment. */
+export async function rulesByTimeframe(): Promise<FrameRules> {
+  const rules: FrameRules = {};
+  for (const tf of SIGNAL_TIMEFRAMES) {
+    const settings = await getEffectiveSettings(tf);
+    const { id, config } = presetForTimeframe(tf);
+    rules[tf] = { presetId: id, preset: config, settings };
+  }
+  return rules;
 }
 
 /** Loads presets from the database, seeding built-ins on first run. */
@@ -140,8 +168,9 @@ export async function setActivePreset(id: PresetId | "custom", config?: Partial<
       tpR: next.tpR,
       ...(next.scoreWeights ? { scoreWeights: next.scoreWeights } : {}),
     });
-  } catch {
-    /* settings persistence is best-effort */
+  } catch (err) {
+    // The preset itself is stored and applies; only the copy in the settings is old.
+    log("warn", "preset-settings-not-saved", { error: (err as Error).message });
   }
   return next;
 }

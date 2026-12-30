@@ -1,9 +1,0 @@
-{
-  // Run locally only: npx wrangler dev --config poc/cloudflare/wrangler.jsonc
-  "name": "confluence-engine-poc",
-  "main": "engine.ts",
-  "compatibility_date": "2026-12-01",
-  "workers_dev": false,
-  "durable_objects": { "bindings": [{ "name": "ENGINE", "class_name": "Engine" }] },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Engine"] }]
-}

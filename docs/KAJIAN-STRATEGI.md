@@ -127,3 +127,78 @@ Data: 50 pasangan (25 OKX, 25 Bitget), candle 15m, 1 Julai 2023 hingga 28 Disemb
 Pilihan pada CAL: masuk apabila harga melepasi candle isyarat (bukan pada harga tutup), kos paling tinggi 10% daripada risiko, wajaran 20/25/20/20/15, gred 75/66/58. Tiada wajaran lain yang jelas lebih baik, jadi wajaran cadangan dikekalkan. Tiada strategi yang cukup lemah untuk dimatikan. Strategi terbaik berubah mengikut tempoh: TREND +0.002R pada CAL, -0.143R pada OLD. Jadi jangan pilih strategi berdasarkan satu tempoh.
 
 Had: data Binance tidak dapat dicapai, jadi OKX dan Bitget digunakan. Tiada sejarah buku pesanan, funding sebenar atau bantahan panel. Pasangan dipilih daripada yang masih hidup sekarang. Semua data ini kini sudah dilihat; idea seterusnya perlukan ujian paper.
+
+# Kajian kelima: v6 pada 1h dan 4h, gabungan indikator, parameter dan regime
+
+**H1 tiada kelebihan. H4 positif dalam setiap bahagian yang diuji, tetapi belum melepasi syarat bukti yang ditulis lebih awal.** Strategi tidak diubah.
+
+Data: 100 pasangan OKX, 14 Jun 2024 hingga 29 Disember 2026, kos 0.19% setiap dagangan. 60% latihan, 20% pengesahan, 20% terakhir dibuka sekali sahaja.
+
+| Timeframe | Latihan | Pengesahan | Bahagian terakhir | Julat 95% bahagian terakhir | Masa rawak sama baik |
+| --- | --- | --- | --- | --- | --- |
+| H1 | -0.041R (1,535) | -0.116R (487) | +0.027R (473) | -0.12R hingga +0.20R | 23% |
+| H4 | +0.357R (231) | +0.124R (109) | +0.364R (109) | -0.14R hingga +0.75R | 13% |
+
+**Ujian tempoh lama H4** (74 pasangan, 1 Januari 2021 hingga 30 April 2024, satu hipotesis yang ditulis dahulu): 303 dagangan, +0.126R, julat -0.03R hingga +0.29R. Keyakinan 93.5% (perlu 95%), dan 3.5% masa rawak sama baik (paling banyak 5%). Satu daripada dua syarat gagal, jadi **tidak lulus**. Tempoh ini tidak digunakan dalam kajian ini, tetapi kajian awal projek yang memilih trailing stop 3 ATR menggunakan empat tahun candle 4h dan mungkin bertindih dengan sebahagiannya.
+
+- Short menyumbang hampir semua hasil H4: +0.25R (199) dalam tempoh lama dan +0.33R (408) dalam tempoh baharu. Long -0.11R (104) dan +0.11R (49). Pemerhatian ini dibuat selepas melihat data, jadi ia hipotesis sahaja.
+- 17 gabungan indikator: semua gabungan H1 rugi dalam latihan. Gabungan H4 terbaik (+0.069R latihan) menjadi -0.019R dalam pengesahan.
+- 47 titik parameter pada H1: tiada yang kekal positif dengan dagangan yang mencukupi. Bahagian terakhir tidak dibuka.
+- Tiada regime yang memerlukan tetapan sendiri. Skor tidak boleh dibaca sebagai peluang menang (tidak lebih baik daripada win rate keseluruhan).
+- Saiz universe: H1 10 pasangan +0.18R (273), 30 +0.03R (779), 50 -0.05R (1,273), 100 -0.04R (2,508). H4 30 +0.17R (143), 50 +0.21R (224), 100 +0.31R (457). 150 tidak diukur.
+
+Had: pasangan yang masih hidup sahaja, satu bursa, pasangan bergerak bersama, dan saiz universe ialah penerokaan.
+
+# Kajian keenam: M15, H1 dan H4 serentak
+
+**Tiga timeframe memberi lebih banyak isyarat, tetapi tiada satu pun terbukti untung.** Purata isyarat bergred bertambah baik daripada -0.061R kepada -0.043R sebahagiannya kerana kos H1 dan H4 lebih kecil berbanding risikonya. Kedua-dua angka itu masih rugi.
+
+Data: 50 pasangan OKX paling aktif, candle tertutup sahaja, kos 0.19% setiap dagangan. H1 dan H4 dipilih pada 1 Februari 2025 hingga 31 Mac 2026 dan disahkan pada 1 April hingga 30 September 2026. M15 dipilih pada 1 Januari hingga 30 Jun 2026 dan disahkan pada 1 Julai hingga 30 September 2026. Tempoh terakhir, 1 Oktober hingga 28 Disember 2026, dibuka sekali selepas semua tetapan dan peraturan skor ditulis.
+
+## Tempoh terakhir: sebelum dan selepas
+
+"Sebelum" ialah kod `main` (M15 sahaja). "Disahkan" ialah strategi ketat, "peluang" ialah isyarat bergred di papan utama. "SL sebelum TP1" ialah isyarat palsu. "Lewat kesan" ialah jarak dari titik ekstrem harga sebelum isyarat hingga candle isyarat ditutup.
+
+| Set | Isyarat | Sehari | LONG / SHORT | A / B / C | Trade ditutup | Menang | Purata R [90%] | RR bersih ke TP1 | PF | Drawdown | SL sebelum TP1 | Lewat kesan |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| Peluang sebelum (M15) | 15770 | 179.2 | 6695 / 9075 | 1558 / 4766 / 9446 | 12822 | 50.4% | -0.061 [-0.086, -0.035] | 2.64 | 0.88 | 832R | 47.0% | 3 candle (0.8 jam) |
+| Peluang selepas: M15 | 16278 | 185.0 | 6996 / 9282 | 2081 / 6628 / 7569 | 13230 | 50.5% | -0.059 [-0.085, -0.034] | 2.64 | 0.89 | 830R | 46.9% | 3 candle (0.8 jam) |
+| Peluang selepas: H1 | 5051 | 57.4 | 2139 / 2912 | 769 / 1895 / 2387 | 4032 | 51.4% | 0.002 [-0.048, 0.056] | 2.79 | 1.00 | 128R | 46.4% | 3 candle (3.0 jam) |
+| Peluang selepas: H4 | 1395 | 15.9 | 671 / 724 | 236 / 551 / 608 | 997 | 51.7% | -0.016 [-0.140, 0.118] | 2.89 | 0.97 | 107R | 47.7% | 3 candle (12.0 jam) |
+| Peluang selepas: semua | 22724 | 258.2 | 9806 / 12918 | 3086 / 9074 / 10564 | 18259 | 50.8% | -0.043 [-0.071, -0.015] | 2.66 | 0.92 | 856R | 46.8% | 3 candle (1.0 jam) |
+| Disahkan sebelum (M15) | 324 | 3.7 | 60 / 264 | 0 / 202 / 122 | 324 | 52.8% | -0.055 [-0.229, 0.125] | - | 0.89 | 47R | 45.4% | - |
+| Disahkan selepas: M15 | 324 | 3.7 | 60 / 264 | 0 / 202 / 122 | 324 | 52.8% | -0.055 [-0.229, 0.125] | - | 0.89 | 47R | 45.4% | - |
+| Disahkan selepas: H1 | 120 | 1.4 | 26 / 94 | 0 / 63 / 57 | 120 | 56.7% | 0.040 [-0.276, 0.329] | - | 1.09 | 18R | 43.3% | - |
+| Disahkan selepas: H4 | 39 | 0.4 | 6 / 33 | 0 / 25 / 14 | 39 | 64.1% | 0.574 [-0.282, 1.114] | - | 2.60 | 5R | 33.3% | - |
+| Disahkan selepas: semua | 483 | 5.5 | 92 / 391 | 0 / 290 / 193 | 483 | 54.7% | 0.020 [-0.172, 0.217] | - | 1.04 | 63R | 43.9% | - |
+
+Gred selepas perubahan, tempoh terakhir:
+
+| Gred | M15 | H1 | H4 |
+|---|---|---|---|
+| A | -0.018R (1710) | 0.044R (618) | 0.209R (176) |
+| B | -0.051R (5399) | -0.012R (1506) | -0.032R (401) |
+| C | -0.078R (6121) | -0.001R (1908) | -0.095R (420) |
+
+- Drawdown ialah jumlah R jika semua isyarat diambil dengan risiko sama. Ia bukan akaun sebenar.
+- Pasaran jatuh dalam tempoh ini: short untung dan long rugi pada ketiga-tiga timeframe (H4 long -0.44R, short +0.38R). Jangan baca sebagai kelebihan short.
+- H4 yang disahkan +0.57R datang daripada 39 dagangan sahaja, julat -0.28R hingga +1.11R. Ia boleh berlaku secara kebetulan.
+
+## Tetapan yang dipilih
+
+| Percubaan | Keputusan |
+| --- | --- |
+| Stop paling dekat 2 ATR | H1: lebih baik dalam 95% dan 96% sampel semula, **diguna**. H4: 96% dan 85%, tidak lulus 90%. M15: 87% dan 92%, tidak lulus. |
+| Tempoh sah 2, 3, 4 atau 6 candle | Tiada beza yang jelas. Kekal 4 candle timeframe sendiri: 1 jam, 4 jam dan 16 jam. |
+| Tempoh pegangan, breakout, volume, trailing, TP, buffer | Tiada yang lulus dalam kedua-dua tempoh. Nilai asal kekal. |
+| Candle lebih rendah untuk masa masuk | H4 +0.040R berbanding +0.038R. Kesannya kecil; ia hanya mengubah skor. |
+
+## Skor
+
+Skor mentah diletak pada satu skala: 60%, 75% dan 90% calon lalu setiap timeframe (M15 57/63/72, H1 57/64/72, H4 58/65/75) menjadi 55, 70 dan 85. Jadi 85 sama jarang pada setiap timeframe.
+
+**Skor bukan ramalan.** Sepanjang 2026 Gred A lebih baik pada setiap timeframe (M15 -0.04R, H1 +0.03R, H4 +0.07R), tetapi pada H4 susunannya terbalik dalam tempoh pengesahan (A -0.13R, C -0.01R). Tiada gred yang terbukti untung.
+
+Timeframe lain yang searah menambah 5 mata pada M15 dan H1 sahaja. Dalam kedua-dua separuh tempoh carian, yang searah lebih baik 0.04R hingga 0.11R daripada yang berlawanan. Dalam tempoh terakhir ia kekal pada H1 (+0.07R lawan -0.08R) tetapi **tidak pada M15** (-0.05R lawan -0.04R). Mata ini dikekalkan kecil dan peraturan tidak diubah selepas tempoh terakhir dilihat.
+
+Had: pasangan yang masih hidup sahaja, satu bursa, tiada buku pesanan, funding sebenar atau panel agen. Tempoh terakhir kini sudah dilihat; idea seterusnya perlukan data baharu atau ujian paper. Bukan nasihat kewangan.

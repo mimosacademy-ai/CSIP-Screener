@@ -3,7 +3,7 @@
  * duplicate prevention, UTC normalisation, malformed-bar rejection and
  * in-progress-bar filtering (only CLOSED candles are ever used for analysis).
  */
-import { and, asc, desc, eq, gte, sql } from "drizzle-orm";
+import { and, desc, eq, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { candles as candlesTable } from "@/db/schema";
 import { TF_MS, type Timeframe } from "@/lib/config";
@@ -159,6 +159,19 @@ function withoutAsking(provider: string, symbol: string, tf: Timeframe, from: nu
     return held.get(t);
   };
   return combineRange(quarter, tf, from, to);
+}
+
+/** Closed 15-minute candles from `from` on that are held already, without asking anyone. It stops at the first one missing. */
+export function heldQuarters(provider: string, symbol: string, from: number, now = Date.now()): Candle[] {
+  const step = TF_MS["15m"];
+  const held = new Map((memCache.get(quarters.get(`${provider}:${symbol}`) ?? "")?.candles ?? []).slice(-20).map((c) => [c.openTimeMs, c]));
+  const out: Candle[] = [];
+  for (let t = Math.ceil(from / step) * step; t + step <= now; t += step) {
+    const c = streamedQuarter(provider, symbol, t) ?? held.get(t);
+    if (!c) break;
+    out.push(c);
+  }
+  return out;
 }
 
 export type GetCandlesOptions = {
@@ -340,35 +353,6 @@ export async function getHistoricalCandles(
     }
   }
   return merged.slice(-bars);
-}
-
-export async function countCandles(symbol: string, tf: Timeframe, fromMs: number): Promise<number> {
-  const rows = await db
-    .select({ id: candlesTable.id })
-    .from(candlesTable)
-    .where(and(eq(candlesTable.symbol, symbol), eq(candlesTable.tf, tf), gte(candlesTable.openTimeMs, fromMs)));
-  return rows.length;
-}
-
-export async function earliestCandle(symbol: string, tf: Timeframe): Promise<Candle | null> {
-  const rows = await db
-    .select()
-    .from(candlesTable)
-    .where(and(eq(candlesTable.symbol, symbol), eq(candlesTable.tf, tf)))
-    .orderBy(asc(candlesTable.openTimeMs))
-    .limit(1);
-  return rows.length
-    ? {
-        openTimeMs: Number(rows[0].openTimeMs),
-        closeTimeMs: Number(rows[0].closeTimeMs),
-        open: rows[0].open,
-        high: rows[0].high,
-        low: rows[0].low,
-        close: rows[0].close,
-        volume: rows[0].volume,
-        turnover: rows[0].turnover,
-      }
-    : null;
 }
 
 /** Candles kept beyond what an analysis reads. Everything older can be read from the exchange again. */

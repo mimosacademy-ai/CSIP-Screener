@@ -4,6 +4,11 @@ export type Counters = {
   /** Timeframe readings computed, and the ones reused because no candle had changed. */
   analysesComputed: number;
   analysesReused: number;
+  /** Time spent computing readings. */
+  analysisMs: number;
+  /** Queries sent to the database, and the time they took to answer. */
+  dbQueries: number;
+  dbMs: number;
   requests: number;
   requestFailures: number;
   rateLimited: number;
@@ -11,7 +16,7 @@ export type Counters = {
   signalLatencyMs: number[];
 };
 const g = globalThis as typeof globalThis & { __counters?: Counters };
-export const counters = (g.__counters ??= { startedAt: Date.now(), analysesComputed: 0, analysesReused: 0, requests: 0, requestFailures: 0, rateLimited: 0, signalLatencyMs: [] });
+export const counters = (g.__counters ??= { startedAt: Date.now(), analysesComputed: 0, analysesReused: 0, analysisMs: 0, dbQueries: 0, dbMs: 0, requests: 0, requestFailures: 0, rateLimited: 0, signalLatencyMs: [] });
 
 export function recordSignalLatency(ms: number) {
   counters.signalLatencyMs.push(ms);

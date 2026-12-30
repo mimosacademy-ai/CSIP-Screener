@@ -127,11 +127,9 @@ export function asiSide(asi: number[], asiSmooth: number[], i: number, s: AsiSet
 }
 
 /** Direction / slope / structural confirmation derived from ASI(10). */
-export function analyzeAsi(candles: CandleLike[], s: AsiSettings) {
-  const { si, asi, asiSmooth } = asiSeries(candles, s);
+export function analyzeAsi(candles: CandleLike[], s: AsiSettings, { si, asi, asiSmooth }: AsiSeries = asiSeries(candles, s)) {
   const i = candles.length - 1;
   const val = asiSmooth[i];
-  const prev = asiSmooth[Math.max(0, i - 1)];
   const slopeBars = Math.max(1, Math.min(3, s.period));
   const back = asiSmooth[Math.max(0, i - slopeBars)];
   const slope = isNum(val) && isNum(back) ? val - back : NaN;

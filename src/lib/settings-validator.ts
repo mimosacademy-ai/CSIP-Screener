@@ -53,7 +53,7 @@ export function sanitizeSettingsPatch(input: unknown): { patch: SettingsPatch; r
     return true;
   };
 
-  if (allow("universeSize")) patch.universeSize = Math.round(num(src.universeSize, 10, 500, d.universeSize));
+  if (allow("universeSize")) patch.universeSize = Math.round(num(src.universeSize, 10, 300, d.universeSize));
   if (allow("minTurnover24hUsd")) patch.minTurnover24hUsd = num(src.minTurnover24hUsd, 0, 500_000_000, d.minTurnover24hUsd);
   if (allow("markets") && typeof src.markets === "object" && src.markets !== null) {
     const m = src.markets as Record<string, unknown>;
@@ -121,12 +121,15 @@ export function sanitizeSettingsPatch(input: unknown): { patch: SettingsPatch; r
     if (Math.abs(total - 100) > 0.01) rejected.push(`opportunity weights must sum to 100 (got ${total.toFixed(1)})`);
     else if (!(grades.A > grades.B && grades.B > grades.C)) rejected.push("the grades must go down from A to C");
     else patch.opportunities = {
+      enabled: bool(o.enabled, b.enabled),
       weights, grades, minStopAtr,
       strategies: Object.fromEntries(OPPORTUNITY_STRATEGIES.map((k) => [k, bool(on[k], b.strategies[k])])) as typeof b.strategies,
       entry: o.entry === "CLOSE" || o.entry === "BREAK" ? o.entry : b.entry,
       entryToleranceAtr: num(o.entryToleranceAtr, 0.05, 2, b.entryToleranceAtr),
       validityCandles: Math.round(num(o.validityCandles, 1, 50, b.validityCandles)),
       cooldownCandles: Math.round(num(o.cooldownCandles, 0, 100, b.cooldownCandles)),
+      breakoutBars: Math.round(num(o.breakoutBars, 5, 100, b.breakoutBars)),
+      breakoutVolume: num(o.breakoutVolume, 1, 5, b.breakoutVolume),
       stopLookback: Math.round(num(o.stopLookback, 2, 50, b.stopLookback)),
       stopBufferAtr: num(o.stopBufferAtr, 0, 3, b.stopBufferAtr),
       maxStopAtr: Math.max(minStopAtr, num(o.maxStopAtr, 1, 20, b.maxStopAtr)),
@@ -161,6 +164,18 @@ export function sanitizeSettingsPatch(input: unknown): { patch: SettingsPatch; r
       callTimeoutMs: Math.round(num(a.callTimeoutMs, 5_000, 120_000, b.callTimeoutMs)),
       dailyBudgetUsd: num(a.dailyBudgetUsd, 0, 100, b.dailyBudgetUsd),
       maxCandidates: Math.round(num(a.maxCandidates, 1, 30, b.maxCandidates)),
+    };
+  }
+  if (allow("research") && typeof src.research === "object" && src.research !== null) {
+    const r = src.research as Record<string, unknown>;
+    const b = d.research;
+    patch.research = {
+      enabled: bool(r.enabled, b.enabled),
+      pairs: Math.round(num(r.pairs, 5, 100, b.pairs)),
+      unitSeconds: Math.round(num(r.unitSeconds, 15, 3600, b.unitSeconds)),
+      unitsPerDay: Math.round(num(r.unitsPerDay, 10, 5000, b.unitsPerDay)),
+      dutyPct: Math.round(num(r.dutyPct, 5, 60, b.dutyPct)),
+      cooldownDays: Math.round(num(r.cooldownDays, 7, 365, b.cooldownDays)),
     };
   }
   if (allow("learning") && typeof src.learning === "object" && src.learning !== null) {
@@ -232,7 +247,7 @@ export function sanitizeSettingsPatch(input: unknown): { patch: SettingsPatch; r
     "scanConcurrency", "universeRefreshSeconds", "tickIntervalSeconds", "preferredTimeframe", "signalTimeframes",
     "emaPeriod", "atrPeriod", "minScore", "minRiskReward", "slAtrBuffer", "tpR", "maxAtrPctOfPrice", "minAtrPctOfPrice",
     "maxStopAtrMultiple", "minStopAtrMultiple", "maxHoldBars", "feeRatePct", "slippagePct", "fundingReservePct", "confluence", "backtestPeriodDays", "backtestEntryTf", "backtestConcurrency",
-    "scoreWeights", "opportunities", "maxSpreadPct", "risk", "agents", "learning", "asi", "macd", "smc", "alerts", "markets", "maxMove24hPct", "minListingDays", "trailAtr", "maxOpenPerSide",
+    "scoreWeights", "opportunities", "maxSpreadPct", "risk", "agents", "learning", "research", "asi", "macd", "smc", "alerts", "markets", "maxMove24hPct", "minListingDays", "trailAtr", "maxOpenPerSide",
   ]);
   for (const k of Object.keys(src)) {
     if (!known.has(k)) rejected.push(`unknown setting rejected: ${k}`);

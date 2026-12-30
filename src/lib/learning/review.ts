@@ -15,11 +15,12 @@ import { type AppSettings, type Timeframe, TF_MS } from "@/lib/config";
 import { buildSeries } from "@/lib/engine/confluence";
 import { OVER_LIMIT } from "@/lib/engine/paper";
 import { getEffectiveSettings } from "@/lib/engine/presets";
-import { regimeOf, type Regime } from "@/lib/engine/regime";
+import { regimeOf, regimeSide, type Regime } from "@/lib/engine/regime";
 import { log, recordHealth } from "@/lib/health";
+import { emit } from "@/lib/intel/orchestrator";
 import { readFeatures } from "@/lib/indicators/features";
 import { providerById } from "@/lib/providers/registry";
-import { PATTERNS, type Pattern, patternsOf, type ReviewedTrade, suggest } from "./patterns";
+import { IDEA_OF, PATTERNS, type Pattern, patternsOf, type ReviewedTrade, suggest } from "./patterns";
 import { createVersion } from "./versions";
 
 export type ReviewKind = "EXECUTED" | "UNFILLED" | "EXPIRED" | "INVALIDATED" | "CANCELLED";
@@ -39,6 +40,8 @@ export type Evaluation = {
   mfeR: number | null;
   maeR: number | null;
   minutes: number | null;
+  /** From the signal to the fill. */
+  minutesToEntry?: number | null;
   /** Share of the whole range travelled that went our way. */
   entryQuality: number | null;
   /** Share of the best open profit that was kept. */
@@ -61,12 +64,43 @@ export function evaluateOutcome(outcome: string, paper: Paper | null, regimeAtSi
     netPnl: done ? paper.netPnl : null,
     costs: done ? (paper.fees ?? 0) + (paper.slippage ?? 0) + (paper.funding ?? 0) : null,
     minutes: done && paper.openedAt && paper.closedAt ? Math.round((paper.closedAt.getTime() - paper.openedAt.getTime()) / 60_000) : null,
+    minutesToEntry: done && paper.openedAt ? Math.max(0, Math.round((paper.openedAt.getTime() - paper.createdAt.getTime()) / 60_000)) : null,
     entryQuality: mfe !== null && mae !== null && mfe + mae > 0 ? mfe / (mfe + mae) : null,
     exitQuality: r !== null && mfe ? Math.max(0, r) / mfe : null,
     plannedRr: paper?.plannedRr ?? null,
     entrySlipPct: done ? ((paper.fillPrice as number) / paper.plannedEntry - 1) * 100 * (paper.direction === "LONG" ? 1 : -1) : null,
   };
 }
+
+/** Ten questions about one trade, answered from what was stored. The last answer is something to test, never a rule. */
+export function tenQuestions(given: Given[], snap: Snapshot, ev: Evaluation, patterns: Pattern[], past: { trades: number; averageR: number | null }): Array<{ question: string; answer: string }> {
+  const frame = snap.frames[snap.tf];
+  const regime = snap.basis?.regime;
+  const side = (want: boolean) => given.flatMap((g) => ((g.evidence ?? []) as Evidence[]).filter((e) => (want ? e.supports === snap.direction : e.supports !== snap.direction && e.supports !== "NEUTRAL")).map((e) => e.meaning));
+  const list = (v: string[]) => [...new Set(v)].slice(0, 4).join("; ");
+  const executed = ev.realizedR !== null;
+  const r = ev.realizedR ?? 0;
+  const trend = regimeSide(ev.regimeAtSignal ?? "UNKNOWN");
+  const against = trend !== 0 && trend !== (snap.direction === "LONG" ? 1 : -1);
+  const riskValue = snap.setup.stop === null ? null : (Math.abs(snap.setup.entry - snap.setup.stop) / snap.setup.entry) * 100;
+  const costPct = snap.basis ? 2 * (snap.basis.costs.feeRatePct + snap.basis.costs.slippagePct) + snap.basis.costs.fundingReservePct : null;
+  const share = riskValue && costPct !== null ? costPct / riskValue : null;
+  const idea = patterns.map((p) => IDEA_OF[p]).find(Boolean);
+  const [answers] = answersOf(given, snap, ev, patterns);
+  return [
+    { question: "What were the conditions at the entry?", answer: `${words(regime?.regime ?? ev.regimeAtSignal ?? "UNKNOWN")} market on ${snap.tf}, ATR ${snap.setup.atrPct.toFixed(2)}% of price, volume ${frame?.features.relVolume == null ? "not known" : `${frame.features.relVolume.toFixed(1)} times its average`}` },
+    { question: "Which indicators supported it?", answer: list(side(true)) || "None on record" },
+    { question: "Which contradicted it?", answer: list(side(false)) || "None on record" },
+    { question: "Did the market suit it?", answer: trend === 0 ? "There was no clear trend to go with or against" : against ? "No, it went against the trend of its own timeframe" : "Yes, it went with the trend of its own timeframe" },
+    { question: "Was the entry timed well?", answer: answers?.entryTiming ?? "Not known" },
+    { question: "Was the stop at a reasonable distance?", answer: answers?.stopPlacement ?? "Not known" },
+    { question: "Did costs matter?", answer: share === null ? "Not known" : `They took ${(share * 100).toFixed(0)}% of the planned risk${share > 0.15 ? ", which is a lot" : ""}` },
+    { question: "Did it go as the rules expect?", answer: !executed ? "There was no trade" : ev.outcome === "CLOSED_TIME" ? "No, it ran out of time" : r > 0 ? "Yes, it reached a target" : (ev.mfeR ?? 0) >= 1 ? "Partly, it was a full risk ahead before it turned" : "It ended at the stop, which the rules allow for" },
+    { question: "Does it fit the earlier results?", answer: !executed ? "It adds to how often setups are filled" : past.trades < 20 || past.averageR === null ? `${past.trades} earlier trades are too few to say` : `The average of ${past.trades} earlier trades is ${past.averageR >= 0 ? "+" : ""}${past.averageR.toFixed(2)}R, this one made ${r >= 0 ? "+" : ""}${r.toFixed(2)}R` },
+    { question: "What could be tested next?", answer: idea ?? "Nothing stood out. One trade is no reason to change a rule." },
+  ];
+}
+const words = (v: string) => { const t = v.replace(/_/g, " ").toLowerCase(); return t.charAt(0).toUpperCase() + t.slice(1); };
 
 /** The eight questions, answered by one agent from its own evidence. */
 export type Answers = {
@@ -92,10 +126,11 @@ export function answersOf(given: Given[], snap: Snapshot, ev: Evaluation, patter
       const pro = evidence.filter((e) => e.supports === direction).map((e) => e.meaning);
       const con = evidence.filter((e) => e.supports !== direction && e.supports !== "NEUTRAL").map((e) => e.meaning);
       const agreed = g.stance === direction;
+      const neutral = g.stance === "NEUTRAL";
       return {
         agent: g.agent as AgentId,
-        worked: !executed ? "Nothing was traded, so nothing was proved" : won ? (agreed ? "The direction it supported" : "The trade, against its view") : agreed ? "Nothing; the direction was wrong" : "Its doubt about this trade",
-        failed: !executed ? "The entry was never reached" : won ? (agreed ? "Nothing" : "Its objection") : agreed ? `Its ${g.confidence} confidence in ${direction.toLowerCase()}` : "Its objection was not enough to stop the trade",
+        worked: !executed ? "Nothing was traded, so nothing was proved" : won ? (agreed ? "The direction it supported" : neutral ? "The trade, on which it took no side" : "The trade, against its view") : agreed ? "Nothing; the direction was wrong" : neutral ? "Not taking a side" : "Its doubt about this trade",
+        failed: !executed ? "The entry was never reached" : won ? (agreed ? "Nothing" : neutral ? "It saw no direction in a trade that worked" : "Its objection") : agreed ? `Its ${g.confidence} confidence in ${direction.toLowerCase()}` : neutral ? "It gave no warning" : "Its objection was not enough to stop the trade",
         usefulEvidence: executed ? (won ? pro : con).slice(0, 3) : [],
         misleadingEvidence: executed ? (won ? con : pro).slice(0, 3) : [],
         regimeChanged, entryTiming, stopPlacement, betterFilter: filter,
@@ -150,6 +185,8 @@ export async function reviewSignal(signalId: string, s: AppSettings): Promise<bo
     assessments: given.map((g) => ({ agent: g.agent, stance: g.stance, confidence: g.confidence, summary: g.summary })), debate: talk?.summary ?? null, riskChecks: risk?.checks ?? null,
     events: events.filter((e) => e.at <= row.sig.detectedAt).map((e) => ({ to: e.toState, at: e.at, reason: e.reason })),
   };
+  const earlier = (await reviewedTrades(row.sig.strategyVersion)).filter((t) => t.filled && t.r !== null);
+  const questions = tenQuestions(given, snap, evaluation, patterns, { trades: earlier.length, averageR: earlier.length ? earlier.reduce((a, t) => a + (t.r as number), 0) / earlier.length : null });
   const lesson = !filled
     ? "Nothing was traded. This counts towards how often setups are filled, not towards results."
     : `${(evaluation.realizedR as number) > 0 ? "A gain" : "A loss"} of ${Math.abs(evaluation.realizedR as number).toFixed(2)}R after costs. ${patterns.length ? `It carries ${patterns.length} known pattern${patterns.length > 1 ? "s" : ""}.` : "It carries no known pattern."} One trade changes no rule.`;
@@ -162,9 +199,10 @@ export async function reviewSignal(signalId: string, s: AppSettings): Promise<bo
   // The unique index makes a second review of the same signal impossible.
   const made = await db
     .insert(tradeReviews)
-    .values({ signalId, kind: kindOf(outcome, filled), strategyVersion: row.sig.strategyVersion, original, evaluation, answers, conference, patterns, engine: conference.engine })
+    .values({ signalId, kind: kindOf(outcome, filled), strategyVersion: row.sig.strategyVersion, original, evaluation: { ...evaluation, questions }, answers, conference, patterns, engine: conference.engine })
     .onConflictDoNothing()
     .returning({ id: tradeReviews.id });
+  if (made.length) emit("SIGNAL_REVIEWED", signalId, `${row.sig.symbol} ${row.sig.entryTf} ${row.sig.direction}`, { outcome, r: evaluation.realizedR, patterns, version: row.sig.strategyVersion });
   return made.length > 0;
 }
 

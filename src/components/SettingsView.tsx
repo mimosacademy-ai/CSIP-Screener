@@ -149,7 +149,7 @@ export function SettingsView() {
         <div className="flex flex-wrap items-end gap-3">
           <div className="flex-1 basis-72">
             <h2>Trade rules</h2>
-            <p className="text-muted">Pick a preset, or change values and save them as Custom.</p>
+            <p className="text-muted">Three presets run at the same time: Scalper on M15, Intraday on H1 and Swing on H4. Choose one here to see its rules. Changed values are saved as Custom, which then replaces the built-in preset on the timeframes ticked below.</p>
           </div>
           <select aria-label="Preset" value={active} disabled={busy} onChange={(e) => void send("/api/presets", "POST", { action: "select", id: e.target.value }, "Preset changed.")}>
             {names.map((n) => (
@@ -172,13 +172,13 @@ export function SettingsView() {
           </div>
         </div>
         <fieldset>
-          <legend className="mb-2">Timeframes that give signals</legend>
+          <legend className="mb-2">Timeframes the Custom preset takes over</legend>
           <div className="flex flex-wrap gap-x-6 gap-y-2">
             {(["15m", "1h", "4h"] as Timeframe[]).map((t) => (
               <Check key={t} label={t} checked={preset.signalTimeframes.includes(t)} onChange={(on) => setP({ signalTimeframes: (["15m", "1h", "4h"] as Timeframe[]).filter((x) => (x === t ? on : preset.signalTimeframes.includes(x))) })} />
             ))}
           </div>
-          <p className="text-note text-muted mt-1">15m is the main mode. Its backtests have been weaker than 1h, and neither has shown an edge.</p>
+          <p className="text-note text-muted mt-1">A timeframe that is not ticked keeps its built-in preset. In tests 15m and 1h lost after costs, and 4h gained too little to rule out chance. None has a proven edge.</p>
         </fieldset>
         <fieldset>
           <legend className="mb-2">
@@ -245,8 +245,9 @@ export function SettingsView() {
       >
         <div>
           <h2>Opportunities A, B and C</h2>
-          <p className="text-muted max-w-[75ch]">These decide what the graded list shows. They do not change the strict signals or the paper account. The test result on the list was measured with the values set at first; other values have not been tested.</p>
+          <p className="text-muted max-w-[75ch]">These decide what the board of M15, H1 and H4 shows. A score is measured on one scale for all three, so A, B and C start at the same points everywhere; the scale was set with the weights below as they were at first. They do not change the strict signals or the paper account. The test result on the list was measured with the values set at first; other values have not been tested.</p>
         </div>
+        <Check label="Look for them" checked={opp.enabled} onChange={(on) => setO({ enabled: on })} />
         <div className="grid sm:grid-cols-2 gap-x-8 gap-y-4">
           <div className="grid grid-cols-3 gap-2">
             {(["A", "B", "C"] as const).map((k) => (
@@ -254,7 +255,7 @@ export function SettingsView() {
             ))}
           </div>
           <Num label="Costs may take up to" unit="of the risk" help="0.1 is 10%. The stop is widened to meet it" min={0.02} max={0.3} step={0.01} value={opp.maxCostShare} onChange={(v) => setO({ maxCostShare: v })} />
-          <Num label="Waits for its entry" unit="candles" min={1} max={50} value={opp.validityCandles} onChange={(v) => setO({ validityCandles: v })} />
+          <Num label="Waits for its entry" unit="candles" help="Candles of its own timeframe: 4 is one hour on M15, four hours on H1 and sixteen on H4" min={1} max={50} value={opp.validityCandles} onChange={(v) => setO({ validityCandles: v })} />
           <Num label="Pause before the next on the same side" unit="candles" min={0} max={100} value={opp.cooldownCandles} onChange={(v) => setO({ cooldownCandles: v })} />
         </div>
         <fieldset>
@@ -284,7 +285,7 @@ export function SettingsView() {
         className="panel p-4 sm:p-6 space-y-5"
         onSubmit={(e) => {
           e.preventDefault();
-          void send("/api/settings", "PUT", { risk: settings.risk, maxSpreadPct: settings.maxSpreadPct, agents: settings.agents, learning: settings.learning }, "Risk and agent settings saved.");
+          void send("/api/settings", "PUT", { research: settings.research, risk: settings.risk, maxSpreadPct: settings.maxSpreadPct, agents: settings.agents, learning: settings.learning }, "Risk and agent settings saved.");
         }}
       >
         <div>
@@ -292,6 +293,9 @@ export function SettingsView() {
           <p className="text-muted max-w-[75ch]">These limits apply to the paper account. This application has no way to place a real order.</p>
         </div>
         <div className="grid sm:grid-cols-2 gap-x-8 gap-y-4">
+          <Check label="Run research in the background" checked={settings.research.enabled} onChange={(on) => setS({ research: { ...settings.research, enabled: on } })} />
+          <Num label="Pairs in each experiment" min={5} max={100} value={settings.research.pairs} onChange={(v) => setS({ research: { ...settings.research, pairs: v } })} />
+          <Num label="Pause between two pieces of research" unit="seconds" min={15} max={3600} value={settings.research.unitSeconds} onChange={(v) => setS({ research: { ...settings.research, unitSeconds: v } })} />
           <Num label="Paper account" unit="USDT" min={100} max={1e8} step={100} value={settings.risk.paperEquity} onChange={(v) => setR({ paperEquity: v })} />
           <Num label="Risk per position" unit="% of the account" help="0.5 is the most this application allows" min={0.05} max={0.5} step={0.05} value={settings.risk.riskPerTradePct} onChange={(v) => setR({ riskPerTradePct: v })} />
           <Num label="Stop for the day after losing" unit="% of the account" min={0.5} max={20} step={0.5} value={settings.risk.dailyLossLimitPct} onChange={(v) => setR({ dailyLossLimitPct: v })} />

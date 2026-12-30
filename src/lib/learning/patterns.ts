@@ -89,6 +89,9 @@ const IDEAS: Partial<Record<Pattern, Idea>> = {
   NOT_FILLED: { key: "entryToleranceAtr", steps: 1, hypothesis: "Price often leaves without returning to the zone, so a slightly wider one catches more of the moves.", benefit: "More setups are filled", cost: "Worse average entry price" },
 };
 
+/** What each pattern suggests testing, in words. */
+export const IDEA_OF = Object.fromEntries(Object.entries(IDEAS).map(([k, v]) => [k, `${TUNABLE[v.key].label} ${v.steps > 0 ? "higher" : "lower"}: ${v.hypothesis}`])) as Partial<Record<Pattern, string>>;
+
 /** Shares above which an outcome counts as recurring. */
 const RECURRING: Partial<Record<Pattern, number>> = { NOT_FILLED: 0.6, TIGHT_STOP: 0.3, NO_FOLLOW_THROUGH: 0.35, GAVE_BACK: 0.3, TIME_EXIT: 0.4 };
 

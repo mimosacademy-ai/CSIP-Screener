@@ -730,3 +730,69 @@ export const modelInvocations = pgTable(
   },
   (t) => [index("model_invocations_at_idx").on(t.createdAt)],
 );
+
+/* ============================ INTELLIGENCE LAYER ============================ */
+
+/** One question put to historical data. The hypothesis key makes asking the same one twice impossible. */
+export const researchExperiments = pgTable(
+  "research_experiments",
+  {
+    id: serial("id").primaryKey(),
+    /** Kind, timeframe, rules, pairs and the week of the data: the same key means the same question. */
+    hypothesisKey: text("hypothesis_key").notNull(),
+    kind: text("kind").notNull(), // ABLATION|OPTIMIZE|SHADOW
+    hypothesis: text("hypothesis").notNull(),
+    status: text("status").notNull().default("QUEUED"), // QUEUED|RUNNING|PAUSED|DONE|FAILED|CANCELLED
+    phase: text("phase").notNull().default("SEARCH"), // SEARCH|FINE|FINAL
+    priority: integer("priority").notNull().default(5),
+    strategyVersion: text("strategy_version").notNull(),
+    /** Pairs, timeframe, period, split, settings and variants: enough to run it again. */
+    spec: jsonb("spec").notNull(),
+    unitsDone: integer("units_done").notNull().default(0),
+    unitsTotal: integer("units_total").notNull().default(0),
+    attempts: integer("attempts").notNull().default(0),
+    /** Nobody else may work on it before this time. */
+    lockedUntil: timestamp("locked_until", { withTimezone: true }),
+    nextAt: timestamp("next_at", { withTimezone: true }),
+    verdict: text("verdict"), // CANDIDATE|INSUFFICIENT|REJECTED|WATCHING
+    result: jsonb("result"),
+    error: text("error"),
+    requestedBy: text("requested_by").notNull().default("SYSTEM"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    startedAt: timestamp("started_at", { withTimezone: true }),
+    finishedAt: timestamp("finished_at", { withTimezone: true }),
+  },
+  (t) => [uniqueIndex("research_hypothesis_idx").on(t.hypothesisKey), index("research_status_idx").on(t.status, t.priority)],
+);
+
+/** Trades of one pair in one phase. A unit that is stored is never computed again. */
+export const researchUnits = pgTable(
+  "research_units",
+  {
+    id: serial("id").primaryKey(),
+    experimentId: integer("experiment_id").notNull(),
+    phase: text("phase").notNull(),
+    symbol: text("symbol").notNull(),
+    data: jsonb("data").notNull(),
+    durationMs: integer("duration_ms").notNull().default(0),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [uniqueIndex("research_units_idx").on(t.experimentId, t.phase, t.symbol)],
+);
+
+/** What the orchestrator was told and what it did about it. */
+export const agentEvents = pgTable(
+  "agent_events",
+  {
+    id: serial("id").primaryKey(),
+    /** The same event cannot be recorded twice. */
+    dedupeKey: text("dedupe_key").notNull(),
+    type: text("type").notNull(),
+    subject: text("subject"),
+    detail: jsonb("detail"),
+    /** Agents that were asked to act. */
+    agents: jsonb("agents").notNull(),
+    at: timestamp("at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [uniqueIndex("agent_events_key_idx").on(t.dedupeKey), index("agent_events_at_idx").on(t.at)],
+);

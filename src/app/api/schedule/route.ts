@@ -1,14 +1,13 @@
 import { NextResponse } from "next/server";
 import { scheduleInfo, requestManualScan, ensureScheduler } from "@/lib/engine/scheduler";
 import { getBinanceHealth, binanceTurnoverSource, getRegistry } from "@/lib/providers/registry";
-import { getSettings } from "@/lib/settings";
 
 export const dynamic = "force-dynamic";
 
 /** Authoritative schedule payload — the frontend countdown is computed from this. */
 export async function GET() {
   ensureScheduler();
-  const [info, settings, reg] = await Promise.all([scheduleInfo(), getSettings(), getRegistry()]);
+  const [info, reg] = await Promise.all([scheduleInfo(), getRegistry()]);
   return NextResponse.json({
     ...info,
     provider: {

@@ -28,7 +28,7 @@ const { chromium } = createRequire(import.meta.url)("playwright") as { chromium:
 
 const BASE = process.env.BASE_URL ?? "http://localhost:3000";
 const SHOTS = process.env.SHOTS;
-const PAGES = ["/", "/trade", "/belajar", "/agents", "/performance", "/learning", "/screener", "/backtest", "/history", "/system", "/settings", "/mcp", "/analysis/BTCUSDT"];
+const PAGES = ["/", "/trade", "/belajar", "/agents", "/intelligence", "/performance", "/learning", "/screener", "/backtest", "/history", "/system", "/settings", "/mcp", "/analysis/BTCUSDT"];
 const WIDTHS = [375, 768, 1280];
 const httpCredentials = process.env.APP_PASSWORD ? { username: "test", password: process.env.APP_PASSWORD } : undefined;
 
@@ -130,6 +130,31 @@ const controls = WIDTHS.map(async (width) => {
   }
   await context.close();
 });
+/** One made-up signal on each timeframe, so that the board is checked whatever the market does. */
+const board = WIDTHS.map(async (width) => {
+  const { page, problems, context } = await open(width);
+  const now = Date.now();
+  const one = (id: string, tf: string, symbol: string, direction: string, score: number, rank: number) => ({
+    id, rank, tf, symbol, exchange: "UITEST", direction, grade: "B", score, raw: 65, rankScore: score, strategies: ["TREND"], kind: "TREND_FOLLOWING", status: "READY", price: 101, trigger: 100, zoneLow: 100, zoneHigh: 100.2, stop: 98, tp: [102, 104, 106], inZone: false,
+    rr: 3, netRr: 2.8, costShare: 0.05, stopAtr: 2, atrPct: 1, at: now - 60_000, expiresAt: now + 3_600_000, enteredAt: null, used: 0, lean: 0, near: [], htf: [{ tf: "1d", side: 1, trend: 1 }],
+    parts: ["htf", "structure", "momentum", "timing", "risk"].map((key) => ({ key, weight: 20, value: 0.7 })), supports: ["MACD"], against: [], missing: [], outcome: "WAITING_FOR_ENTRY", tpHit: 0, r: null, openR: null, confirmed: false,
+  });
+  const rows = [one("a", "4h", "SOLUSDT", "LONG", 80, 1), one("b", "15m", "XRPUSDT", "SHORT", 78, 2), one("c", "1h", "ADAUSDT", "LONG", 75, 3)];
+  await page.route("**/api/v3/opportunities", (r) => void r.fulfill({ json: { enabled: true, at: now, ready: true, readAt: now, pairs: 150, onHold: 0, unread: 0, marketAt: now, grades: { A: 85, B: 70, C: 55 }, frames: ["15m", "1h", "4h"], rows, ended: 0, tally: [] } }));
+  await page.goto(BASE);
+  await page.waitForSelector(".frames button");
+  await page.waitForSelector(".signal-card");
+  const cards = () => page.evaluate(() => [...(document.querySelector(".frames")!.closest("section") as Element).querySelectorAll(".signal-card h3")].map((e) => e.textContent?.replace(/#\d+/, "").trim()).join());
+  check(`${width}: the board mixes the three timeframes by ranking`, (await cards()) === "SOL,XRP,ADA", await cards());
+  for (const [n, want] of [[2, "XRP"], [3, "ADA"], [4, "SOL"], [1, "SOL,XRP,ADA"]] as const) {
+    await page.click(`.frames button:nth-child(${n})`);
+    check(`${width}: timeframe button ${n} shows its own`, (await cards()) === want, await cards());
+  }
+  await page.click(".signal-card button");
+  await page.waitForSelector(".card-details");
+  await shape(page, `${width} board`, problems);
+  await context.close();
+});
 /** A plan, a noted trade and its end, on whatever price is live. */
 const trading = WIDTHS.map(async (width) => {
   const { page, problems, context } = await open(width);
@@ -154,7 +179,7 @@ const trading = WIDTHS.map(async (width) => {
   check(`${width}: a closed trade joins the record`, !(await page.isVisible(".own-trade")) && ((await page.textContent("main")) ?? "").includes("1 dagangan"));
   await context.close();
 });
-await Promise.all([...everyPage, ...controls, ...trading]);
+await Promise.all([...everyPage, ...controls, ...board, ...trading]);
 
 {
   const { page, context } = await open(1280, { reducedMotion: "reduce" });

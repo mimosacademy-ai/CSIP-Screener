@@ -1,6 +1,6 @@
 # Screener Cripto
 
-Scans the most traded USDT perpetual futures on M15 for long and short setups
+Scans the most traded USDT perpetual futures on M15, H1 and H4 for long and short setups
 where two indicators agree, **Ultimate SMC** and **VuManChu Cipher B**, confirmed
 by EMA200, MACD, ASI(10) and ATR(14). A panel of eight agents judges each setup,
 a risk manager can veto it, and every approved signal is followed on a paper
@@ -89,9 +89,16 @@ and order flow (15), entry (15) and risk (15). A+ starts at 90, A at 80, B at 70
 It measures how complete a setup is. It is not a probability of winning, and
 neither is agreement between agents.
 
-### Opportunities, graded A, B and C
+### Three timeframes at once
 
-A second, wider list (`src/lib/engine/opportunity.ts`, `GET /api/v3/opportunities`) runs beside the strict signals. The
+M15 runs by the Scalper preset, H1 by Intraday and H4 by Swing, all in the same scan and each with its own risk, expiry,
+context and score scale (`rulesByTimeframe` in `src/lib/engine/presets.ts`). No preset has to be chosen. A Custom preset
+that is switched on takes over the timeframes it names. M15 reads 1H, 4H and 1D behind it; H1 reads 4H and 1D, and M15 for
+the entry; H4 reads 1D, and H1 for the entry. The chosen timeframe on the dashboard changes only what is shown.
+
+### Signals, graded A, B and C
+
+The board on the home page (`src/lib/engine/opportunity.ts`, `GET /api/v3/opportunities`) is a wider list that runs beside the strict signals. The
 strict rules ask for a sweep of a low, momentum below zero and a price above EMA200 on three timeframes at once, which
 seldom happens together. Here any one of ten strategies may start an opportunity, long or short: trend continuation,
 breakout, pullback, early reversal, structure shift, EMA cross, MACD shift, RSI recovery, support or resistance
@@ -99,19 +106,27 @@ reaction, and volatility expansion. The rest of the evidence moves a score and r
 
 | Part | Weight | Reads |
 |---|---|---|
-| Higher timeframes | 20 | side of EMA200 and structure on 1h, 4h and 1D |
-| Market structure | 25 | 15m structure, swings, sweep, fair value gap, EMA200 |
+| Higher timeframes | 20 | side of EMA200 and structure on every timeframe behind it |
+| Market structure | 25 | own structure, swings, sweep, fair value gap, EMA200 |
 | Momentum | 20 | MACD, WaveTrend, RSI, ASI |
-| Entry timing | 20 | distance from EMA20, candle close, volume |
+| Entry timing | 20 | distance from EMA20, candle close, volume, structure of the next lower timeframe |
 | Risk and volatility | 15 | costs against the risk, stop distance, volatility |
 
-A starts at 75 and needs the higher timeframes and structure behind it, B at 66, C at 58. Five things still refuse one:
+These raw points are then put on one scale for the three timeframes: the raw score that 60%, 75% and 90% of a timeframe's
+own past candidates stayed below becomes 55, 70 and 85. So 85 is equally rare on M15, H1 and H4, and no timeframe gets a bonus.
+
+A starts at 85 and needs the higher timeframes and structure behind it, B at 70, C at 55. Five things still refuse one:
 incomplete or old candles, volatility outside the band, a stop beyond 5 ATR, costs above 10% of the risk, and a score
 below C. Entry is a stop order past the signal candle, valid for four candles. Each is WATCHING (forming), READY
 (confirmed, price not there yet), TRIGGERED, EXPIRED, INVALIDATED or CLOSED, with its supporting, conflicting and missing
 evidence. Everything is in Settings.
 
-The list is recomputed from the last 24 hours of closed candles and kept in memory. The panel does not judge it, and
+**Intelligent ranking** (`src/lib/engine/ranking.ts`) puts those that can still be entered first, by score, minus up to 10
+points as the time to enter runs out, minus 5 if no closed candle has confirmed it, and plus or minus 5 on M15 and H1 when
+the other timeframes agree or disagree on the same pair. It says how complete the evidence is, not which one will win.
+
+Each timeframe is read again when its own candle closes (the last 24, 48 and 120 hours) and kept in memory. Between closes,
+15 minute candles and the live price move every one of them on. The panel does not judge it, and
 nothing on it is published, paper traded or sent.
 
 ## Data
@@ -179,6 +194,11 @@ several windows, with neighbouring values and with higher costs, then on paper.
 Nothing becomes active until you approve it, and you can roll back at any time.
 Closed trades are never edited.
 
+Research can also look for a change by itself. It is off until you turn it on in
+the Strategy lab on `/intelligence`, works between scans and stands back when the
+server is busy. It can only propose. How it works, who does what and how to go back
+are in [docs/SISTEM-KECERDASAN.md](docs/SISTEM-KECERDASAN.md).
+
 ## MCP tools
 
 `POST /api/mcp` offers read-only tools to Claude and other MCP clients. In
@@ -197,7 +217,15 @@ A cost filter, a sideways-market filter, entry after a retest and four other ent
 rules on 1h and 4h were tested on later data they were not chosen on. None passed.
 The method and numbers are in [docs/KAJIAN-STRATEGI.md](docs/KAJIAN-STRATEGI.md).
 
-The graded opportunities give about 46 times as many ideas and lose money too. On 99,298 trades of 50 pairs from periods
+On 100 pairs from June 2024 to December 2026 the same rules averaged -0.04R on 1h (2,508 trades). On 4h they were
+positive in every part, and made +0.13R over 303 trades from 2021 to 2024, but missed the proof set beforehand
+(93.5% belief, 95% needed). No indicator combination, parameter value or market regime did better on data that did not choose it.
+
+The graded signals do not make money either. In 2026, on 50 pairs, after costs and with the settings in use, they averaged
+-0.08R on M15 (50,009 trades), -0.03R on H1 (16,514) and 0.00R on H4 (4,413). A score does not predict a win: on H4 the
+order of the grades was reversed in one of three periods. See study 6 in the same document.
+
+An earlier version of the M15 list was measured over a longer time. On 99,298 trades of 50 pairs from periods
 not used to set them, after costs, they averaged -0.079R (strict rules, same periods: -0.126R). A averaged -0.037R,
 B -0.074R and C -0.089R. The smaller loss comes with lower costs per trade; whether it is really better than the strict
 rules did not pass the test set beforehand. Taking all of them loses far more in total, because there are far more.
@@ -217,11 +245,14 @@ crypto only. M15 had the weakest result of the three timeframes there too.
 | `src/lib/indicators/` | the two Pine scripts and the confirmations. `adapters.ts` is the list; a new indicator is one more entry there |
 | `src/lib/engine/confluence.ts`, `score.ts` | the rules and the score, shared by scanner and backtest |
 | `src/lib/engine/opportunity.ts`, `opportunityFeed.ts` | the ten strategies, their score and grades, and where each opportunity stands now |
+| `src/lib/engine/ranking.ts` | one order for the signals of every timeframe, the other orders, and what the timeframes say about each other |
 | `src/lib/engine/lifecycle.ts`, `trade.ts`, `paper.ts` | states of a signal, exits and costs, the paper account |
 | `src/lib/engine/v3scanner.ts`, `scheduler.ts` | the live scanner and its timing |
 | `src/lib/engine/replay.ts`, `chance.ts` | the backtest, and its comparison with random entry times |
 | `src/lib/agents/` | roles, fixed rules, Claude calls, debate, risk manager, strategist |
 | `src/lib/learning/` | reviews, patterns, validation, versions |
+| `src/lib/intel/` | market regimes, signal quality, exposure, the nine roles and their events, the Intelligence page's data |
+| `src/lib/research/` | statistics, the split of history, the search space, the judge and the research loop |
 | `src/lib/providers/` | Binance, Bybit, OKX, Bitget, Gate, Pionex and the switch between them |
 
 ## Tests
@@ -233,11 +264,13 @@ database in `.env`.
 | Command | Checks |
 |---|---|
 | `npm test` | strategy, lifecycle, indicators, agents |
-| `npm run test:opportunity` | the ten strategies on both sides, no look ahead, limits, grades, states, and that bad data gives nothing. Part of `npm test` |
+| `npm run test:opportunity` | the ten strategies on both sides, no look ahead, limits, grades, states, the shared score scale, ranking, filters, and that bad data gives nothing. Part of `npm test` |
 | `npm run test:data` | request limits, what each contract follows, and the plain-language decision |
 | `npm run test:e2e` | a setup from panel to paper trade to review, vetoes, versions, lost data, reconnection, backup. Runs only on a database whose name ends in `_test`, and empties it |
 | `npm run test:coverage` | 150 pairs: choice, socket, reconnection, exchange change, three levels, what the page shows. On recorded data, part of `npm test` |
 | `npm run test:continuous` | nine scans of 150 pairs with a socket, REST and delisting fault, on a simulated clock. Same database rule as `test:e2e` |
+| `npm run test:intel` | regimes without look ahead, quality, exposure, statistics, judging, roles. Part of `npm test` |
+| `npm run test:research` | the research loop: restart, two processes, pause, faults, shadow test. Same database rule as `test:e2e` |
 | `npm run test:scanner` | a real scan |
 | `npm run test:integration` | real exchange data |
 

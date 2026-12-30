@@ -55,7 +55,7 @@ class Tally {
     if (coverage < 1) this.concerns.push(`${Math.round((1 - coverage) * 100)}% of the readings are missing`);
     const against = this.votes.filter((v) => v.side * net < 0).sort((a, b) => b.weight - a.weight).slice(0, 2);
     if (stance === "LONG" || stance === "SHORT") for (const v of against) this.concerns.push(v.meaning);
-    const lead = evidence.filter((e) => e.supports === stance).slice(0, 2).map((e) => e.meaning);
+    const lead = (stance === "LONG" || stance === "SHORT" ? evidence : []).filter((e) => e.supports === stance).slice(0, 2).map((e) => e.meaning);
     return {
       agent, stance,
       confidence: reject ? 90 : clamp(coverage * (stance === "NEUTRAL" ? 50 : 50 + 50 * Math.abs(net))),

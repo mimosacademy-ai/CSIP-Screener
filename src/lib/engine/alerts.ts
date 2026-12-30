@@ -2,7 +2,7 @@
  * Alert system: deduplicated in-app notifications + optional Telegram delivery.
  * The `dedupeKey` unique index guarantees a notification is never repeated.
  */
-import { and, desc, eq, isNull, gte, sql } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, isNull } from "drizzle-orm";
 import { db } from "@/db";
 import { alerts } from "@/db/schema";
 
@@ -19,7 +19,10 @@ export type AlertType =
   | "SIGNAL_EXPIRED"
   | "SCAN_ERROR"
   | "SCAN_STALLED"
-  | "SCAN_RESUMED";
+  | "SCAN_RESUMED"
+  | "RESEARCH_FAILED"
+  | "RESEARCH_CANDIDATE"
+  | "ROLLBACK_ADVISED";
 
 export type CreateAlertInput = {
   type: AlertType;
@@ -70,7 +73,8 @@ export function sendTelegramFile(name: string, content: string, caption: string)
 export async function createAlert(input: CreateAlertInput): Promise<{ created: boolean; id?: number }> {
   const now = new Date();
   const minute = `${now.getUTCFullYear()}${now.getUTCMonth()}${now.getUTCDate()}${now.getUTCHours()}${now.getUTCMinutes()}`;
-  const dedupeKey = `${input.type}:${input.signalId ?? input.symbol ?? "global"}:${minute}`;
+  // Something happens to a signal once. Warnings without one may come back, but not twice in a minute.
+  const dedupeKey = input.signalId ? `${input.type}:${input.signalId}` : `${input.type}:${input.symbol ?? "global"}:${minute}`;
   const rows = await db
     .insert(alerts)
     .values({
@@ -101,7 +105,7 @@ export async function listAlerts(limit = 60, unreadOnly = false) {
 
 export async function markAlertsRead(ids: number[]) {
   if (!ids.length) return;
-  await db.update(alerts).set({ readAt: new Date() }).where(sql`${alerts.id} = ANY(${ids})`);
+  await db.update(alerts).set({ readAt: new Date() }).where(inArray(alerts.id, ids));
 }
 
 export async function countUnread(): Promise<number> {

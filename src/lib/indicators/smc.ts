@@ -406,9 +406,9 @@ function markMitigated(zones: Zone[], candles: CandleLike[]) {
 
 export type SmcSnapshot = ReturnType<typeof analyzeSmc>;
 
-export function analyzeSmc(candles: CandleLike[], s: SmcSettings) {
+/** `full` is the series when it is computed already; its targets are not read here. */
+export function analyzeSmc(candles: CandleLike[], s: SmcSettings, full: SmcSeries = smcSeries(candles, s)) {
   const n = candles.length;
-  const full = smcSeries(candles, s);
   const i = n - 1;
   const trend = full.marketTrend[i];
   const atrVal = full.atr[i];

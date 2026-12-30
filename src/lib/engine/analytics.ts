@@ -9,7 +9,7 @@
  */
 import { and, desc, eq, sql, type SQL } from "drizzle-orm";
 import { db } from "@/db";
-import { signals as signalsTable, signalOutcomes, backtestResults } from "@/db/schema";
+import { signals as signalsTable, backtestResults } from "@/db/schema";
 import { STRATEGY_VERSION, type Timeframe } from "@/lib/config";
 import { wilson } from "./replay";
 
@@ -268,11 +268,6 @@ export async function signalHistory(opts: {
     .where(where)
     .groupBy(signalsTable.rating, signalsTable.entryTf, signalsTable.direction, signalsTable.presetId);
 
-  const outcomes = await db
-    .select({ outcome: signalOutcomes.outcome, n: sql<number>`count(*)::int` })
-    .from(signalOutcomes)
-    .groupBy(signalOutcomes.outcome);
-
   return {
     rows: rows.map((r) => ({
       signalId: r.signalId,
@@ -305,7 +300,6 @@ export async function signalHistory(opts: {
       const wl = a.wins + a.losses;
       return { ...a, winRate: wl > 0 ? (a.wins / wl) * 100 : null, sampleSize: wl, smallSample: wl < 30 };
     }),
-    outcomeCounts: outcomes,
     evaluationMethod: EVALUATION_METHOD,
     count: rows.length,
   };

@@ -86,7 +86,7 @@ async function setup(symbol: string, change: (snap: Snapshot) => void = () => {}
   }
   change(snap);
   const id = `TEST-${symbol}-15m-LONG-${s.presetId ?? "scalper"}-${rec.anchorMs}`;
-  return { id: `TEST-${symbol}-15m-LONG-${activePresetConfig().id}-${rec.anchorMs}`, alt: id, snap, rec, ctx: { row, mtf, settings: s, preset: activePresetConfig(), provider: "TEST" } as never, anchor: rec.anchorMs, flow };
+  return { id: `TEST-${symbol}-15m-LONG-${activePresetConfig().id}-${rec.anchorMs}`, alt: id, snap, rec, ctx: { row, mtf, settings: s, preset: activePresetConfig(), presetId: activePresetConfig().id, provider: "TEST" } as never, anchor: rec.anchorMs, flow };
 }
 const path = async (id: string) => (await db.select({ to: t.lifecycleEvents.toState }).from(t.lifecycleEvents).where(eq(t.lifecycleEvents.signalId, id)).orderBy(asc(t.lifecycleEvents.seq))).map((e) => e.to).join(">");
 const paperOf = async (id: string) => (await db.select().from(t.paperTrades).where(eq(t.paperTrades.signalId, id)))[0];

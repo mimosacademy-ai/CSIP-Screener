@@ -56,7 +56,7 @@ export async function HEAD() {
     status: 200,
     headers: {
       "x-provider": reg.active.id,
-      "x-binanace-mode": getBinanceHealth().mode,
+      "x-binance-mode": getBinanceHealth().mode,
       "x-turnover-source": binanceTurnoverSource(),
       "x-futures-symbols": String((await binanceFutureSymbols().catch(() => [])).length),
     },

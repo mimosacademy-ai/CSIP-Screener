@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { and, desc, eq } from "drizzle-orm";
 import { db } from "@/db";
 import { backtestResults, instruments, signals } from "@/db/schema";
-import { getEffectiveSettings } from "@/lib/engine/presets";
+import { getEffectiveSettings, rulesByTimeframe } from "@/lib/engine/presets";
 import { TF_MS, type Timeframe } from "@/lib/config";
 import { getCandles } from "@/lib/engine/candles";
 import { analyzeMultiTimeframe } from "@/lib/engine/mtf";
@@ -31,6 +31,7 @@ export async function GET(req: Request, ctx: { params: Promise<{ symbol: string 
     mtf,
     settings,
     { symbol, tickSize: inst[0].tickSize, pricePrecision: inst[0].pricePrecision },
+    await rulesByTimeframe(),
   );
 
   // ---- chart payload for the recommended entry timeframe ----

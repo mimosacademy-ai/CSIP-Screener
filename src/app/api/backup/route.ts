@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { exportBackup, exportCsv, restoreBackup } from "@/lib/engine/backup";
+import { operatorProblem } from "@/lib/operator";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 120;
@@ -16,7 +17,8 @@ export async function GET(req: Request) {
 
 /** Adds the signals of a backup file that are not recorded yet. */
 export async function POST(req: Request) {
-  if (!req.headers.get("content-type")?.startsWith("application/json")) return NextResponse.json({ error: "Send the backup as JSON." }, { status: 415 });
+  const problem = operatorProblem(req);
+  if (problem) return NextResponse.json({ error: problem.error }, { status: problem.status });
   try {
     return NextResponse.json(await restoreBackup(await req.json()));
   } catch (err) {

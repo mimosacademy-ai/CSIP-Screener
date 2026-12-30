@@ -29,7 +29,7 @@ export function previewOf(s: Pick<SetupView, "symbol" | "timeframe" | "direction
 export async function previewSetup(s: Pick<SetupView, "symbol" | "timeframe" | "direction">, now = Date.now()): Promise<Preview | null> {
   const tf = s.timeframe as Timeframe;
   if (tf !== "15m") return null; // the socket carries this timeframe
-  const settings = await getEffectiveSettings();
+  const settings = await getEffectiveSettings(tf);
   const closed = await getCandles(s.symbol, tf, settings.candlesPerTimeframe[tf]);
   const live = formingCandle(closed.provider, s.symbol, now);
   const last = closed.candles.at(-1);

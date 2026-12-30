@@ -3,6 +3,7 @@ import { desc, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { alerts } from "@/db/schema";
 import { getSettings } from "@/lib/settings";
+import { operatorProblem } from "@/lib/operator";
 import { countUnread, listAlerts, markAlertsRead, sendTelegram } from "@/lib/engine/alerts";
 
 export const dynamic = "force-dynamic";
@@ -16,6 +17,8 @@ export async function GET(req: Request) {
 }
 
 export async function POST(req: Request) {
+  const problem = operatorProblem(req);
+  if (problem) return NextResponse.json({ error: problem.error }, { status: problem.status });
   const body = (await req.json()) as { ids?: number[]; all?: boolean; test?: boolean };
   if (body.test) {
     const sent = await sendTelegram("Confluence is connected", "Signals, exits and scan warnings will arrive here.");
@@ -30,7 +33,9 @@ export async function POST(req: Request) {
   return NextResponse.json({ ok: true, unread: await countUnread(), telegram: settings.alerts.telegram });
 }
 
-export async function DELETE() {
+export async function DELETE(req: Request) {
+  const problem = operatorProblem(req, false);
+  if (problem) return NextResponse.json({ error: problem.error }, { status: problem.status });
   await db.delete(alerts).where(sql`true`);
   const rows = await db.select().from(alerts).orderBy(desc(alerts.createdAt)).limit(1);
   return NextResponse.json({ ok: true, remaining: rows.length });
