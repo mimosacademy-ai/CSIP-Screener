@@ -52,6 +52,7 @@ export function analyzeFrame(candles: Candle[], tf: Timeframe, settings: AppSett
     macd: { ...settings.macd, signalMa: "sma" },
     atrPeriod: settings.atrPeriod,
     emaPeriod: settings.emaPeriod,
+    ready: series,
   });
   const legs = { LONG: readLeg(series, last, "LONG", settings), SHORT: readLeg(series, last, "SHORT", settings) };
   return { ...snapshot, legs, emaSide: emaSideAt(series, last, settings.confluence.emaWarmupBars), regime: regimeOf(legs.LONG.features) };
@@ -66,7 +67,9 @@ export function frameOf(provider: string, symbol: string, tf: Timeframe, candles
     counters.analysesReused++;
     return known.analysis;
   }
+  const started = performance.now();
   const analysis = analyzeFrame(candles, tf, settings);
+  counters.analysisMs += performance.now() - started;
   counters.analysesComputed++;
   frames.delete(slot);
   frames.set(slot, { key, analysis });

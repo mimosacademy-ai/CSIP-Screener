@@ -282,8 +282,7 @@ function findLastTrue(arr: boolean[]): number {
 }
 
 /** Snapshot of VuManChu state on the last confirmed candle. */
-export function analyzeVuManChu(candles: CandleLike[], s: VuManChuSettings) {
-  const full = vuManChuSeries(candles, s);
+export function analyzeVuManChu(candles: CandleLike[], s: VuManChuSettings, full: VuManChuSeries = vuManChuSeries(candles, s)) {
   const i = candles.length - 1;
 
   const wt1 = full.wt1[i];

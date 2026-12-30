@@ -40,8 +40,7 @@ export function macdSeries(candles: CandleLike[], s: MacdSettings): MacdSeries {
   };
 }
 
-export function analyzeMacd(candles: CandleLike[], s: MacdSettings) {
-  const full = macdSeries(candles, s);
+export function analyzeMacd(candles: CandleLike[], s: MacdSettings, full: MacdSeries = macdSeries(candles, s)) {
   const i = candles.length - 1;
   const macdVal = full.macd[i];
   const signalVal = full.signal[i];

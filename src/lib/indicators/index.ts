@@ -4,6 +4,7 @@
  * ATR never decides direction; it only supplies volatility context.
  */
 import { type CandleLike, atrSeries, closes, ema, isNum } from "./core";
+import type { IndicatorSet } from "./adapters";
 import { analyzeAsi, type AsiSettings } from "./asi";
 import { analyzeMacd, type MacdSettings } from "./macd";
 import { analyzeSmc, structuralStopLoss, type SmcSettings, type SmcSnapshot } from "./smc";
@@ -18,24 +19,26 @@ export type TimeframeAnalysisInput = {
   macd: MacdSettings;
   atrPeriod: number;
   emaPeriod: number;
+  /** The same indicators over the same candles, when they are computed already. */
+  ready?: IndicatorSet;
 };
 
 export function analyzeTimeframe(input: TimeframeAnalysisInput) {
-  const { candles, tf } = input;
+  const { candles, tf, ready } = input;
   const c = closes(candles);
-  const atr = atrSeries(
+  const atr = ready?.atr ?? atrSeries(
     candles.map((x) => x.high),
     candles.map((x) => x.low),
     c,
     input.atrPeriod,
   );
-  const emaArr = ema(c, input.emaPeriod);
+  const emaArr = ready?.ema ?? ema(c, input.emaPeriod);
   const i = candles.length - 1;
 
-  const smc: SmcSnapshot = analyzeSmc(candles, input.smc);
-  const vmc = analyzeVuManChu(candles, input.vuManChu);
-  const asi = analyzeAsi(candles, input.asi);
-  const macd = analyzeMacd(candles, input.macd);
+  const smc: SmcSnapshot = analyzeSmc(candles, input.smc, ready?.smc);
+  const vmc = analyzeVuManChu(candles, input.vuManChu, ready?.vmc);
+  const asi = analyzeAsi(candles, input.asi, ready?.asi);
+  const macd = analyzeMacd(candles, input.macd, ready?.macd);
 
   const emaVal = emaArr[i];
   const closeVal = c[i];

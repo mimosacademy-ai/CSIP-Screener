@@ -70,11 +70,13 @@ type SchedState = {
   nextUniverseRefreshAt: number | null;
   busy: boolean;
   tickBusy: boolean;
+  lastReviewAt: number;
 };
 
 const globalForScheduler = globalThis as typeof globalThis & { __schedulerState?: SchedState };
 
 const LOOP_MS = 1000;
+const REVIEW_EVERY_MS = 5 * 60_000;
 
 /** Scans start just after a multiple of the interval, when candles have just closed. */
 export function nextAlignedScan(now: number, intervalSeconds: number): number {
@@ -99,6 +101,7 @@ function state(): SchedState {
       nextUniverseRefreshAt: null,
       busy: false,
       tickBusy: false,
+      lastReviewAt: 0,
     };
   }
   return globalForScheduler.__schedulerState;
@@ -216,7 +219,11 @@ async function tick(s: SchedState) {
       const counts = await monitorEntryValidity();
       void recordHealth("monitor", counts.errors ? "DEGRADED" : "OK", counts.errors ? `${counts.errors} signals could not be updated` : "Open signals are followed");
       // Reviews may wait for Claude, and prices must not wait for them.
-      void reviewEnded().catch((err) => log("error", "review", { error: (err as Error).message }));
+      // A signal ends here or in a scan. The second kind, and a review that failed, wait five minutes at most.
+      if (counts.changed || now - s.lastReviewAt >= REVIEW_EVERY_MS) {
+        s.lastReviewAt = now;
+        void reviewEnded().catch((err) => log("error", "review", { error: (err as Error).message }));
+      }
     }
   } finally {
     s.tickBusy = false;

@@ -106,7 +106,12 @@ function sendClose(close: number, symbols: Iterable<string>) {
     acceptFrame(frame("1"));
   }
 }
+/** The look back over 24 hours runs beside the scans and shares their candles. Five real minutes separate two scans; here nothing does. */
+async function lookBackDone() {
+  for (let k = 0; k < 600 && (globalThis as { __recentSetups?: { busy: boolean } }).__recentSetups?.busy; k++) await new Promise((r) => setTimeout(r, 50));
+}
 async function scan(close: number, socket: boolean, pairs: Iterable<string> = []) {
+  await lookBackDone();
   goTo(close + 5_000);
   if (socket) sendClose(close, pairs);
   asked = [];

@@ -114,15 +114,25 @@ export function htfSideLookup(candles: CandleLike[], s: AppSettings): (ms: numbe
   };
 }
 
+/** EMA200 and SMC trend of a higher frame. Several replays read the same candles, so they are computed once for as long as those are held. */
+const higher = new WeakMap<CandleLike[], { key: string; ema: number[]; trend: number[] }>();
+function higherFrame(candles: CandleLike[], s: AppSettings) {
+  const key = `${s.emaPeriod} ${candles.length} ${JSON.stringify(s.smc)}`;
+  const known = higher.get(candles);
+  if (known?.key === key) return known;
+  const made = { key, ema: ema(closes(candles), s.emaPeriod), trend: candles.length ? smcSeries(candles, { ...s.smc, emaLength: s.emaPeriod, tp1Atr: 1, tp2Atr: 2, tp3Atr: 3 }).marketTrend : [] };
+  higher.set(candles, made);
+  return made;
+}
+
 /** Side of EMA200 and SMC trend of a higher frame, as known at time `ms`. */
 export function htfLookup(candles: CandleLike[], s: AppSettings) {
-  const side = htfSideLookup(candles, s);
-  const trend = candles.length ? smcSeries(candles, { ...s.smc, emaLength: s.emaPeriod, tp1Atr: 1, tp2Atr: 2, tp3Atr: 3 }).marketTrend : [];
+  const { ema: average, trend } = higherFrame(candles, s);
   let cursor = -1;
   return (ms: number) => {
     if (cursor >= 0 && candles[cursor].closeTimeMs > ms) cursor = -1;
     while (cursor + 1 < candles.length && candles[cursor + 1].closeTimeMs <= ms) cursor++;
-    return { side: side(ms), trend: cursor < 0 ? 0 : trend[cursor] };
+    return cursor < 0 ? { side: 0, trend: 0 } : { side: emaSideAt({ candles, ema: average }, cursor, s.confluence.emaWarmupBars), trend: trend[cursor] };
   };
 }
 
