@@ -3,6 +3,7 @@
 /** Every published signal as a card, best score first, moving with the live price. */
 import { useEffect, useMemo, useState } from "react";
 import { type CardState, CARD_STATUSES, cardState, decimalsOf, distancePct, exact, FRAME, STRENGTH } from "@/lib/card";
+import { evidenceEn } from "@/lib/evidence";
 import type { RankedRow } from "@/lib/queries";
 import { type StreamMeta, stateAt, usePrices, useStreamMeta } from "@/lib/stream/priceStore";
 import { exchangeName, sourceLabel } from "@/lib/stream/status";
@@ -204,6 +205,8 @@ function SignalCard({ row: r, quote, state, now, meta, onOpen }: Shown & { now: 
           {waiting && left > 0 && ` Entry window closes in ${ago(left)}.`}
         </p>
       </div>
+
+      <p className="unproven">{evidenceEn(r.timeframe, r.strategyVersion)}</p>
 
       <div className="flex items-center gap-3">
         <span className="score">{r.score}</span>

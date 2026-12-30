@@ -127,22 +127,18 @@ secret. The MCP tools page lists them.
 
 ## What the evidence says
 
-The rules above, replayed on real Pionex M15 candles of 25 pairs from
-19 September to 28 December 2026, after fees, slippage and funding:
+The rules above lose money on M15. Replayed on OKX candles of 25 pairs from
+1 January 2025 to 28 December 2026, after fees, slippage and funding, 1,536 trades
+averaged -0.14R (95% range -0.20R to -0.07R). Before costs the average was +0.02R, and
+trades at random times in the same direction averaged -0.14R. That is not an edge.
 
-| Period | Trades | Average per trade | Win rate | Profit factor |
-|---|---|---|---|---|
-| All 100 days | 210 | -0.06R | 52% | 0.90 |
-| First 70 days | 165 | -0.06R | 51% | 0.90 |
-| Last 30 days | 45 | -0.05R | 58% | 0.89 |
+A cost filter, a sideways-market filter, entry after a retest and four other entry
+rules on 1h and 4h were tested on later data they were not chosen on. None passed.
+The method and numbers are in [docs/KAJIAN-STRATEGI.md](docs/KAJIAN-STRATEGI.md).
 
-The likely range of the average is -0.21R to +0.14R, so it may be a small loss or
-a small gain. Trades at random times in the same direction did as well or better
-in 34% of draws. That is not an edge.
-
-Setups scoring 80 or more did better than the rest in the first 70 days (+0.16R
-against -0.30R) but not in the last 30 (-0.07R against -0.03R), so the minimum
-score was left at 70. No setting was chosen from this test.
+So the app is a learning tool. Every signal and signal alert says it is unproven, with
+the numbers from `src/lib/evidence.ts`. The home page opens in a simple view in Malay;
+"Penuh" shows the full dashboard, and "Belajar" explains the terms.
 
 An earlier study on about 400 days of 1h and four years of 4h candles set the
 trailing stop (3 ATR after TP1), the limit of two signals per direction and

@@ -1,7 +1,7 @@
-import { DashboardV3 } from "@/components/DashboardV3";
+import { Home } from "@/components/Home";
 
 export const dynamic = "force-dynamic";
 
 export default function Page() {
-  return <DashboardV3 />;
+  return <Home />;
 }

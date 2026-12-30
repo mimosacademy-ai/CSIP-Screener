@@ -3,7 +3,7 @@
  * rewords stored facts and the live price, and never makes a signal look better than
  * the validity rules allow.
  */
-export type Verdict = "BOLEH MASUK" | "TUNGGU" | "LANGKAU";
+export type Verdict = "DALAM ZON" | "TUNGGU" | "LANGKAU";
 
 /** The fields of a ranked signal the decision needs. */
 export type DecisionInput = {
@@ -29,7 +29,7 @@ const ENDED: Record<string, string> = {
   CLOSED: "Dagangan ini sudah tamat.",
 };
 
-/** One answer: go in, wait, or leave it. `sinceReadMs` is how long ago the row was read. */
+/** One answer: in the zone, wait, or leave it. It never says "go in", because the strategy has not been shown to make money. `sinceReadMs` is how long ago the row was read. */
 export function decide(s: DecisionInput, now: number, opts: { stale: boolean; sinceReadMs: number }): Decision {
   const long = s.direction === "LONG";
   if (!s.validity) return { verdict: "LANGKAU", reason: "Isyarat ini belum diterbitkan." };
@@ -40,7 +40,7 @@ export function decide(s: DecisionInput, now: number, opts: { stale: boolean; si
     return { verdict: "TUNGGU", reason: "Tiada harga terkini. Jangan masuk sehingga harga muncul semula." };
   }
   // The simulated account goes in at the first touch, so "active" alone does not mean it is too late.
-  if (s.price >= s.zoneLow && s.price <= s.zoneHigh) return { verdict: "BOLEH MASUK", reason: "Harga berada dalam zon masuk." };
+  if (s.price >= s.zoneLow && s.price <= s.zoneHigh) return { verdict: "DALAM ZON", reason: "Harga berada dalam zon masuk. Sesuai untuk latihan sahaja." };
   const ranAway = long ? s.price > s.zoneHigh : s.price < s.zoneLow;
   return ranAway
     ? { verdict: "TUNGGU", reason: "Harga sudah lari dari zon masuk. Jangan kejar; masuk hanya jika harga kembali." }

@@ -127,7 +127,7 @@ export function RankedSignals({ onOpen }: { onOpen: (r: { signalId: string; publ
           </table>
         </div>
       )}
-      <p className="text-[13px] text-muted mt-2">The score measures how complete a setup is. Neither the score nor agreement between agents is a chance of winning.</p>
+      <p className="text-[13px] text-muted mt-2">The score measures how complete a setup is. Neither the score nor agreement between agents is a chance of winning. The strategy lost money in its test, so use these signals for practice only.</p>
     </section>
   );
 }
