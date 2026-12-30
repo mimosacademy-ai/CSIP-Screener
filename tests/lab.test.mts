@@ -129,6 +129,25 @@ const obs = (i: number, rnd: () => number, edge: (o: Observation) => number): Ob
 };
 const market = (n: number, seed: number, edge: (o: Observation) => number) => { const rnd = seeded(seed); return Array.from({ length: n }, (_, i) => obs(i, rnd, edge)); };
 {
+  const P = await import("../src/lib/lab/past");
+  const parts = [100, 160, 220, 280, 340].map((d) => ({ train: { fromMs: 0, toMs: d * DAY }, test: { fromMs: d * DAY, toMs: (d + 60) * DAY } }));
+  const lasting = P.pastWorth(market(8000, 9, (o) => (o.strategy === "TREND" ? 0.12 : -0.05)), parts), coin = P.pastWorth(market(8000, 9, () => 0), parts);
+  check("a past that keeps repeating is worth points, a coin's is not", lasting.helps && lasting.spreads.length === 5 && !coin.helps, [lasting, coin]);
+  // Good and bad change places every sixty days: the past must not count, however good it was.
+  const turning = P.pastWorth(market(8000, 9, (o) => ((o.strategy === "TREND") === (Math.floor((o.at / DAY - 100) / 60) % 2 === 0) ? 0.12 : -0.12)), parts);
+  check("a past that turns around is worth nothing", !turning.helps, turning);
+  const later = market(8000, 9, (o) => (o.strategy === "TREND" ? 0.12 : -0.05));
+  check("nothing after a period is used for it", P.pastWorth(later.map((o) => (o.at >= 160 * DAY ? { ...o, r: 5 } : o)), parts.slice(0, 1)).spreads[0] === P.pastWorth(later, parts.slice(0, 1)).spreads[0]);
+  const book = (helps: boolean) => ({ "15m": { base: -0.08, trades: 9000, helps, verdict: "REJECTED", by: new Map([["TREND|RANGING|NONE", { trades: 3000, average: 0.2 }], ["PULLBACK|RANGING|NONE", { trades: 3, average: 0.5 }]]), regimes: new Map([["RANGING", -0.05]]) } });
+  const at = (strategy: "TREND" | "PULLBACK" | "BREAKOUT", helps = true) => P.pastOf(book(helps), "15m", { strategy, regime: "RANGING", side: "NONE" });
+  check("points stay inside their limit, a few lucky trades earn next to nothing, and an unknown pairing none", at("TREND")?.points === P.MAX_PAST_POINTS && (at("PULLBACK")?.points as number) < 1.5 && at("BREAKOUT")?.points === 0, [at("TREND"), at("PULLBACK"), at("BREAKOUT")]);
+  check("no points where the past did not help, and nothing without a study", at("TREND", false)?.points === 0 && at("TREND", false)?.trades === 3000 && P.pastOf({}, "15m", { strategy: "TREND", regime: "RANGING", side: "NONE" }) === null);
+  const { rankScore } = await import("../src/lib/engine/ranking");
+  const row = { score: 90, status: "READY" as const, used: 0, lean: 0 };
+  check("strong indicators with a poor past do not rank above good ones with a better past", rankScore({ ...row, past: { points: -8 } }) < rankScore({ ...row, score: 85, past: { points: 4 } }) && rankScore({ ...row, past: null }) === 90);
+  check("the deepest fall is counted week by week", T.summary({ 1: [1, 5, 1, 1, 5, 0], 2: [1, -3, 0, 1, 0, 3], 3: [1, -4, 0, 1, 0, 4], 4: [1, 9, 1, 1, 9, 0] } as Tally, 0.1).fall === 7);
+}
+{
   const d = diagnose(market(8000, 5, (o) => (o.side === "AGAINST" ? -0.12 : 0.03)), 0.1);
   const top = d.findings.find((f) => f.cause === "COUNTER_TREND");
   check("the group that loses is found and gets a rule to test", top !== undefined && top.average < top.rest && top.patch?.skip?.join() === "*|*|AGAINST", d.findings.map((f) => f.cause));

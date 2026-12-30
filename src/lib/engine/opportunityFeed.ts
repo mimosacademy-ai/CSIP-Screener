@@ -16,8 +16,9 @@ import { candleStreamStats, formingCandle } from "@/lib/stream/candleStream";
 import { livePriceOn, priceHubStats } from "@/lib/stream/priceHub";
 import { heldQuarters } from "./candles";
 import type { StrategySeries } from "./confluence";
-import { barOf, findOpportunities, type Opportunity } from "./opportunity";
+import { barOf, findOpportunities, type Opportunity, sideOf } from "./opportunity";
 import { contextOf, type Found } from "./ledger";
+import { pastBook, pastOf } from "@/lib/lab/past";
 import type { MarketRegime } from "@/lib/intel/regime";
 import { byRank, leaning, neighboursOf, type OpportunityStatus, rankScore, STAGE } from "./ranking";
 import { type PriceBar, stepTrade, type TradeState } from "./trade";
@@ -105,7 +106,7 @@ export function view(o: KeptOpportunity, costPct: number, now: number, live: { p
     // Only this says that the price is where the plan enters. A status alone never does.
     inZone: status === "READY" && live.price !== null && live.price >= plan.zoneLow && live.price <= plan.zoneHigh,
     rr: short(o.rr), netRr: short(o.netRr), costShare: short(o.costShare), stopAtr: short(o.stopAtr), atrPct: short(o.atrPct), at: plan.confirmedMs, expiresAt: plan.entryExpiresMs, enteredAt: state?.filledMs ?? null,
-    used: short(used),
+    used: short(used), regime: o.regime, side: sideOf(o.regime, o.direction),
     htf: o.htf, parts: o.parts.map((p) => ({ ...p, value: short(p.value) })), supports: o.supports, against: o.against, missing: o.missing,
     outcome: (state?.status ?? "WAITING_FOR_ENTRY") as EntryStatus, tpHit: state?.tpHit ?? 0, r: state?.r ?? null,
     openR: status === "TRIGGERED" && live.price !== null && risk > 0 ? (sign * (live.price - (state?.fill as number))) / risk : null,
@@ -142,12 +143,15 @@ async function read() {
     // One that was only forming leaves no trace once its candle has closed.
     return !o.state && row.status === "EXPIRED" ? [] : [row];
   });
+  // Without the research the ranking works as before.
+  const book = await import("@/lib/lab/sync").then((m) => m.labState()).then(pastBook).catch(() => ({}));
   const near = neighboursOf(all);
   const ended = (r: OpportunityView) => STAGE[r.status] === 2;
   const ranked = all.map((r) => {
     const others = near(r);
     const lean = leaning(r, others);
-    return { ...r, near: others, lean, rankScore: rankScore({ ...r, lean }) };
+    const past = pastOf(book, r.tf, { strategy: r.strategies[0], regime: r.regime, side: r.side });
+    return { ...r, near: others, lean, past, rankScore: rankScore({ ...r, lean, past }) };
   });
   const active = ranked.filter((r) => !ended(r)).sort(byRank);
   const past = ranked.filter(ended).sort((x, y) => y.at - x.at);

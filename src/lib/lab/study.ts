@@ -9,6 +9,7 @@
  *
  * Without a clear winner the running rules stay. That is a result, not a failure.
  */
+import { type PastWorth, pastWorth } from "./past";
 import type { AppSettings } from "@/lib/config";
 import { calibrate } from "@/lib/research/stats";
 import { type Diagnosis, diagnose, hypotheses } from "./diagnose";
@@ -36,6 +37,8 @@ export type StudyResult = {
   diagnosis: Diagnosis; folds: Fold[];
   /** How each strategy did in each market under the running rules, before the sealed period: name, trades, average, standard error. */
   cells: PastCell[];
+  /** Whether those averages told later trades apart. */
+  past?: PastWorth;
   /** Whether the score may be read as a chance of winning. */
   calibration: Omit<ReturnType<typeof calibrate>, "buckets">;
   families: Array<{ family: Family; searched: Summary }>;
@@ -152,7 +155,7 @@ export async function study(p: Plan, evaluate: Evaluate, tell: (text: string) =>
   const { buckets: _, ...calibration } = calibrate(seen.filter((o): o is Observation & { r: number } => o.r !== null));
   void _;
   const shared = {
-    cells: cellsOf(seen), calibration,
+    cells: cellsOf(seen), past: pastWorth(seen, folds), calibration,
     span: past, seal, compared: all.length, origins: Object.fromEntries((["FAMILY", "RANDOM", "DIAGNOSIS", "REFINED"] as const).map((o) => [o, all.filter((c) => c.origin === o).length])) as Record<Origin, number>,
     diagnosis: diagnose(seen, costPct, base.opportunities.tpR[0]), folds: reports, walkForward, runnersUp,
     families: (Object.keys(FAMILIES) as Family[]).flatMap((family) => { const c = pool.get(patchKey(clean({ only: [...FAMILIES[family]] }, base))); return c ? [{ family, searched: searched(c) }] : []; }),
@@ -160,7 +163,8 @@ export async function study(p: Plan, evaluate: Evaluate, tell: (text: string) =>
   if (!best) return { ...shared, candidate: null, verdict: "KEEP_CURRENT", reason: `${why}. The sealed period was not opened.`, checks: [], before: { running: summary(results.unchanged.tally, costPct), candidate: null }, sealed: null };
 
   tell(`Opening the sealed period for one configuration: ${best.key}`);
-  const near = around(best.patch, base);
+  // A dozen is enough to see a cliff; one with many exclusions would have a hundred.
+  const near = around(best.patch, base).slice(0, 12);
   const final = await evaluate([{}, best.patch, ...near], seal, [], true);
   const [mine, running] = [final[best.key], final.unchanged];
   const judged = judge({ mine: mine.list ?? [], running: running.list ?? [], neighbours: near.map((n) => final[patchKey(n)].tally), walkForward, costPct, priorLooks });

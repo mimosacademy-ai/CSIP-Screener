@@ -208,6 +208,12 @@ table.grid-table tbody tr:last-child td {
     padding-block: 4px;
     border-bottom: 0;
   }
+  /* The heads are gone here, so a figure carries its own name. */
+  table.stack-table td[data-k]::before {
+    content: attr(data-k);
+    float: left;
+    color: var(--muted);
+  }
   table.stack-table tr {
     padding-block: var(--space-2);
     border-bottom: 1px solid var(--rule);

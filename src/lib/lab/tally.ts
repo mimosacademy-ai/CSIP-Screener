@@ -26,7 +26,7 @@ export function mergeTally(into: Tally, from: Tally): Tally {
 export const cut = (t: Tally, p: Span): Tally => Object.fromEntries(Object.entries(t).filter(([w]) => +w * WEEK >= p.fromMs && +w * WEEK < p.toMs));
 export const weekFloor = (ms: number) => Math.floor(ms / WEEK) * WEEK;
 
-export type Summary = { trades: number; expectancy: number | null; winRate: number | null; profitFactor: number | null; perWeek: number; low: number | null; high: number | null; costs50: number | null; gross: number | null };
+export type Summary = { trades: number; expectancy: number | null; winRate: number | null; profitFactor: number | null; perWeek: number; low: number | null; high: number | null; costs50: number | null; gross: number | null; /** Deepest fall of the running total from its highest point, in R, counted by week. */ fall?: number | null };
 /** Trades of one week share one market, so the uncertainty is that of whole weeks: 95% range of the average. */
 export function summary(t: Tally, costPct: number): Summary {
   const c = Object.values(t);
@@ -34,8 +34,10 @@ export function summary(t: Tally, costPct: number): Summary {
   const n = sum(0);
   const se = errorOf(t);
   const m = n ? sum(1) / n : null;
+  let run = 0, top = 0, fall = 0;
+  for (const w of Object.keys(t).map(Number).sort((a, b) => a - b)) { run += t[w][1]; top = Math.max(top, run); fall = Math.max(fall, top - run); }
   return {
-    trades: n, expectancy: m, winRate: n ? sum(2) / n : null, profitFactor: sum(5) > 0 ? sum(4) / sum(5) : null, perWeek: c.length ? n / c.length : 0,
+    fall: n ? fall : null, trades: n, expectancy: m, winRate: n ? sum(2) / n : null, profitFactor: sum(5) > 0 ? sum(4) / sum(5) : null, perWeek: c.length ? n / c.length : 0,
     low: m === null || se === null ? null : m - 1.96 * se, high: m === null || se === null ? null : m + 1.96 * se,
     costs50: m === null ? null : m - (0.5 * costPct * sum(3)) / n, gross: m === null ? null : m + (costPct * sum(3)) / n,
   };

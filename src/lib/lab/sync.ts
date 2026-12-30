@@ -24,6 +24,9 @@ const g = globalThis as typeof globalThis & { __lab?: Mind };
 const mind = (): Mind => (g.__lab ??= { state: null, readAt: 0, triedAt: 0, error: null, busy: false, ledgerDay: 0 });
 export const forgetLab = () => { g.__lab = undefined; };
 
+/** When the report that came with the code was made. Only a newer one can be the work of the scheduled job. */
+export const SEED_AT: string = seed.updatedAt;
+
 /** The newest report this server has: from memory, from the database, or the one that came with the code. */
 export async function labState(): Promise<LabState> {
   const m = mind();
@@ -42,14 +45,14 @@ async function keep(state: LabState) {
 }
 
 /** Reads a state from anywhere, checks it, and takes in what is new. */
-export async function accept(raw: unknown): Promise<{ added: string[]; dropped: string[] }> {
+export async function accept(raw: unknown, watchNew = true): Promise<{ added: string[]; dropped: string[] }> {
   const state = stateSchema.parse(raw);
   if (state.rules !== LAB_RULES) throw new Error(`The research was made with rules ${state.rules}; this server runs ${LAB_RULES}`);
   const now = await labState();
   if (state.updatedAt < now.updatedAt) return { added: [], dropped: [] };
   await keep(state);
   mind().state = state;
-  return takeIn(state.configs);
+  return takeIn(watchNew ? state.configs : state.configs.filter((c) => c.status !== "SHADOW"));
 }
 
 async function fetchState(): Promise<unknown> {
@@ -73,8 +76,9 @@ export async function labRound(s: AppSettings, load: () => Promise<unknown> = fe
   if (s.lab.enabled) {
     try {
       const raw = await load();
-      const { added } = raw === null ? await takeIn((await labState()).configs) : await accept(raw);
-      m.readAt = now;
+      const { added } = raw === null ? await takeIn((await labState()).configs.filter((c) => s.lab.shadow || c.status !== "SHADOW")) : await accept(raw, s.lab.shadow);
+      // Nothing there yet is not an error, but it is not a result either.
+      if (raw !== null) m.readAt = now;
       m.error = null;
       if (added.length) await tell("LAB_RESULT", added.join(", "), `${added.length} new configuration${added.length === 1 ? "" : "s"} to watch`, `${added.join(", ")} did better than the running rules on data it was not chosen with. It is watched beside them on new candles. Nothing changes until you approve it on the Intelligence page.`);
     } catch (err) {

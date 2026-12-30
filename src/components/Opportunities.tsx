@@ -87,7 +87,7 @@ const TEXT = {
     score: "Skor kualiti", entry: "Masuk pada", now: "Harga sekarang", stop: "Stop loss", rr: "RR selepas kos", atLast: "pada TP3", away: "dari paras masuk", inZone: "harga di paras masuk",
     found: "Dikesan", valid: (t: string) => `sah lagi ${t}`, confirmed: "Disahkan", confirmedNote: "Strategi ketat dan panel agen turut meluluskan isyarat ini.",
     unproven: "Belum terbukti", open: "Butiran", close: "Tutup butiran", more: (n: number) => `Tunjuk ${n} lagi`, trend: "Trend", up: "naik", down: "turun", unknown: "tiada data",
-    why: "Sebab kedudukan ini", supports: "Menyokong", against: "Bercanggah", missing: "Data tiada", nothing: "Tiada", parts: "Bagaimana skor dikira",
+    why: "Sebab kedudukan ini", views: "Lima ukuran berasingan", viewsNote: "Skor ini ialah skor ranking, bukan peluang untuk menang. Dalam kajian, skor tidak meramal kemenangan lebih baik daripada kadar menang keseluruhan.", supports: "Menyokong", against: "Bercanggah", missing: "Data tiada", nothing: "Tiada", parts: "Bagaimana skor dikira",
     raw: (raw: number, score: number, tf: string) => `Jumlah ${raw} mata mentah. Pada skala bersama tiga timeframe ia menjadi ${score}, dibandingkan dengan sejarah ${tf} sendiri.`,
     entryWhy: "Alasan masuk", risk: "Risiko", cancel: "Terbatal jika", kind: "Jenis", also: "Turut dikesan", at: "Candle ditutup (UTC)", until: "Sah hingga (UTC)", entered: "Masuk (UTC)", cost: "Kos daripada risiko", stopSize: "Jarak stop loss", vol: "Volatiliti (ATR)",
     held: (n: number) => `${n} pair ditahan kerana spread, pergerakan besar atau baru disenaraikan.`, unread: (n: number) => `${n} carta tidak dapat dibaca, jadi tiada isyarat ditunjukkan untuknya.`,
@@ -108,7 +108,7 @@ const TEXT = {
     score: "Quality score", entry: "Enter at", now: "Price now", stop: "Stop loss", rr: "RR after costs", atLast: "at TP3", away: "from the trigger", inZone: "price at the trigger",
     found: "Found", valid: (t: string) => `valid for ${t}`, confirmed: "Confirmed", confirmedNote: "The strict strategy and the agent panel approved this one as well.",
     unproven: "Unproven", open: "Details", close: "Close details", more: (n: number) => `Show ${n} more`, trend: "Trend", up: "up", down: "down", unknown: "no data",
-    why: "Why it ranks here", supports: "Supports it", against: "Conflicts", missing: "No data", nothing: "None", parts: "How the score was made",
+    why: "Why it ranks here", views: "Five separate views", viewsNote: "This is a ranking score, not a chance of winning. In the study it predicted wins no better than the overall win rate did.", supports: "Supports it", against: "Conflicts", missing: "No data", nothing: "None", parts: "How the score was made",
     raw: (raw: number, score: number, tf: string) => `${raw} raw points in total. On the scale the three timeframes share that is ${score}, measured against ${tf}'s own history.`,
     entryWhy: "Why enter", risk: "Risk", cancel: "Invalid if", kind: "Type", also: "Also fired", at: "Candle closed (UTC)", until: "Valid until (UTC)", entered: "Entered (UTC)", cost: "Costs out of the risk", stopSize: "Stop distance", vol: "Volatility (ATR)",
     held: (n: number) => `${n} pairs are on hold for their spread, a very large move or a recent listing.`, unread: (n: number) => `${n} charts could not be read, so nothing is shown for them.`,
@@ -273,9 +273,34 @@ export function reasons(r: Row, lang: Lang, gradeA: number): string[] {
   const minus = r.lean < 0 ? (ms ? `, tolak ${AGREEMENT_POINTS} mata` : `, ${AGREEMENT_POINTS} points off`) : "";
   if (same.length) out.push(ms ? `Isyarat ${same.join(" dan ")} searah pada pair ini${plus}.` : `${same.join(" and ")} point the same way on this pair${plus}.`);
   if (other.length) out.push(ms ? `Isyarat ${other.join(" dan ")} berlawanan arah pada pair ini${minus}.` : `${other.join(" and ")} point the other way on this pair${minus}.`);
+  if (r.past && Math.abs(r.past.points) >= 0.5) {
+    const n = Math.abs(r.past.points).toFixed(0), up = r.past.points > 0;
+    out.push(ms ? `${up ? "Tambah" : "Tolak"} ${n} mata kerana strategi ini ${up ? "lebih baik" : "lebih teruk"} daripada purata ${FRAME[r.tf]} dalam keadaan pasaran begini sebelum ini.` : `${n} points ${up ? "on" : "off"} because this strategy did ${up ? "better" : "worse"} than the ${FRAME[r.tf]} average in this kind of market before.`);
+  }
   if (aged > 0) out.push(ms ? `Tolak ${aged} mata kerana ${Math.round(r.used * 100)}% tempoh masuk sudah berlalu.` : `${aged} points off because ${Math.round(r.used * 100)}% of the time to enter is gone.`);
   if (r.status === "WATCHING") out.push(ms ? `Tolak ${UNCONFIRMED_POINTS} mata kerana belum disahkan oleh candle yang ditutup.` : `${UNCONFIRMED_POINTS} points off because no closed candle has confirmed it.`);
   return out;
+}
+
+const REGIME: Record<Lang, Record<string, string>> = {
+  ms: { STRONG_BULL: "Naik kuat", WEAK_BULL: "Naik lemah", RANGING: "Mendatar", WEAK_BEAR: "Turun lemah", STRONG_BEAR: "Turun kuat", HIGH_VOLATILITY: "Volatiliti tinggi", LOW_VOLATILITY: "Volatiliti rendah", UNCERTAIN: "Tidak jelas" },
+  en: { STRONG_BULL: "Strong rise", WEAK_BULL: "Weak rise", RANGING: "Sideways", WEAK_BEAR: "Weak fall", STRONG_BEAR: "Strong fall", HIGH_VOLATILITY: "High volatility", LOW_VOLATILITY: "Low volatility", UNCERTAIN: "Unclear" },
+};
+/** Fewer past trades than this and an average is mostly luck. */
+const FEW_TRADES = 300;
+/** What the indicators say, what the strategy has done, the market, the costs and how much is known: kept apart, because one does not make up for another. */
+export function qualities(r: Row, lang: Lang): Array<[string, string]> {
+  const ms = lang === "ms", p = r.past, tf = FRAME[r.tf] ?? r.tf;
+  const n = (v: number) => v.toLocaleString("en-US");
+  const side = { WITH: ms ? "searah" : "with it", AGAINST: ms ? "berlawanan" : "against it", NONE: "" }[r.side];
+  const none = ms ? "belum dikaji" : "not studied";
+  return [
+    [ms ? "Bukti teknikal" : "Technical evidence", `${r.score}/100`],
+    [ms ? "Sejarah strategi" : "Strategy history", p ? `${signed(p.average, 3)}R (${tf} ${signed(p.base, 3)}R)` : none],
+    [ms ? "Keadaan pasaran" : "Market", `${REGIME[lang][r.regime] ?? r.regime}${side && `, ${side}`}${p?.regime != null ? `, ${signed(p.regime, 3)}R` : ""}`],
+    [ms ? "Kos masuk dan keluar" : "Cost to trade", ms ? `${(r.costShare * 100).toFixed(0)}% daripada risiko` : `${(r.costShare * 100).toFixed(0)}% of the risk`],
+    [ms ? "Kekuatan bukti" : "Strength of evidence", p ? `${p.trades < FEW_TRADES ? (ms ? "Lemah" : "Weak") : p.helps ? (ms ? "Sederhana" : "Fair") : ms ? "Tidak meramal" : "Did not predict"}, ${n(p.trades)} ${ms ? "dagangan" : "trades"}` : none],
+  ];
 }
 
 function Card({ r, at, gradeA, lang, open, onToggle }: { r: Row; at: number; gradeA: number; lang: Lang; open: boolean; onToggle: () => void }) {
@@ -410,6 +435,16 @@ function Details({ gradeA, r, lang, list }: { gradeA: number; r: Row; lang: Lang
           <li key={x}>{x}</li>
         ))}
       </ul>
+      <h4>{t.views}</h4>
+      <dl className="parts">
+        {qualities(r, lang).map(([k, v]) => (
+          <div key={k}>
+            <dt>{k}</dt>
+            <dd>{v}</dd>
+          </div>
+        ))}
+      </dl>
+      <p className="text-note text-muted">{t.viewsNote}</p>
       <h4>{t.entryWhy}</h4>
       <p>{enter}</p>
       <p>

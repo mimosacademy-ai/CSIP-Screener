@@ -10,22 +10,25 @@ import { activateConfig, compareForward, type ConfigRow, ensureBaselines, promot
 import { FRAME_NAME, type LabConfig, type LabRun, LAB_RULES } from "./report";
 import { baseSettings, describe, readPatch } from "./space";
 import { summary } from "./tally";
-import { labClock, labState, latestLedger, STATE_URL } from "./sync";
+import { labClock, labState, latestLedger, SEED_AT, STATE_URL } from "./sync";
 import { roundTripCostPct } from "@/lib/engine/trade";
 
 const DAY = 86_400_000;
 const short = (f: Finding) => ({ cause: f.cause, group: f.group, trades: f.trades, share: f.share, average: f.average, rest: f.rest, cost: f.cost, hypothesis: f.hypothesis, tested: f.patch !== null });
+
+/** The name of a configuration with its exclusions counted instead of listed. */
+const brief = (key: string) => key.replace(/skip (.+)$/, (_, list: string) => `${list.split(" ").length} exclusion${list.includes(" ") ? "s" : ""}`);
 
 /** The parts of a study that a page shows. The whole of it stays in the database. */
 function studyView(r: LabRun) {
   const s = r.result;
   return {
     id: r.id, at: r.at, minutes: r.minutes, pairs: r.pairs, verdict: s.verdict, reason: s.reason, compared: s.compared, origins: s.origins, span: s.span, seal: s.seal, opened: s.sealed !== null,
-    candidate: s.candidate && { key: s.candidate.key, origin: s.candidate.origin, reason: s.candidate.reason, changes: s.candidate.changes, skip: s.candidate.patch.skip ?? [], only: s.candidate.patch.only ?? [] },
+    candidate: s.candidate && { key: brief(s.candidate.key), origin: s.candidate.origin, reason: brief(s.candidate.reason), changes: s.candidate.changes, skip: s.candidate.patch.skip ?? [], only: s.candidate.patch.only ?? [] },
     before: s.before, sealed: s.sealed && { running: s.sealed.running, candidate: s.sealed.candidate, regimes: s.sealed.regimes }, checks: s.checks, walkForward: s.walkForward,
-    folds: s.folds.map((f) => ({ from: f.test.fromMs, to: f.test.toMs, compared: f.compared, chosen: f.chosen?.key ?? null, why: f.why, after: f.after, carriesOver: f.carriesOver })),
+    folds: s.folds.map((f) => ({ from: f.test.fromMs, to: f.test.toMs, compared: f.compared, chosen: f.chosen ? brief(f.chosen.key) : null, why: f.why, after: f.after, carriesOver: f.carriesOver })),
     families: s.families, suited: s.diagnosis.suited, findings: s.diagnosis.findings.map(short), total: s.diagnosis.total, anatomy: s.diagnosis.anatomy, regimes: s.diagnosis.groups.regime ?? [], strategies: s.diagnosis.groups.strategy ?? [], scores: s.diagnosis.groups.score ?? [],
-    runnersUp: s.runnersUp.slice(0, 5).map((x) => ({ key: x.key, origin: x.origin, searched: x.searched, ahead: x.ahead })), calibration: s.calibration,
+    runnersUp: s.runnersUp.slice(0, 5).map((x) => ({ key: brief(x.key), origin: x.origin, searched: x.searched, ahead: x.ahead })), calibration: s.calibration,
   };
 }
 
@@ -61,7 +64,7 @@ export async function control(now = Date.now()) {
     activity: {
       source: STATE_URL, stateAt: state.updatedAt, dataToMs: state.shadow?.dataToMs ?? null, lastDiagnosis: state.shadow?.at ?? null, lastStudy: state.runs.map((r) => r.at).sort().at(-1) ?? null, readAt: clock.readAt, triedAt: clock.triedAt, error: clock.error,
       // The job runs every day. Two missed days mean it has stopped, whatever the settings say.
-      state: !settings.lab.enabled ? ("PAUSED" as const) : age > 3 * DAY ? ("STOPPED" as const) : ("RUNNING" as const),
+      state: !settings.lab.enabled ? ("PAUSED" as const) : Date.parse(state.updatedAt) <= Date.parse(SEED_AT) ? ("WAITING" as const) : age > 3 * DAY ? ("STOPPED" as const) : ("RUNNING" as const),
       studies: state.history.length, compared: state.history.reduce((a, h) => a + h.compared, 0), adopted: state.history.filter((h) => h.config).length,
     },
     frames: SIGNAL_TIMEFRAMES.map((tf) => {

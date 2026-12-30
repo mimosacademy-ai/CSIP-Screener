@@ -24,7 +24,7 @@ const VERDICT: Record<string, [string, string]> = {
 };
 const Verdict = ({ v }: { v: string }) => <span className={`badge badge-${VERDICT[v]?.[0] ?? "neutral"}`}>{VERDICT[v]?.[1] ?? words(v)}</span>;
 const ADVICE: Record<string, [string, string]> = { KEEP: ["neutral", "Keep"], REDUCE: ["bear", "Be careful"], WATCH: ["pending", "Watching"], UNKNOWN: ["neutral", "Not known"] };
-const STATE: Record<Data["activity"]["state"], [string, string]> = { RUNNING: ["bull", "Research is running"], PAUSED: ["pending", "Paused by you"], STOPPED: ["bear", "No research for over three days"] };
+const STATE: Record<Data["activity"]["state"], [string, string]> = { RUNNING: ["bull", "Research is running"], PAUSED: ["pending", "Paused by you"], STOPPED: ["bear", "No research for over three days"], WAITING: ["pending", "Not started yet"] };
 /** The key of a configuration, readable. */
 const plain = (key: string) => key.replace(/; /g, ", ").replace(/=/g, " ").slice(0, 260);
 
@@ -53,7 +53,7 @@ export function Center({ data, error, message, locked, run }: { data: Data; erro
         <h2>Control center</h2>
         <p className="max-w-[90ch]">
           <span className={`badge badge-${STATE[a.state][0]}`}>{STATE[a.state][1]}</span>{" "}
-          A job outside this server reads the public Binance archive every day, looks for reasons why signals lose, and tries other rules on the past. It can only suggest. <strong>You</strong> decide what runs, and nothing here places an order.
+          {a.state === "WAITING" && "What you see came with the code. The daily job has not written a result yet. "}A job outside this server reads the public Binance archive every day, looks for reasons why signals lose, and tries other rules on the past. It can only suggest. <strong>You</strong> decide what runs, and nothing here places an order.
         </p>
         {error && <p className="pending">The last refresh failed: {error}</p>}
       </div>
@@ -68,21 +68,22 @@ export function Center({ data, error, message, locked, run }: { data: Data; erro
       <div className="panel overflow-x-auto" tabIndex={0}>
         <h3 className="panel-title">What runs now</h3>
         <table className="grid-table stack-table">
-          <thead><tr><th>Timeframe</th><th>Configuration</th><th className="num">Win rate</th><th className="num">Average</th><th className="num">Profit factor</th><th>Advice</th></tr></thead>
+          <thead><tr><th>Timeframe</th><th>Configuration</th><th className="num">Win rate</th><th className="num">Average</th><th className="num">Profit factor</th><th className="num">Deepest fall</th><th>Advice</th></tr></thead>
           <tbody>
             {data.frames.map((f) => (
               <tr key={f.tf} className="align-top">
                 <td><strong>{f.name}</strong></td>
                 <td className="wrap">{f.active?.id ?? "–"}<span className="block text-note text-muted">{f.active?.changes.length || f.active?.skip.length ? "changed by an approved study" : "the rules in the code"}{f.active?.activatedAt ? `, since ${utc(f.active.activatedAt).slice(0, 10)}` : ""}</span></td>
-                <td className="num">{pct(f.pulse?.total.winRate, 1)}</td>
-                <td className={`num ${tone(f.pulse?.total.expectancy)}`}>{r3(f.pulse?.total.expectancy)}<span className="block text-note text-muted">{range(f.pulse?.total)}</span></td>
-                <td className="num">{f.pulse?.total.profitFactor?.toFixed(2) ?? "–"}</td>
+                <td data-k="Win rate" className="num">{pct(f.pulse?.total.winRate, 1)}</td>
+                <td data-k="Average" className={`num ${tone(f.pulse?.total.expectancy)}`}>{r3(f.pulse?.total.expectancy)}<span className="block text-note text-muted">{range(f.pulse?.total)}</span></td>
+                <td data-k="Profit factor" className="num">{f.pulse?.total.profitFactor?.toFixed(2) ?? "–"}</td>
+                <td data-k="Deepest fall" className="num">{f.pulse?.total.fall == null ? "–" : `−${f.pulse.total.fall.toFixed(0)}R`}<span className="block text-note text-muted">{f.pulse ? `in ${f.pulse.total.trades.toLocaleString("en-US")} trades` : ""}</span></td>
                 <td className="wrap max-w-[46ch]"><span className={`badge badge-${ADVICE[f.advice.level][0]}`}>{ADVICE[f.advice.level][1]}</span> <span className="text-note text-muted">{f.advice.text}</span></td>
               </tr>
             ))}
           </tbody>
         </table>
-        <p className="p-4 text-note text-muted">Results of the rules in the code after costs over the last ninety days, on the fifty most traded pairs of each month, with the range that holds the true average 19 times out of 20. Signals of the last days are left out until all of them could have ended.</p>
+        <p className="p-4 text-note text-muted">Results of the rules in the code after costs over the last ninety days, on the fifty most traded pairs of each month, with the range that holds the true average 19 times out of 20. The deepest fall is counted by week, as if every signal were taken with the same risk of 1R. Signals of the last days are left out until all of them could have ended.</p>
       </div>
 
       <div className="frames" role="group" aria-label="Timeframe">
@@ -93,17 +94,19 @@ export function Center({ data, error, message, locked, run }: { data: Data; erro
       <Watched f={frame} lab={data.lab} locked={locked} run={run} />
 
       <div className="panel p-4 space-y-3">
-        <h3 className="panel-title">Switches</h3>
+        <h3 className="font-semibold">Switches</h3>
         {data.canOperate && <p className="pending">{data.canOperate}</p>}
         <div className="flex flex-wrap gap-3">
           <button className="btn" disabled={locked} onClick={() => void run({ action: "set", enabled: !data.lab.enabled })}>{data.lab.enabled ? "Pause: take in no new results" : "Take in new results again"}</button>
+          <button className="btn" disabled={locked} onClick={() => void run({ action: "set", shadow: !data.lab.shadow })}>{data.lab.shadow ? "Turn shadow testing off" : "Turn shadow testing on"}</button>
           <button className="btn" disabled={locked} onClick={() => void run({ action: "set", autoRollback: !data.lab.autoRollback })}>{data.lab.autoRollback ? "Turn automatic rollback off" : "Turn automatic rollback on"}</button>
           <button className="btn" disabled={locked} onClick={() => void run({ action: "set", autoPromote: !data.lab.autoPromote })}>{data.lab.autoPromote ? "Ask me before anything changes" : "Allow automatic promotion"}</button>
           {data.frames.filter((f) => f.active && !f.active.id.endsWith(".0")).map((f) => <button key={f.tf} className="btn" disabled={locked} onClick={() => void run({ action: "rollback", tf: f.tf })}>Roll {f.name} back from {f.active?.id}</button>)}
         </div>
         <p className="text-note text-muted max-w-[90ch]">
           {data.lab.autoPromote ? <span className="pending">Automatic promotion is on: a validated configuration starts by itself once it passes the same checks. </span> : "Automatic promotion is off: every change waits for you. "}
-          A change needs {data.lab.minShadowDays} days and {data.lab.minShadowTrades} trades on new candles, and must be ahead in {pct(data.lab.minAhead)} of weeks, whoever asks for it.
+          {!data.lab.shadow && <span className="pending">Shadow testing is off: no new configuration is watched. </span>}
+          A change needs {data.lab.minShadowDays} days and {data.lab.minShadowTrades} trades on new candles, and must be ahead in {pct(data.lab.minAhead)} of resampled weeks, whoever asks for it.
         </p>
       </div>
 
@@ -146,8 +149,8 @@ function Weaknesses({ f }: { f: Frame }) {
             <tbody>
               {s.findings.slice(0, 12).map((x) => (
                 <tr key={x.cause + x.group} className="align-top">
-                  <td>{words(x.cause)}</td><td className="wrap">{x.cause === "WEAK_STRATEGY" ? strategy(x.group) : x.group}</td><td className="num">{x.trades.toLocaleString("en-US")}</td>
-                  <td className={`num ${tone(x.average)}`}>{r3(x.average)}</td><td className="num">{x.share === 1 ? "–" : r3(x.rest)}</td><td className="wrap text-muted">{x.hypothesis}{x.tested ? "" : " (not testable as a rule)"}</td>
+                  <td>{words(x.cause)}</td><td className="wrap">{x.cause === "WEAK_STRATEGY" ? strategy(x.group) : x.group}</td><td data-k="Trades" className="num">{x.trades.toLocaleString("en-US")}</td>
+                  <td data-k="Average" className={`num ${tone(x.average)}`}>{r3(x.average)}</td><td data-k="The others" className="num">{x.share === 1 ? "–" : r3(x.rest)}</td><td className="wrap text-muted">{x.hypothesis}{x.tested ? "" : " (not testable as a rule)"}</td>
                 </tr>
               ))}
             </tbody>
@@ -226,7 +229,7 @@ const Mini = ({ title, rows }: { title: string; rows: Array<[string, Pick<Summar
 function Watched({ f, lab, locked, run }: { f: Frame; lab: Data["lab"]; locked: boolean; run: Run }) {
   return (
     <div className="panel p-4 space-y-3">
-      <h3 className="panel-title">Watched beside {f.active?.id ?? "the running rules"}</h3>
+      <h3 className="font-semibold">Watched beside {f.active?.id ?? "the running rules"}</h3>
       {f.watched.length === 0 && <p className="text-muted max-w-[90ch]">Nothing. A configuration is watched only after it did better than the running rules on candles it was not chosen with, and none has{lab.enabled ? " so far" : " while research is paused"}.</p>}
       {f.watched.map((c) => (
         <article key={c.id} className="space-y-2">
