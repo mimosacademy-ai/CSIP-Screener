@@ -18,6 +18,7 @@ import { getCandles, latestClosedOpenTime } from "./candles";
 import { buildSeries, ENTRY_FRAME, HTF_CONTEXT, type StrategySeries } from "./confluence";
 import { barsSince, keepOpportunities, type ChartRead, readChart } from "./opportunityFeed";
 import { type Found, recordFound } from "./ledger";
+import { takeSignals } from "./trader";
 import { presetForTimeframe } from "./presets";
 import { replay, type ReplaySetup } from "./replay";
 import { roundTripCostPct, stepTrade, type TradeState } from "./trade";
@@ -108,6 +109,8 @@ export async function renewRecent(rows: RecentRow[], rules: RulesOf, now = Date.
     keepOpportunities({ at: Date.now(), pairs: rows.length, onHold: rows.filter((r) => r.hold).length, unread, costPct, frames: frames.map((f) => f.tf), list: all.flatMap((c) => c.opportunities.shown) });
     Object.assign(st, { key, at: Date.now(), pairs: rows.length, unread, costPct, charts, list: all.flatMap((c) => c.setups) });
     await recordFound(all.flatMap((c): Found[] => c.opportunities.found), { exchange: rows[0].exchange, costPct, version: frames[0].settings.strategyVersion, limits: frames[0].settings.candlesPerTimeframe, now });
+    // The simulated account of Trader Faez decides here, while the signals are fresh.
+    await takeSignals();
   } catch (err) {
     log("warn", "recent-setups", { error: (err as Error).message });
   } finally {

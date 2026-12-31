@@ -120,6 +120,7 @@ export function SettingsView() {
   const setP = (patch: Partial<PresetConfig>) => setPreset({ ...preset, ...patch });
   const setS = (patch: Partial<AppSettings>) => setSettings({ ...settings, ...patch });
   const setR = (patch: Partial<AppSettings["risk"]>) => setS({ risk: { ...settings.risk, ...patch } });
+  const setT = (patch: Partial<AppSettings["trader"]>) => setS({ trader: { ...settings.trader, ...patch } });
   const setA = (patch: Partial<AppSettings["agents"]>) => setS({ agents: { ...settings.agents, ...patch } });
   const opp = settings.opportunities;
   const setO = (patch: Partial<AppSettings["opportunities"]>) => setS({ opportunities: { ...opp, ...patch } });
@@ -313,6 +314,30 @@ export function SettingsView() {
         </div>
         <button className="btn btn-primary" disabled={busy}>
           Save risk and agents
+        </button>
+      </form>
+
+      <form
+        className="panel p-4 sm:p-6 space-y-5"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void send("/api/settings", "PUT", { trader: settings.trader }, "Trader Faez settings saved.");
+        }}
+      >
+        <div>
+          <h2>Trader Faez</h2>
+          <p className="text-muted max-w-[75ch]">The simulated account on the Paper page. It never places a real order. A change applies to the next signal; trades already taken keep their size and entry.</p>
+        </div>
+        <Check label="Take new signals" checked={settings.trader.enabled} onChange={(on) => setT({ enabled: on })} />
+        <div className="grid sm:grid-cols-2 gap-x-8 gap-y-4">
+          <Num label="Risk per trade" unit="% of the balance" min={0.05} max={2} step={0.05} value={settings.trader.riskPct} onChange={(v) => setT({ riskPct: v })} />
+          <Num label="Most trades at once" help="Waiting and open together, one for each pair" min={1} max={50} value={settings.trader.maxOpen} onChange={(v) => setT({ maxOpen: v })} />
+          <Num label="Stop for the day after losing" unit="% of the balance" help="A day starts at 00:00 UTC, 8 AM in Malaysia. Trades already open go on" min={0.5} max={20} step={0.5} value={settings.trader.dailyLossPct} onChange={(v) => setT({ dailyLossPct: v })} />
+          <Num label="Latest after the signal" unit="minutes" min={1} max={15} value={settings.trader.maxDelayMinutes} onChange={(v) => setT({ maxDelayMinutes: v })} />
+          <Num label="First target at least" unit="times the costs away" help="The signal rules already ask for 10. 0 for no limit" min={0} max={100} step={0.5} value={settings.trader.minTargetCosts} onChange={(v) => setT({ minTargetCosts: v })} />
+        </div>
+        <button className="btn btn-primary" disabled={busy}>
+          Save Trader Faez
         </button>
       </form>
 

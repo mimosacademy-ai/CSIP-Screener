@@ -1,8 +1,8 @@
 import type { Metadata } from "next";
-import { AllSignalsView } from "@/components/AllSignalsView";
+import { PaperView } from "@/components/PaperView";
 
-export const metadata: Metadata = { title: "Paper trades of all signals" };
+export const metadata: Metadata = { title: "Paper trades" };
 
 export default function Page() {
-  return <AllSignalsView />;
+  return <PaperView />;
 }

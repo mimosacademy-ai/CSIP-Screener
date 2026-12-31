@@ -329,3 +329,43 @@ Dalam kurungan ialah julat 95% bagi purata. Idea yang rugi kurang daripada perat
 - Semuanya masih rugi. Stop yang lebih luas mengurangkan beratnya kos, tetapi tidak menjadikan arah entry lebih tepat.
 - Tiada apa ditukar. Lima idea ini masuk sebagai calon dalam kajian bulanan seterusnya.
 - Larian pertama membenarkan trade sebelum sempadan ditutup oleh candle tempoh terkunci. Semakan bebas menemuinya. Semua 52 ujian diulang: tiada keputusan bertukar, dan perbezaan purata paling besar ialah 0.006R.
+
+## Kajian 9: peraturan akaun simulasi Trader Faez (31 Disember 2026)
+
+Soalan, bilangan calon dan syarat lulus ditulis sebelum keputusan dilihat. Data: 401,213 signal M15, H1 dan H4 dengan peraturan yang berjalan, 50 pair paling aktif setiap bulan. Reka bentuk Januari 2023 hingga Jun 2026, pengesahan Julai hingga Disember 2026. Kos 0.19%. Data 26 hingga 31 Disember tidak dipakai, kerana kerugian short pada hari itulah yang mencetuskan soalan.
+
+**Penapis trend untuk short: keempat-empat calon gagal, jadi ia tidak dipakai.** Untuk lulus, short yang disimpan mesti jelas lebih baik daripada short yang ditolak.
+
+| Tolak short apabila | Disimpan | Ditolak | Keyakinan (perlu 98.75%) |
+| --- | --- | --- | --- |
+| Regime pair BULL | −0.042R | −0.055R | 77% |
+| Pair di atas EMA200 harian | −0.051R | −0.029R | 12% |
+| BTC di atas EMA200 harian | −0.097R | −0.022R | 1% |
+| BTC di atas EMA50 harian | −0.059R | −0.033R | 19% |
+
+Sepanjang tempoh reka bentuk, short rugi 0.045R dan long rugi 0.112R bagi setiap trade. Kerugian short pada 26 hingga 31 Disember tidak mewakili tempoh yang panjang.
+
+**Sasaran minimum: semua calon lulus.** Semakin jauh TP1 berbanding kos, semakin kecil kerugian. 30 kali kos dipilih mengikut peraturan (purata tolak satu ralat piawai).
+
+| TP1 sekurang-kurangnya | Reka bentuk | Pengesahan |
+| --- | --- | --- |
+| tiada had | −0.078R | −0.081R |
+| 12.5 x kos | −0.057R | −0.059R |
+| 15 x kos | −0.051R | −0.050R |
+| 20 x kos | −0.043R | −0.041R |
+| 30 x kos | −0.026R | −0.041R |
+
+**Limit order: tidak dipakai.** Limit 0.25 ATR lebih baik daripada harga tutup lulus pada semua signal (−0.064R berbanding −0.078R setiap trade). Pada signal bersasaran 30 kali kos, iaitu yang diambil akaun ini, ia tidak lebih baik: −0.026R berbanding −0.026R setiap trade, keyakinan 56%, dan 37% bagi setiap signal. Syarat gabungan ini ditulis sebelum hasilnya dilihat.
+
+**Akaun penuh** dengan kod keputusan yang sama seperti akaun live (5 posisi, satu setiap pair, risiko 0.5%, berhenti pada −2% sehari), bermula $10,000:
+
+| Sasaran minimum | Baki akhir | Trade | Kejatuhan terdalam |
+| --- | --- | --- | --- |
+| tiada | $759 | 7,266 | 92.8% |
+| 15 x kos | $3,306 | 4,089 | 67.2% |
+| 20 x kos | $8,086 | 3,475 | 33.8% |
+| 30 x kos | $6,481 | 2,416 | 36.0% |
+
+- Semua masih rugi. Peraturan ini mengurangkan kerugian, bukan menghasilkan untung.
+- Dengan lima tempat, signal mana yang diambil sebahagiannya nasib. Dua belas pilihan rawak pada 30 x kos berakhir antara $4,765 dan $9,695, jadi beza antara 20 dan 30 dalam jadual di atas tidak bermakna.
+- Had: setiap signal dianggap dilihat tepat pada masanya, funding dianggarkan, dan limit dianggap terisi apabila harga menembusinya. Kajian strategi terdahulu pernah membaca tempoh pengesahan.

@@ -838,6 +838,47 @@ export const signalLedger = pgTable(
 );
 
 /**
+ * Every signal the simulated account of Trader Faez decided on, once, when it was seen: the trades it took and the ones
+ * it left, with the reason. Nothing here is an order. Size and entry are fixed at the decision; the outcome is copied
+ * from signal_ledger when the signal ends, and never changes after that.
+ */
+export const traderTrades = pgTable(
+  "trader_trades",
+  {
+    /** The id of the signal in signal_ledger. */
+    id: text("id").primaryKey(),
+    exchange: text("exchange").notNull(),
+    symbol: text("symbol").notNull(),
+    tf: text("tf").notNull(),
+    direction: text("direction").notNull(),
+    grade: text("grade").notNull(),
+    score: integer("score").notNull(),
+    strategy: text("strategy").notNull(),
+    confirmedAt: timestamp("confirmed_at", { withTimezone: true }).notNull(),
+    decidedAt: at("decided_at"),
+    /** SKIPPED, WAITING for its entry, OPEN, CLOSED, NOT_FILLED, or UNKNOWN when its candles were never read again. */
+    status: text("status").notNull(),
+    /** Why it was left. Null for a trade. */
+    reason: text("reason"),
+    /** The rules it was decided with. */
+    rules: jsonb("rules"),
+    equityBefore: doublePrecision("equity_before"),
+    riskUsd: doublePrecision("risk_usd"),
+    quantity: doublePrecision("quantity"),
+    /** Price paid when it was already in the entry zone at the decision. Null when the order had to wait. */
+    marketFill: doublePrecision("market_fill"),
+    fill: doublePrecision("fill"),
+    openedAt: timestamp("opened_at", { withTimezone: true }),
+    closedAt: timestamp("closed_at", { withTimezone: true }),
+    outcome: text("outcome"),
+    r: doublePrecision("r"),
+    net: doublePrecision("net"),
+    costs: doublePrecision("costs"),
+  },
+  (t) => [index("trader_trades_decided_idx").on(t.decidedAt), index("trader_trades_status_idx").on(t.status)],
+);
+
+/**
  * Every configuration of the graded signals there has been, for M15, H1 and H4 apart. The values of one are never
  * changed: another set of values is another row with another id.
  */
