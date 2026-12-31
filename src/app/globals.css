@@ -603,7 +603,7 @@ table.screener tbody tr:hover td {
 /* The unified board: totals, the timeframe choice, and what a card says when it is opened. */
 .tiles {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 1px;
   background: var(--rule);
   border-block: 1px solid var(--rule);
@@ -612,8 +612,16 @@ table.screener tbody tr:hover td {
   background: var(--bg);
   padding: var(--space-3);
 }
-.tiles > div:first-child {
+.tiles > div:first-child:nth-last-child(odd) {
   grid-column: span 2;
+}
+@media (min-width: 640px) {
+  .tiles {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+  }
+  .tiles > div:first-child:nth-last-child(odd) {
+    grid-column: auto;
+  }
 }
 .tiles dt,
 .tiles .note {

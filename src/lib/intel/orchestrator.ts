@@ -1,7 +1,7 @@
 /**
- * The nine roles, and the events that wake them. A role is existing code with a name, not a process: nothing
- * here runs by itself. An event is handled once, handlers run one after another in order of urgency, and a
- * handler that fails never reaches the scanner or the monitor.
+ * The twelve agents, and the events that wake them. An agent is code with a name, a task and limits, not a process and
+ * not a language model: nothing here runs by itself. An event is handled once, handlers run one after another in order
+ * of urgency, and a handler that fails never reaches the scanner or the monitor. Work by the clock is in lib/ops.
  */
 import { lt } from "drizzle-orm";
 import { db } from "@/db";
@@ -9,33 +9,40 @@ import { agentEvents } from "@/db/schema";
 import type { AgentId } from "@/lib/agents/types";
 import { log } from "@/lib/health";
 
+type Agent = { name: string; mission: string; /** What it may not do, whoever asks. */ limit: string; modules: string[]; panel: AgentId[] };
 export const CREW = {
-  MARKET: { name: "Market Intelligence", mission: "Names the market regime of every chart and of the market as a whole.", modules: ["intel/regime.ts", "intel/market.ts"], panel: ["MARKET"] },
-  HUNTER: { name: "Signal Hunter", mission: "Finds setups on closed candles with the approved rules.", modules: ["engine/v3scanner.ts", "engine/confluence.ts"], panel: ["TECHNICAL", "SMART_MONEY", "ORDER_FLOW", "TIMEFRAMES"] },
-  OPTIMIZER: { name: "Indicator Optimizer", mission: "Tries bounded parameter values on history. It cannot change a setting.", modules: ["research/space.ts"], panel: [] },
-  RESEARCHER: { name: "Strategy Researcher", mission: "Measures what each indicator adds by taking it away.", modules: ["research/variants.ts"], panel: [] },
-  VALIDATOR: { name: "Backtesting and Validation", mission: "Judges a candidate on data that did not choose it, and on data from after it was found.", modules: ["research/judge.ts", "learning/validate.ts"], panel: [] },
-  QUALITY: { name: "Signal Quality Analyst", mission: "Keeps rule score, historical evidence and entry validity apart.", modules: ["intel/quality.ts", "engine/validity.ts"], panel: ["STRATEGIST"] },
-  RISK: { name: "Risk Guardian", mission: "Applies the hard limits. Its veto is final.", modules: ["agents/risk.ts", "intel/exposure.ts"], panel: ["RISK"] },
-  LEARNING: { name: "Performance and Learning", mission: "Reviews every signal that ended and looks for what repeats.", modules: ["learning/review.ts", "learning/patterns.ts"], panel: ["LEARNING"] },
-  CHIEF: { name: "Chief Orchestrator", mission: "Decides which role acts on which event, and holds research back when the server is busy.", modules: ["intel/orchestrator.ts", "research/runner.ts"], panel: [] },
-} as const satisfies Record<string, { name: string; mission: string; modules: string[]; panel: AgentId[] }>;
+  CHIEF: { name: "Chief Trading Intelligence Officer", mission: "Decides which agent acts on which event, puts open questions in order, and writes the weekly summary.", limit: "Cannot switch a strategy or change a limit.", modules: ["intel/orchestrator.ts", "ops/queue.ts", "ops/jobs.ts"], panel: [] },
+  DATA: { name: "Market Data Intelligence", mission: "Reads closed candles and prices from one exchange at a time and reports holes, delays and changes of exchange.", limit: "Never mixes two exchanges in one calculation.", modules: ["providers/registry.ts", "engine/candles.ts"], panel: [] },
+  REGIME: { name: "Market Regime Analyst", mission: "Names the regime of every chart and of the market as a whole.", limit: "Informs only: it does not hide a signal.", modules: ["intel/regime.ts", "intel/conditions.ts", "intel/market.ts"], panel: ["MARKET"] },
+  TECHNICAL: { name: "Technical Analysis Specialist", mission: "Computes each indicator once per closed candle and weighs structure, momentum, order flow and the timeframes.", limit: "Uses closed candles only.", modules: ["indicators/features.ts", "indicators/smc.ts", "engine/confluence.ts"], panel: ["TECHNICAL", "SMART_MONEY", "ORDER_FLOW", "TIMEFRAMES"] },
+  RESEARCHER: { name: "Quantitative Strategy Researcher", mission: "Keeps the register of strategies and measures each one alone, live and on history.", limit: "Cannot publish a signal.", modules: ["engine/strategies.ts", "research/variants.ts", "lab/evaluate.ts"], panel: [] },
+  SIGNALS: { name: "Signal Generation", mission: "Finds, scores and follows signals on M15, H1 and H4 with the approved rules.", limit: "Cannot change a rule or the entry of a signal that was given.", modules: ["engine/opportunity.ts", "engine/v3scanner.ts", "engine/ledger.ts"], panel: ["STRATEGIST"] },
+  RISK: { name: "Risk Management", mission: "Applies the hard limits and watches how many separate bets the open signals really are.", limit: "Its veto is final. It cannot place an order.", modules: ["agents/risk.ts", "intel/exposure.ts"], panel: ["RISK"] },
+  PERFORMANCE: { name: "Historical Performance Analyst", mission: "Counts what every signal did after costs and points out what is unusual.", limit: "Never changes a result that has ended.", modules: ["engine/signalResults.ts", "ops/jobs.ts"], panel: [] },
+  INVESTIGATOR: { name: "Signal Failure Investigator", mission: "Looks for what losing signals share, and winning ones, and writes each as an idea that can be tested.", limit: "An idea changes nothing until it is tested.", modules: ["lab/diagnose.ts", "learning/review.ts"], panel: ["LEARNING"] },
+  EVOLUTION: { name: "Strategy Evolution", mission: "Follows each idea to its test and tries bounded values of the rules. The running rules stay as they are.", limit: "Can propose a configuration, not activate one.", modules: ["lab/study.ts", "lab/space.ts", "research/space.ts"], panel: [] },
+  VALIDATOR: { name: "Independent Validation", mission: "Judges a candidate on data that did not choose it, and then on new candles.", limit: "Shares no choice with the agent that found the candidate.", modules: ["lab/study.ts", "lab/registry.ts", "research/judge.ts"], panel: [] },
+  RELIABILITY: { name: "Platform Reliability Engineer", mission: "Checks scans, freshness, unfinished signals and failed tasks every quarter of an hour.", limit: "Never deletes a trading record.", modules: ["health.ts", "metrics.ts", "ops/jobs.ts"], panel: [] },
+} as const satisfies Record<string, Agent>;
 export type CrewId = keyof typeof CREW;
+/** Events stored before 31 December 2026 name the nine roles there were then. */
+const FORMER: Record<string, CrewId> = { MARKET: "REGIME", HUNTER: "SIGNALS", OPTIMIZER: "EVOLUTION", QUALITY: "TECHNICAL", LEARNING: "INVESTIGATOR" };
+export const crewOf = (stored: unknown): CrewId[] => (Array.isArray(stored) ? [...new Set(stored.map((x) => FORMER[x as string] ?? x).filter((x): x is CrewId => typeof x === "string" && x in CREW))] : []);
 
 /**
  * Who acts on what, most urgent first. `keep` stores the event; the ones that come with every scan are only counted.
  * OPERATIONS events follow live signals. RESEARCH events never touch them.
  */
 export const ROUTES = {
-  SIGNAL_ENDED: { kind: "OPERATIONS", agents: ["LEARNING"], keep: false },
-  MARKET_READ: { kind: "OPERATIONS", agents: ["MARKET"], keep: false },
-  CANDIDATE_FOUND: { kind: "OPERATIONS", agents: ["HUNTER", "QUALITY", "RISK"], keep: true },
-  SIGNAL_PUBLISHED: { kind: "OPERATIONS", agents: ["HUNTER", "QUALITY"], keep: true },
-  REGIME_CHANGED: { kind: "OPERATIONS", agents: ["MARKET", "RESEARCHER"], keep: true },
-  SIGNAL_REVIEWED: { kind: "OPERATIONS", agents: ["LEARNING"], keep: true },
-  ROLLBACK_ADVISED: { kind: "OPERATIONS", agents: ["CHIEF", "LEARNING"], keep: true },
-  OVERLOADED: { kind: "OPERATIONS", agents: ["CHIEF"], keep: true },
-  RECOVERED: { kind: "OPERATIONS", agents: ["CHIEF"], keep: true },
+  SIGNAL_ENDED: { kind: "OPERATIONS", agents: ["INVESTIGATOR"], keep: false },
+  MARKET_READ: { kind: "OPERATIONS", agents: ["REGIME"], keep: false },
+  CANDIDATE_FOUND: { kind: "OPERATIONS", agents: ["SIGNALS", "TECHNICAL", "RISK"], keep: true },
+  SIGNAL_PUBLISHED: { kind: "OPERATIONS", agents: ["SIGNALS", "TECHNICAL"], keep: true },
+  REGIME_CHANGED: { kind: "OPERATIONS", agents: ["REGIME", "RESEARCHER"], keep: true },
+  SIGNAL_REVIEWED: { kind: "OPERATIONS", agents: ["INVESTIGATOR"], keep: true },
+  ROLLBACK_ADVISED: { kind: "OPERATIONS", agents: ["PERFORMANCE", "CHIEF"], keep: true },
+  OVERLOADED: { kind: "OPERATIONS", agents: ["RELIABILITY", "CHIEF"], keep: true },
+  RECOVERED: { kind: "OPERATIONS", agents: ["RELIABILITY", "CHIEF"], keep: true },
   RESEARCH_WINDOW: { kind: "RESEARCH", agents: ["CHIEF"], keep: false },
   RESEARCH_QUEUED: { kind: "RESEARCH", agents: ["CHIEF"], keep: true },
   RESEARCH_ENDED: { kind: "RESEARCH", agents: ["VALIDATOR"], keep: true },

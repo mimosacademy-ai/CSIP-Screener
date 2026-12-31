@@ -347,7 +347,7 @@ export async function step(o: { now?: number; rest?: Rest; load?: (symbol: strin
       // The search never loads a candle of the final part.
       const endMs = shadow || final ? toMs : spec.split.final.fromMs;
       const load = o.load ? (tf: Timeframe) => (o.load as (symbol: string, tf: Timeframe) => Promise<Candle[]>)(symbol, tf) : loader(symbol, spec, fromMs, endMs);
-      const role = e.kind === "ABLATION" ? "RESEARCHER" : e.kind === "OPTIMIZE" && !final ? "OPTIMIZER" : "VALIDATOR";
+      const role = e.kind === "ABLATION" ? "RESEARCHER" : e.kind === "OPTIMIZE" && !final ? "EVOLUTION" : "VALIDATOR";
       const unit = await track(role, `${e.kind.toLowerCase()} on ${symbol} ${spec.tf}`, () => runUnit(symbol, spec, variants, load, endMs, fromMs, rest, final ? { variant: spec.chosen as Variant, fromMs: spec.split.final.fromMs } : undefined));
       await db.insert(researchUnits).values({ experimentId: e.id, phase: e.phase, symbol, data: unit, durationMs: Date.now() - started }).onConflictDoNothing();
       done.add(symbol);

@@ -8,7 +8,7 @@
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
     "db:push": "drizzle-kit push",
-    "test": "npm run test:strategy && npm run test:opportunity && npm run test:indicators && npm run test:agents && npm run test:data && npm run test:infra && npm run test:feed && npm run test:coverage && npm run test:health && npm run test:intel && npm run test:lab && npm run test:flow",
+    "test": "npm run test:strategy && npm run test:opportunity && npm run test:indicators && npm run test:agents && npm run test:data && npm run test:infra && npm run test:feed && npm run test:coverage && npm run test:health && npm run test:intel && npm run test:lab && npm run test:flow && npm run test:ops",
     "test:strategy": "tsx tests/strategy.test.mts",
     "test:opportunity": "tsx tests/opportunity.test.mts",
     "test:indicators": "tsx tests/indicators.test.mts",
@@ -30,6 +30,7 @@
     "test:ledger": "tsx tests/ledger.test.mts",
     "test:flow": "tsx tests/flow.test.mts",
     "test:lab": "tsx tests/lab.test.mts",
+    "test:ops": "tsx tests/ops.test.mts",
     "lab": "tsx scripts/lab.mts"
   },
   "dependencies": {

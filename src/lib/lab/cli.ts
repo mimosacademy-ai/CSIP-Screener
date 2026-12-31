@@ -1,16 +1,17 @@
-/** The two jobs of scripts/lab.mts. Everything that decides something is in study.ts; this gives it data and keeps its records. */
+/** The three jobs of scripts/lab.mts. Everything that decides something is in study.ts; this gives it data and keeps its records. */
 import type { ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { SIGNAL_TIMEFRAMES, type SignalTimeframe, TF_MS } from "@/lib/config";
+import { OPPORTUNITY_STRATEGIES, SIGNAL_TIMEFRAMES, type SignalTimeframe, TF_MS } from "@/lib/config";
 import { roundTripCostPct } from "@/lib/engine/trade";
 import { archiveCandles, inParallel, monthlyUniverse, monthsBetween, monthStart } from "./archive";
 import { diagnose } from "./diagnose";
 import { type Job, type JobResult, TAIL_BARS } from "./evaluate";
 import { loadPair, type Unit, unitsOf } from "./history";
-import { emptyState, FRAME_NAME, LAB_RULES, type LabConfig, type LabState, stateSchema } from "./report";
-import { applyPatch, baseSettings, patchHash, patchKey, readPatch } from "./space";
+import { emptyState, FRAME_NAME, LAB_RULES, type LabConfig, type LabState, stateSchema, type Trial } from "./report";
+import { applyPatch, baseSettings, clean, type Patch, patchHash, patchKey, readPatch } from "./space";
 import { type Evaluate, study, type StudyResult } from "./study";
-import { belief, count, cut, mergeTally, weekFloor } from "./tally";
+import { withOwnTrials } from "./trials";
+import { average, belief, count, cut, mergeTally, summary, weekFloor } from "./tally";
 
 const DAY = 86_400_000;
 /** Followed at once on each timeframe, beside the rules in the code. */
@@ -61,7 +62,7 @@ const say = (text: string) => console.log(`${new Date().toISOString().slice(11, 
 export async function main(argv: string[], fork: () => ChildProcess[]): Promise<void> {
   const [command] = argv;
   const arg = (name: string, fallback: string) => { const i = argv.indexOf(`--${name}`); return i < 0 ? fallback : argv[i + 1]; };
-  if (command !== "study" && command !== "shadow") throw new Error("Say study or shadow");
+  if (command !== "study" && command !== "shadow" && command !== "trial") throw new Error("Say study, trial or shadow");
   const out = arg("out", "lab"), cache = arg("cache", ".lab-cache"), size = Number(arg("pairs", "50"));
   const frames = arg("tf", SIGNAL_TIMEFRAMES.join(",")).split(",").filter((t): t is SignalTimeframe => (SIGNAL_TIMEFRAMES as readonly string[]).includes(t));
   mkdirSync(`${out}/runs`, { recursive: true });
@@ -69,6 +70,7 @@ export async function main(argv: string[], fork: () => ChildProcess[]): Promise<
   let state: LabState = existsSync(file) ? stateSchema.parse(JSON.parse(readFileSync(file, "utf8"))) : emptyState(new Date().toISOString());
   // Results of older rules say nothing about the rules in this copy of the code. The files of the runs keep them.
   if (state.rules !== LAB_RULES) state = { ...emptyState(new Date().toISOString()), history: state.history };
+  state = withOwnTrials(state);
   const save = () => {
     state.updatedAt = new Date().toISOString();
     writeFileSync(file, `${JSON.stringify(stateSchema.parse(state))}\n`);
@@ -78,7 +80,7 @@ export async function main(argv: string[], fork: () => ChildProcess[]): Promise<
   try {
     const endMs = arg("to", "") ? Date.parse(`${arg("to", "")}T00:00:00Z`) : await dataEnd(cache);
     say(`Candles up to ${new Date(endMs).toISOString().slice(0, 10)}, rules ${LAB_RULES}`);
-    if (command === "study") {
+    if (command !== "shadow") {
       const startMs = monthStart(arg("from", "2023-01")), sealMonths = Number(arg("seal", "6"));
       const months = monthsBetween(startMs, endMs);
       const universe = await monthlyUniverse(cache, months, size);
@@ -91,8 +93,15 @@ export async function main(argv: string[], fork: () => ChildProcess[]): Promise<
         const units = unitsOf(cache, universe, endMs), base = baseSettings(tf), costPct = roundTripCostPct(base);
         const evaluate: Evaluate = (patches, span, borders, detail) => work(units.filter((u) => monthStart(u.months[0]) < span.toMs && monthStart(u.months[u.months.length - 1]) + 31 * DAY > span.fromMs), { tf, patches, fromMs: span.fromMs, toMs: span.toMs, borders, detail });
         const lastMs = endMs - TAIL_BARS * TF_MS[tf];
+        if (command === "trial") {
+          const fresh = await tryIdeas(state, tf, { fromMs: startMs, toMs: weekFloor(sealMs) }, evaluate, costPct, Number(arg("most", "16")));
+          state.trials.push(...fresh);
+          save();
+          say(`${FRAME_NAME[tf]}: ${fresh.length} ideas tried, ${fresh.filter((t) => t.verdict === "BETTER").length} better than the running rules (${Math.round((Date.now() - began) / 60_000)} minutes)`);
+          continue;
+        }
         const looks = state.history.filter((h) => h.tf === tf && h.opened && h.sealToMs > sealMs).length;
-        const result = await study({ startMs, sealMs, endMs: lastMs, firstTrainMs: 365 * DAY, foldMs: 182 * DAY, random: Number(arg("random", "60")), refine: 10, seed: Math.floor(endMs / DAY), costPct, base }, evaluate, (t) => say(`${FRAME_NAME[tf]}: ${t}`), looks);
+        const result = await study({ startMs, sealMs, endMs: lastMs, firstTrainMs: 365 * DAY, foldMs: 182 * DAY, random: Number(arg("random", "60")), refine: 10, seed: Math.floor(endMs / DAY), costPct, base }, evaluate, (t) => say(`${FRAME_NAME[tf]}: ${t}`), looks, state.trials.filter((t) => t.tf === tf && t.kind === "HYPOTHESIS" && t.verdict === "BETTER").map((t) => ({ patch: t.patch, reason: t.idea })));
         const minutes = Math.round((Date.now() - began) / 60_000);
         record(state, tf, id, result, { minutes, pairs: new Set(units.map((u) => u.symbol)).size, costPct });
         writeFileSync(`${out}/runs/${id}.json`, `${JSON.stringify({ id, tf, rules: LAB_RULES, universe: Object.fromEntries(Object.entries(universe).map(([m, l]) => [m, l.length])), result })}\n`);
@@ -100,11 +109,46 @@ export async function main(argv: string[], fork: () => ChildProcess[]): Promise<
         say(`${FRAME_NAME[tf]}: ${result.verdict}. ${result.reason} (${minutes} minutes)`);
       }
     }
-    await follow(state, work, cache, size, endMs);
+    // The daily job follows what is watched; a trial asks questions of the past only.
+    if (command !== "trial") await follow(state, work, cache, size, endMs);
     save();
   } finally {
     for (const c of children) { c.removeAllListeners(); c.kill(); }
   }
+}
+
+/**
+ * What the running rules did badly in the last ninety days, asked of the years before the sealed period, which had no part
+ * in the idea. Every strategy is measured alone once as well. The same question is never asked twice under the same rules.
+ */
+export async function tryIdeas(state: LabState, tf: SignalTimeframe, span: { fromMs: number; toMs: number }, evaluate: Evaluate, costPct: number, most = 16): Promise<Trial[]> {
+  const base = baseSettings(tf);
+  const known = new Set(state.trials.filter((t) => t.tf === tf && t.rules === LAB_RULES).map((t) => t.key));
+  type Idea = Pick<Trial, "kind" | "cause" | "group" | "idea"> & { patch: Patch };
+  const ideas: Idea[] = [
+    ...OPPORTUNITY_STRATEGIES.map((s): Idea => ({ kind: "STRATEGY", cause: null, group: s, idea: `${s} alone`, patch: { only: [s] } })),
+    // The costliest cause first, as the diagnosis sorts them.
+    ...(state.pulse.find((p) => p.tf === tf)?.diagnosis.findings ?? []).flatMap((f): Idea[] => (f.patch ? [{ kind: "HYPOTHESIS", cause: f.cause, group: f.group.slice(0, 200), idea: f.hypothesis.slice(0, 1000), patch: f.patch }] : [])),
+  ].map((x) => ({ ...x, patch: clean(x.patch, base) }));
+  const todo = [...new Map(ideas.filter((x) => patchKey(x.patch) !== "unchanged" && !known.has(patchKey(x.patch))).map((x) => [patchKey(x.patch), x])).values()].slice(0, most);
+  if (!todo.length) return [];
+  // The end is a border: a trade that was still open there was decided by candles of the sealed period, so it is left out.
+  const got = await evaluate([{}, ...todo.map((x) => x.patch)], span, [span.toMs], false);
+  const running = cut(got.unchanged.tally, span), mid = weekFloor((span.fromMs + span.toMs) / 2);
+  const halves = [{ fromMs: span.fromMs, toMs: mid }, { fromMs: mid, toMs: span.toMs }];
+  // Asking many questions at once finds something by luck, so each one has to be surer.
+  const need = 1 - 0.05 / todo.length;
+  return todo.map((x): Trial => {
+    const key = patchKey(x.patch), mine = cut(got[key].tally, span), ahead = belief(mine, running);
+    const both = halves.every((h) => average(cut(mine, h)) > average(cut(running, h)));
+    const verdict = count(mine) < 100 ? "TOO_FEW" : ahead !== null && ahead >= need && both ? "BETTER" : "NO_BETTER";
+    const s = summary(mine, costPct), r = summary(running, costPct);
+    const said = (v: number | null) => (v === null ? "no trades" : `${v >= 0 ? "+" : ""}${v.toFixed(3)}R`);
+    return {
+      ...x, tf, key, at: new Date().toISOString(), rules: LAB_RULES, ...span, tried: s, running: r, ahead, verdict,
+      reason: verdict === "TOO_FEW" ? `Only ${s.trades} trades` : `${said(s.expectancy)} over ${s.trades} trades against ${said(r.expectancy)} for the running rules, ahead in ${ahead === null ? "too few weeks to tell" : `${(ahead * 100).toFixed(1)}% of resampled weeks`}, ${(need * 100).toFixed(1)}% needed${both ? "" : ", and not in both halves"}`,
+    };
+  });
 }
 
 /** Numbers one more configuration when a study found one worth following, and never forgets a study. */

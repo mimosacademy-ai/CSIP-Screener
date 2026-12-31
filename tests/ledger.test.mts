@@ -103,7 +103,7 @@ console.log("Figures");
   const all = await signalResults({ tf: null, days: 0 });
   const t = all.total;
   check("found, ended, waiting, never entered and unknown add up", t.found === 8 && t.ended === 5 && t.running === 1 && t.unfilled === 1 && t.unknown === 1, t);
-  check("a signal in both lists is counted once, as the published one", all.byGrade.find((x) => x.key === "STRICT")?.ended === 2 && all.byPair.find((x) => x.key === "P2USDT")?.sumR === -1.2, all.byGrade);
+  check("a signal in both lists is counted once, as the published one", all.groups.grade.find((x) => x.key === "STRICT")?.ended === 2 && all.groups.pair.find((x) => x.key === "P2USDT")?.sumR === -1.2, all.groups.grade);
   check("the win rate counts only ended ones, after costs", t.wins === 1 && t.winRate === 0.2 && t.tp1 === 2, t);
   check("average and profit factor", Math.abs((t.averageR as number) - (1.5 - 1.2 - 1.1 - 0.1 - 1.2) / 5) < 1e-9 && Math.abs((t.profitFactor as number) - 1.5 / 3.6) < 1e-9, t);
   check("at the break-even rate wins and losses cancel out", Math.abs((t.breakEven as number) * 1.5 - (1 - (t.breakEven as number)) * 0.9) < 1e-9, t.breakEven);

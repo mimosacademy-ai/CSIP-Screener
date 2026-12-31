@@ -1,10 +1,9 @@
-/** One answer for the Intelligence page. It reads what other parts have stored or hold in memory; nothing is computed for it alone. */
+/** One answer for the Research page. It reads what other parts have stored or hold in memory; nothing is computed for it alone. */
 import { and, desc, eq, inArray } from "drizzle-orm";
-import { agentActivity } from "@/lib/agents/panel";
 import { onlyOverLimit, type RiskCheck } from "@/lib/agents/risk";
 import type { Snapshot } from "@/lib/agents/types";
 import { db } from "@/db";
-import { agentEvents, improvementProposals, marketSnapshots, paperTrades, researchExperiments, riskDecisions, signalCandidates, strategyVersions } from "@/db/schema";
+import { improvementProposals, marketSnapshots, paperTrades, researchExperiments, riskDecisions, signalCandidates, strategyVersions } from "@/db/schema";
 import type { Timeframe } from "@/lib/config";
 import { getCandles } from "@/lib/engine/candles";
 import { getEffectiveSettings } from "@/lib/engine/presets";
@@ -16,7 +15,6 @@ import type { RegimeFinding } from "@/lib/research/adaptive";
 import { experiments, holdReason, researchClock } from "@/lib/research/runner";
 import { correlation, exposureOf } from "./exposure";
 import { marketNow } from "./market";
-import { CREW, type CrewId, orchestra, ROUTES, type EventType, serverLoad } from "./orchestrator";
 import { type Closed, performanceOf } from "./performance";
 import { qualityOf, type Record_, RECORD_MIN } from "./quality";
 import { rollbackAdvice } from "./rollback";
@@ -51,9 +49,8 @@ function recordFor(tf: string, version: string, closed: Closed[], tested: Map<st
 
 export async function intelligence() {
   const s = await getEffectiveSettings();
-  const [signals, closed, list, events, proposals, [active], rollback, health] = await Promise.all([
+  const [signals, closed, list, proposals, [active], rollback, health] = await Promise.all([
     rankedSignals({ status: "OPEN", limit: 12 }), closedTrades(), experiments(12),
-    db.select().from(agentEvents).orderBy(desc(agentEvents.id)).limit(20),
     db.select({ versionId: improvementProposals.versionId, stage: strategyVersions.stage, hypothesis: improvementProposals.hypothesis, at: improvementProposals.createdAt }).from(improvementProposals).innerJoin(strategyVersions, eq(strategyVersions.id, improvementProposals.versionId)).where(inArray(strategyVersions.stage, ["PROPOSED", "BACKTESTED", "PAPER_VALIDATED", "APPROVED"])).orderBy(desc(improvementProposals.id)).limit(10),
     db.select().from(strategyVersions).where(eq(strategyVersions.stage, "ACTIVE")).limit(1),
     rollbackAdvice(), systemHealth(),
@@ -97,7 +94,6 @@ export async function intelligence() {
   }));
   const exposure = exposureOf(held, (a, b) => { const [x, y] = [series.get(a), series.get(b)]; return x && y ? correlation(x, y) : null; });
 
-  const run = orchestra();
   const info = schedulerInfo();
   const market = marketNow();
   return {
@@ -111,23 +107,6 @@ export async function intelligence() {
       }),
     },
     signals: { rows, exposure, note: "The order is the rule score's. The five parts explain a signal; they are not added up and are not a chance of winning." },
-    agents: {
-      crew: (Object.keys(CREW) as CrewId[]).map((id) => {
-        const c = CREW[id];
-        const own = run.runs[id];
-        const panel = c.panel.map((p) => agentActivity(p));
-        const last = events.find((e) => (e.agents as string[]).includes(id));
-        const lastAt = Math.max(own?.lastAt ?? 0, last ? last.at.getTime() : 0, ...panel.map((p) => p.lastRunAt ?? 0)) || null;
-        const error = own?.lastError ?? panel.find((p) => p.lastError)?.lastError ?? null;
-        const task = own?.task ?? panel.find((p) => p.task)?.task ?? null;
-        return {
-          id, name: c.name, mission: c.mission, task, lastAt: lastAt ? new Date(lastAt).toISOString() : null, status: error ? "ERROR" : task ? "WORKING" : lastAt ? "READY" : "NOT_RUN", error,
-          runs: own?.runs ?? 0, averageMs: own?.runs ? Math.round(own.ms / own.runs) : null, last: last ? { type: last.type, subject: last.subject, at: last.at } : null,
-          events: (Object.keys(ROUTES) as EventType[]).filter((t) => (ROUTES[t].agents as readonly string[]).includes(id)),
-        };
-      }),
-      events: events.map((e) => ({ id: e.id, type: e.type, subject: e.subject, agents: e.agents as string[], at: e.at })), counts: run.counts, skipped: run.skipped, load: serverLoad(),
-    },
     lab: {
       active: active ? { id: active.id, parent: active.parentId, params: active.params, since: active.activatedAt } : null, rollback, proposals,
       enabled: s.research.enabled, hold: holdReason(s, { scanning: info.scanInProgress, nextScanAt: info.nextScanAt }), clock: researchClock(), budget: s.research.unitsPerDay, timeframes: s.signalTimeframes,
@@ -142,7 +121,6 @@ export async function intelligence() {
       }),
     },
     performance: performanceOf(closed, roundTripCostPct(s)),
-    system: { coverage: health.coverage, process: health.process, components: health.components, scheduler: health.scheduler, prices: { transport: health.prices.transport, stale: health.prices.staleSymbols, symbols: health.prices.symbols, reconnects: health.prices.reconnects } },
   };
 }
 export type Intelligence = Awaited<ReturnType<typeof intelligence>>;

@@ -6,7 +6,7 @@ import { buildSeries } from "../src/lib/engine/confluence";
 import type { CandleLike } from "../src/lib/indicators/core";
 import { correlation, exposureOf } from "../src/lib/intel/exposure";
 import { breadthOf } from "../src/lib/intel/market";
-import { beat, CREW, emit, LOAD, on, orchestra, ROUTES, serverLoad, settled } from "../src/lib/intel/orchestrator";
+import { beat, CREW, crewOf, emit, LOAD, on, orchestra, ROUTES, serverLoad, settled } from "../src/lib/intel/orchestrator";
 import { performanceOf, type Closed } from "../src/lib/intel/performance";
 import { qualityOf, type QualityInput } from "../src/lib/intel/quality";
 import { rawRegime, regimePath, REGIMES } from "../src/lib/intel/regime";
@@ -249,7 +249,8 @@ section("Results by group");
 
 section("Roles and events");
 {
-  check("nine roles", Object.keys(CREW).length === 9);
+  check("twelve agents, each with a limit", Object.keys(CREW).length === 12 && Object.values(CREW).every((c) => c.limit.length > 10));
+  check("events stored under the former names still find their agent", JSON.stringify(crewOf(["HUNTER", "QUALITY", "RISK", "NOBODY"])) === '["SIGNALS","TECHNICAL","RISK"]');
   check("every event goes to a role that exists", Object.values(ROUTES).every((r) => r.agents.length > 0 && r.agents.every((a) => a in CREW)));
   const done: string[] = [];
   let ran = 0;

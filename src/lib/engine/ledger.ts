@@ -21,7 +21,7 @@ const round = (v: number) => Number(v.toPrecision(4));
 /** Everything that was known when the signal was given and is not in its plan. It is written once, so a later version of the rules can never rewrite why it was given. */
 export const contextOf = (o: FollowedOpportunity) => ({
   strategies: o.strategies, kind: o.kind, side: sideOf(o.regime, o.direction), raw: o.raw, parts: Object.fromEntries(o.parts.map((p) => [p.key, round(p.value)])), supports: o.supports, against: o.against, missing: o.missing,
-  htf: o.htf, stopAtr: round(o.stopAtr), costShare: round(o.costShare), netRr: round(o.netRr), atrPct: round(o.atrPct), readings: o.readings,
+  conditions: o.conditions, htf: o.htf, stopAtr: round(o.stopAtr), costShare: round(o.costShare), netRr: round(o.netRr), atrPct: round(o.atrPct), readings: o.readings,
 });
 export type SignalContext = ReturnType<typeof contextOf>;
 type Context = { exchange: string; costPct: number; version: string; limits: Record<Timeframe, number>; now: number };

@@ -46,10 +46,10 @@ export const isSignalTimeframe = (v: unknown): v is SignalTimeframe => (SIGNAL_T
 
 export type Direction = "LONG" | "SHORT";
 /** What can start an opportunity. The rules are in engine/opportunity.ts. */
-export const OPPORTUNITY_STRATEGIES = ["TREND", "BREAKOUT", "PULLBACK", "EARLY_REVERSAL", "STRUCTURE_SHIFT", "EMA_TREND", "MACD_SHIFT", "RSI_RECOVERY", "SR_REACTION", "VOLATILITY", "RETEST", "RANGE_FADE"] as const;
+export const OPPORTUNITY_STRATEGIES = ["TREND", "BREAKOUT", "PULLBACK", "EARLY_REVERSAL", "STRUCTURE_SHIFT", "EMA_TREND", "MACD_SHIFT", "RSI_RECOVERY", "SR_REACTION", "VOLATILITY", "RETEST", "RANGE_FADE", "RSI_DIVERGENCE", "FVG_RETURN"] as const;
 export type OpportunityStrategy = (typeof OPPORTUNITY_STRATEGIES)[number];
 /** Known to the research lab only. They start nothing until a configuration that uses them is approved. */
-export const LAB_ONLY: readonly OpportunityStrategy[] = ["RETEST", "RANGE_FADE"];
+export const LAB_ONLY: readonly OpportunityStrategy[] = ["RETEST", "RANGE_FADE", "RSI_DIVERGENCE", "FVG_RETURN"];
 /** Raise to give stored settings the new defaults listed in settings.ts, once. */
 export const SETTINGS_REVISION = 4;
 
@@ -272,6 +272,15 @@ export const DEFAULT_SETTINGS = {
     dutyPct: 25,
     /** Days before the same kind of question is asked again on the same timeframe. */
     cooldownDays: 30,
+  },
+
+  /** Work the agents do by the clock (lib/ops), after the scans. Daily and weekly work follows the UTC day and Monday. */
+  operations: {
+    enabled: true,
+    /** Freshness, unfinished signals and failed work. */
+    checkMinutes: 15,
+    /** Results, exposure, the state of the market and the order of open questions. */
+    summaryMinutes: 60,
   },
 
   /** The research lab (lib/lab). It runs outside the server; these say what the server does with what it finds. */

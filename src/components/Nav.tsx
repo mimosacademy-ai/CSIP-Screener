@@ -1,6 +1,6 @@
 "use client";
 
-/** The six pages people come for in a line, the rest behind More. On a narrow screen both lists open from Menu. */
+/** Signals, results, research, agents and the system in a line, with Trade beside the signals; the rest behind More. On a narrow screen both lists open from Menu. */
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
@@ -8,17 +8,17 @@ import { useEffect, useRef, useState } from "react";
 const MAIN = [
   ["/", "Signals"],
   ["/trade", "Trade"],
-  ["/screener", "Screener"],
-  ["/belajar", "Belajar"],
   ["/performance", "Performance"],
-  ["/history", "History"],
+  ["/intelligence", "Research"],
+  ["/agents", "Agents"],
+  ["/system", "System"],
 ] as const;
 const MORE = [
-  ["/intelligence", "Intelligence"],
-  ["/agents", "Agents"],
+  ["/belajar", "Belajar"],
+  ["/history", "History"],
+  ["/screener", "Screener"],
   ["/learning", "Learning Lab"],
   ["/backtest", "Backtest"],
-  ["/system", "System"],
   ["/settings", "Settings"],
   ["/mcp", "MCP tools"],
 ] as const;

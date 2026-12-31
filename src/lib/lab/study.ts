@@ -17,10 +17,10 @@ import type { JobResult, Observation } from "./evaluate";
 import { around, clean, describe, FAMILIES, type Family, join, type Patch, patchHash, patchKey, scatter } from "./space";
 import { addTrade, average, belief, cautious, count, cut, errorOf, mergeTally, rankCorrelation, type Span, summary, type Summary, type Tally, weekFloor } from "./tally";
 
-export type Origin = "FAMILY" | "RANDOM" | "DIAGNOSIS" | "REFINED";
+export type Origin = "FAMILY" | "RANDOM" | "DIAGNOSIS" | "REFINED" | "TRIAL";
 export type Plan = { startMs: number; sealMs: number; endMs: number; firstTrainMs: number; foldMs: number; random: number; refine: number; seed: number; costPct: number; base: AppSettings };
 export type Evaluate = (patches: Patch[], span: Span, borders: number[], detail: boolean) => Promise<JobResult>;
-export type Candidate = { patch: Patch; key: string; origin: Origin; reason: string; /** First fold in which it may be chosen. */ born: number };
+export type Candidate = { patch: Patch; key: string; origin: Origin; reason: string; /** First fold in which it may be chosen. */ born: number; /** Thought of after looking at candles of the sealed period, so that period cannot prove it. */ late?: boolean };
 
 export type Fold = {
   train: Span; test: Span; compared: number;
@@ -85,7 +85,7 @@ export function choose(pool: Candidate[], results: JobResult, span: Span, fold: 
 
 const tallyOf = (list: Observation[]): Tally => { const t: Tally = {}; for (const x of list) if (x.r !== null) addTrade(t, x.at, x.r, x.risk); return t; };
 
-export async function study(p: Plan, evaluate: Evaluate, tell: (text: string) => void = () => undefined, priorLooks = 0): Promise<StudyResult> {
+export async function study(p: Plan, evaluate: Evaluate, tell: (text: string) => void = () => undefined, priorLooks = 0, trials: Array<{ patch: Patch; reason: string }> = []): Promise<StudyResult> {
   const { base, costPct } = p;
   const folds = foldsOf(p);
   const past: Span = { fromMs: p.startMs, toMs: weekFloor(p.sealMs) };
@@ -94,12 +94,12 @@ export async function study(p: Plan, evaluate: Evaluate, tell: (text: string) =>
   const last = folds.length;
   const pool = new Map<string, Candidate>();
   const results: JobResult = {};
-  const add = (patch: Patch, origin: Origin, reason: string, born: number) => {
+  const add = (patch: Patch, origin: Origin, reason: string, born: number, late = false) => {
     const q = clean(patch, base), key = patchKey(q);
     if (key === "unchanged" || (q.only && !q.only.length)) return;
     const known = pool.get(key);
     // Found by two ways: it may be chosen from the earlier of the two.
-    if (!known || born < known.born) pool.set(key, { patch: q, key, origin, reason, born });
+    if (!known || born < known.born || (known.late && !late && born === known.born)) pool.set(key, { patch: q, key, origin, reason, born, ...(late ? { late } : {}) });
   };
   const run = async (what: string) => {
     const todo = [...pool.values()].filter((c) => !results[c.key]).map((c) => c.patch);
@@ -123,13 +123,15 @@ export async function study(p: Plan, evaluate: Evaluate, tell: (text: string) =>
     const known = seen.filter((o) => o.at < span.toMs && o.exit < span.toMs);
     for (const h of hypotheses(diagnose(known, costPct, base.opportunities.tpR[0]), known.filter((o): o is Observation & { r: number } => o.r !== null))) add(h.patch, "DIAGNOSIS", h.text, k);
   });
+  // Ideas of the weekly trials came from the newest candles, so no fold but the last could have had them.
+  for (const t of trials) add(t.patch, "TRIAL", t.reason, last, true);
   await run("Hypotheses from the diagnosis");
   spans.forEach((span, k) => {
     const top = [...pool.values()].filter((c) => c.born <= k && results[c.key]).map((c) => ({ c, s: count(cut(results[c.key].tally, span)) >= FLOOR.train ? cautious(cut(results[c.key].tally, span)) : -Infinity })).sort((a, b) => b.s - a.s).slice(0, 4).map((x) => x.c);
     let left = p.refine;
-    const next = (patch: Patch, reason: string) => { if (left-- > 0) add(patch, "REFINED", reason, k); };
-    for (let i = 0; i < top.length; i++) for (let j = i + 1; j < top.length; j++) next(join(top[j].patch, top[i].patch), `${top[i].key} together with ${top[j].key}`.slice(0, 300));
-    for (const c of top.slice(0, 2)) for (const q of around(c.patch, base).slice(0, 4)) next(q, `One step away from ${c.key}`.slice(0, 300));
+    const next = (patch: Patch, reason: string, late = false) => { if (left-- > 0) add(patch, "REFINED", reason, k, late); };
+    for (let i = 0; i < top.length; i++) for (let j = i + 1; j < top.length; j++) next(join(top[j].patch, top[i].patch), `${top[i].key} together with ${top[j].key}`.slice(0, 300), top[i].late || top[j].late);
+    for (const c of top.slice(0, 2)) for (const q of around(c.patch, base).slice(0, 4)) next(q, `One step away from ${c.key}`.slice(0, 300), c.late);
   });
   await run("Refined");
 
@@ -156,7 +158,7 @@ export async function study(p: Plan, evaluate: Evaluate, tell: (text: string) =>
   void _;
   const shared = {
     cells: cellsOf(seen), past: pastWorth(seen, folds), calibration,
-    span: past, seal, compared: all.length, origins: Object.fromEntries((["FAMILY", "RANDOM", "DIAGNOSIS", "REFINED"] as const).map((o) => [o, all.filter((c) => c.origin === o).length])) as Record<Origin, number>,
+    span: past, seal, compared: all.length, origins: Object.fromEntries((["FAMILY", "RANDOM", "DIAGNOSIS", "REFINED", "TRIAL"] as const).map((o) => [o, all.filter((c) => c.origin === o).length])) as Record<Origin, number>,
     diagnosis: diagnose(seen, costPct, base.opportunities.tpR[0]), folds: reports, walkForward, runnersUp,
     families: (Object.keys(FAMILIES) as Family[]).flatMap((family) => { const c = pool.get(patchKey(clean({ only: [...FAMILIES[family]] }, base))); return c ? [{ family, searched: searched(c) }] : []; }),
   };
@@ -167,7 +169,7 @@ export async function study(p: Plan, evaluate: Evaluate, tell: (text: string) =>
   const near = around(best.patch, base).slice(0, 12);
   const final = await evaluate([{}, best.patch, ...near], seal, [], true);
   const [mine, running] = [final[best.key], final.unchanged];
-  const judged = judge({ mine: mine.list ?? [], running: running.list ?? [], neighbours: near.map((n) => final[patchKey(n)].tally), walkForward, costPct, priorLooks });
+  const judged = judge({ mine: mine.list ?? [], running: running.list ?? [], neighbours: near.map((n) => final[patchKey(n)].tally), walkForward, costPct, priorLooks, late: best.late });
   return {
     ...shared, candidate: { ...best, hash: patchHash(best.patch), changes: describe(best.patch, base) }, ...judged,
     before: { running: summary(results.unchanged.tally, costPct), candidate: searched(best) },
@@ -178,7 +180,7 @@ export async function study(p: Plan, evaluate: Evaluate, tell: (text: string) =>
   };
 }
 
-type JudgeInput = { mine: Observation[]; running: Observation[]; neighbours: Tally[]; walkForward: StudyResult["walkForward"]; costPct: number; priorLooks: number };
+type JudgeInput = { mine: Observation[]; running: Observation[]; neighbours: Tally[]; walkForward: StudyResult["walkForward"]; costPct: number; priorLooks: number; late?: boolean };
 export function judge(q: JudgeInput): { verdict: Verdict; reason: string; checks: Check[] } {
   const [a, b] = [tallyOf(q.mine), tallyOf(q.running)];
   const [x, y] = [summary(a, q.costPct), summary(b, q.costPct)];
@@ -202,6 +204,8 @@ export function judge(q: JudgeInput): { verdict: Verdict; reason: string; checks
     { name: "Above zero after costs", pass: (above ?? 0) >= need, detail: `Above zero in ${say(above)}, ${pct(need)} needed${q.priorLooks ? ` after ${q.priorLooks} earlier looks at this period` : ""}` },
     { name: "Above zero with costs 50% higher", pass: (x.costs50 ?? -1) > 0, detail: signed(x.costs50) },
     { name: "Above zero in the walk-forward", pass: (q.walkForward.learned.expectancy ?? -1) > 0, detail: signed(q.walkForward.learned.expectancy) },
+    // It may still be watched on new candles, which is the only proof left for it.
+    ...(q.late ? [{ name: "Thought of before the sealed period", pass: false, detail: "The idea came from candles inside that period, so doing well there proves little" }] : []),
   ];
   const relative = checks.slice(1, 6).every((c) => c.pass);
   const verdict: Verdict = !checks[0].pass ? "INSUFFICIENT" : checks.every((c) => c.pass) ? "VALIDATED" : relative ? "LOSES_LESS" : "REJECTED";

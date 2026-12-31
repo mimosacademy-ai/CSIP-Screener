@@ -70,7 +70,7 @@ export type AxisKey = keyof typeof AXES;
 export const AXIS_KEYS = Object.keys(AXES) as AxisKey[];
 export const axisOf = (k: AxisKey): Axis => AXES[k];
 
-export type Family = "TREND_FOLLOWING" | "MOMENTUM_BREAKOUT" | "PULLBACK" | "MEAN_REVERSION" | "STRUCTURE_REVERSAL" | "BREAKOUT_RETEST";
+export type Family = "TREND_FOLLOWING" | "MOMENTUM_BREAKOUT" | "PULLBACK" | "MEAN_REVERSION" | "STRUCTURE_REVERSAL" | "BREAKOUT_RETEST" | "DIVERGENCE" | "SMC_ENTRY";
 /** Kinds of strategy that are compared with each other. Agreement of several timeframes is an axis (needHtf), because any of them can ask for it. */
 export const FAMILIES: Record<Family, readonly OpportunityStrategy[]> = {
   TREND_FOLLOWING: ["TREND", "EMA_TREND"],
@@ -79,6 +79,8 @@ export const FAMILIES: Record<Family, readonly OpportunityStrategy[]> = {
   MEAN_REVERSION: ["RSI_RECOVERY", "SR_REACTION", "RANGE_FADE"],
   STRUCTURE_REVERSAL: ["STRUCTURE_SHIFT", "EARLY_REVERSAL", "MACD_SHIFT"],
   BREAKOUT_RETEST: ["RETEST"],
+  DIVERGENCE: ["RSI_DIVERGENCE"],
+  SMC_ENTRY: ["FVG_RETURN"],
 };
 export const familyOf = (s: string): Family | null => (Object.keys(FAMILIES) as Family[]).find((f) => FAMILIES[f].includes(s as OpportunityStrategy)) ?? null;
 

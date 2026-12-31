@@ -3,6 +3,7 @@
 /** Every signal the live scanner has published, and how it ended. */
 import dynamic from "next/dynamic";
 import { useEffect, useState } from "react";
+import { SignalRecordsView } from "./SignalRecordsView";
 import { BtcBadge, price, Side, signed, StatusBadge, tone, utc } from "./ui";
 
 const SignalDetail = dynamic(() => import("./SignalDetail").then((m) => m.SignalDetail), { ssr: false });
@@ -63,7 +64,7 @@ export function HistoryView() {
       <div className="flex flex-wrap items-end gap-3">
         <div className="flex-1 basis-80">
           <h1>Signal history</h1>
-          <p className="text-muted max-w-[70ch]">Signals published by the live scanner. Results are paper results: this app never places orders.</p>
+          <p className="text-muted max-w-[70ch]">Results are paper results: this app never places orders. The filters here and the CSV are for the confirmed signals of the strict strategy, further down.</p>
         </div>
         <a className="btn" href="/api/backup?format=csv" download>
           Download CSV
@@ -80,6 +81,7 @@ export function HistoryView() {
           <option value="4h">4h</option>
         </select>
       </div>
+      <SignalRecordsView />
       {error && <p className="bear">History could not be loaded. Check that the server and database are running.</p>}
       {!data && !error && <p className="text-muted">Loading…</p>}
       {buckets.length > 0 && (
@@ -173,7 +175,7 @@ export function HistoryView() {
       )}
       {data && (
         <section>
-          <h2 className="mb-2">Signals</h2>
+          <h2 className="mb-2">Confirmed signals of the strict strategy</h2>
           {data.history.rows.length === 0 ? (
             <p className="text-muted">Nothing here yet. Signals appear as soon as the scanner publishes one.</p>
           ) : (

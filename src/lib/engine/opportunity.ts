@@ -15,6 +15,7 @@ import { asiSide } from "@/lib/indicators/asi";
 import { type CandleLike, isNum } from "@/lib/indicators/core";
 import { buildSeries, emaSideAt, ENTRY_FRAME, HTF_CONTEXT, type HtfSide, type StrategySeries } from "./confluence";
 import { type FunnelStep, htfLookup, type ReplayResult, type ReplayTrade } from "./replay";
+import { conditionsAt, type MarketCondition } from "@/lib/intel/conditions";
 import { type MarketRegime, regimePath } from "@/lib/intel/regime";
 import { regimeOf } from "./regime";
 import { FEATURES, featureSeries, readFeatures } from "@/lib/indicators/features";
@@ -54,10 +55,15 @@ export type Opportunity = {
 
 const SQUEEZE_BARS = 100;
 /** Order matters: when several fire on one candle the first one names the opportunity. */
-const ORDER: OpportunityStrategy[] = ["RETEST", "RANGE_FADE", "STRUCTURE_SHIFT", "BREAKOUT", "VOLATILITY", "PULLBACK", "SR_REACTION", "TREND", "EARLY_REVERSAL", "EMA_TREND", "MACD_SHIFT", "RSI_RECOVERY"];
-const REVERSALS: OpportunityStrategy[] = ["STRUCTURE_SHIFT", "SR_REACTION", "EARLY_REVERSAL", "RSI_RECOVERY", "RANGE_FADE"];
+const ORDER: OpportunityStrategy[] = ["RSI_DIVERGENCE", "FVG_RETURN", "RETEST", "RANGE_FADE", "STRUCTURE_SHIFT", "BREAKOUT", "VOLATILITY", "PULLBACK", "SR_REACTION", "TREND", "EARLY_REVERSAL", "EMA_TREND", "MACD_SHIFT", "RSI_RECOVERY"];
+const REVERSALS: OpportunityStrategy[] = ["STRUCTURE_SHIFT", "SR_REACTION", "EARLY_REVERSAL", "RSI_RECOVERY", "RANGE_FADE", "RSI_DIVERGENCE"];
 /** A broken level is worth a retest for this many candles. */
 const RETEST_BARS = 12;
+/** A low counts as a turn once this many candles after it stayed above it; that is when the divergence is known. */
+const PIVOT_BARS = 2;
+const DIVERGENCE_BARS = 40;
+/** A gap left by a break of structure may be returned to for this many candles. */
+const GAP_BARS = 20;
 
 type At = { s: StrategySeries; i: number; sign: 1 | -1; o: AppSettings["opportunities"] };
 
@@ -130,6 +136,35 @@ const DETECT: Record<OpportunityStrategy, (a: At) => boolean> = {
     const band = sign > 0 ? s.features.bbLower : s.features.bbUpper;
     const slope = (s.features.ema50[i] - s.features.ema50[i - FEATURES.slopeBars]) / s.atr[i];
     return isNum(band[i - 1]) && Math.abs(slope) < 0.5 && crossed(sign, s.candles[i - 1].close - band[i - 1], s.candles[i].close - band[i]);
+  },
+  // Price made a further extreme than the turn before it and RSI did not. Known only when the second turn is confirmed.
+  RSI_DIVERGENCE: ({ s, i, sign }) => {
+    const c = s.candles, { rsi } = s.features;
+    const k = i - PIVOT_BARS;
+    if (k < DIVERGENCE_BARS + 5) return false;
+    // Turned over for a short, so that lower is further on both sides.
+    const px = (n: number) => sign * (sign > 0 ? c[n].low : c[n].high);
+    const strength = (n: number) => (sign > 0 ? rsi[n] : 100 - rsi[n]);
+    for (let n = k - 5; n <= i; n++) if (n !== k && px(n) <= px(k)) return false;
+    let p = k - 6;
+    for (let n = k - DIVERGENCE_BARS; n < k - 5; n++) if (px(n) < px(p)) p = n;
+    return px(k) < px(p) && strength(p) < 35 && strength(k) > strength(p) + 3 && sign * (c[i].close - c[i].open) > 0;
+  },
+  // A break of structure left a gap behind it, price comes back into the gap for the first time, and turns away from it.
+  FVG_RETURN: ({ s, i, sign }) => {
+    const c = s.candles, atr = s.atr[i], { smc } = s;
+    if (smc.marketTrend[i] !== sign || !(sign * (c[i].close - c[i].open) > 0)) return false;
+    const [gaps, bos, turn] = sign > 0 ? [smc.bullFVG, smc.bullBOS, smc.bullCHoCH] : [smc.bearFVG, smc.bearBOS, smc.bearCHoCH];
+    for (let g = i - 1; g >= Math.max(3, i - GAP_BARS); g--) {
+      if (!gaps[g]) continue;
+      const near = sign > 0 ? c[g].low : c[g].high, far = sign > 0 ? c[g - 2].high : c[g - 2].low;
+      if (sign * (near - far) < 0.25 * atr) continue;
+      // The break is the candle that made the gap, or one of its neighbours.
+      if (![g - 2, g - 1, g].some((k) => bos[k] || turn[k])) continue;
+      const reached = (b: CandleLike) => sign * ((sign > 0 ? b.low : b.high) - near) <= 0;
+      return reached(c[i]) && !c.slice(g + 1, i).some(reached) && sign * (c[i].close - far) > 0;
+    }
+    return false;
   },
 };
 
@@ -303,7 +338,7 @@ export function assess(s: StrategySeries, i: number, direction: Direction, strat
   };
 }
 
-export type FollowedOpportunity = Opportunity & { index: number; state: TradeState; regime: MarketRegime; readings: Readings };
+export type FollowedOpportunity = Opportunity & { index: number; state: TradeState; regime: MarketRegime; conditions: MarketCondition[]; readings: Readings };
 export type OpportunityInput = { tf: Timeframe; candles: CandleLike[]; htf: Partial<Record<Timeframe, CandleLike[]>>; settings: AppSettings; fromMs?: number; series?: StrategySeries; /** Readings of the frames around it, when they are computed already. */ lookups?: Partial<Record<Timeframe, ReturnType<typeof htfLookup>>>; regimes?: MarketRegime[] };
 export type OpportunityRun = { list: FollowedOpportunity[]; refused: Record<Refusal | "Cooldown", number>; fired: number; /** Kept from starting by the configuration. */ unsuited: number; watching: Array<Opportunity & { regime: MarketRegime }> };
 
@@ -378,7 +413,7 @@ export function findOpportunities({ tf, candles, htf, settings: s, fromMs = 0, s
       }
       // While it waits or runs there is no second one on the same side; after it ends, a short pause.
       freeFrom[direction] = state.phase === "CLOSED" ? Math.max(j, i + o.cooldownCandles) : candles.length;
-      run.list.push({ ...found, index: i, state, regime: regimes[i], readings: readingsAt(series, i) });
+      run.list.push({ ...found, index: i, state, regime: regimes[i], conditions: conditionsAt(series, i), readings: readingsAt(series, i) });
     }
   }
   const last = candles.length - 1;

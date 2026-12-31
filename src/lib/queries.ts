@@ -316,7 +316,7 @@ export async function systemHealth() {
   const databaseMs = Date.now() - asked;
   // The server sleeps when nobody has the page open, so only the time since it woke counts.
   const awake = Math.min(86_400_000, Date.now() - counters.startedAt);
-  const [reg, fresh, schedule, events, [scans]] = await Promise.all([
+  const [reg, fresh, schedule, events, [scans], [ai], spent, settings] = await Promise.all([
     getRegistry(), freshness(), scheduleInfo(), db.select().from(healthEvents).orderBy(desc(healthEvents.id)).limit(20),
     db.select({
       good: sql<number>`count(*) filter (where ${scanJobs.status} in ('COMPLETED', 'PARTIAL_FAILURE'))::int`,
@@ -324,6 +324,11 @@ export async function systemHealth() {
       medianMs: sql<number | null>`(percentile_cont(0.5) within group (order by ${scanJobs.durationMs}))::int`,
       worstMs: sql<number | null>`max(${scanJobs.durationMs})`,
     }).from(scanJobs).where(gte(scanJobs.startedAt, new Date(Date.now() - awake))),
+    db.select({
+      calls: sql<number>`count(*)::int`, failed: sql<number>`count(*) filter (where ${modelInvocations.status} <> 'OK')::int`,
+      tokensIn: sql<number>`coalesce(sum(${modelInvocations.inputTokens} + ${modelInvocations.cacheReadTokens} + ${modelInvocations.cacheWriteTokens}), 0)::float8`, tokensOut: sql<number>`coalesce(sum(${modelInvocations.outputTokens}), 0)::float8`, costUsd: sql<number>`coalesce(sum(${modelInvocations.costUsd}), 0)::float8`,
+    }).from(modelInvocations).where(gte(modelInvocations.createdAt, new Date(Date.now() - 30 * 86_400_000))),
+    spentToday(), getEffectiveSettings(),
   ]);
   const { signalLatencyMs, startedAt, ...count } = counters;
   return {
@@ -332,6 +337,8 @@ export async function systemHealth() {
     process: { upSince: new Date(startedAt).toISOString(), memoryMb: Math.round(process.memoryUsage().rss / 1e6), databaseMs, databaseHost: databaseHost(), ...count, signalLatencyMs: signalLatencyMs.at(-1) ?? null },
     freshness: fresh, components: healthNow(), exchange: { active: reg.active.id, status: reg.activeStatus, failover: reg.failover, reports: reg.reports }, prices: priceHubStats(),
     scheduler: { running: schedule.schedulerRunning, scanning: schedule.scanning, lastScanStatus: schedule.lastScanStatus, lastScanError: schedule.lastScanError, nextScanAt: schedule.nextScanAt },
+    /** Calls to Claude in thirty days. The scanner, the signals and the research need none. */
+    ai: { ...ai, enabled: settings.agents.useClaude, configured: claudeConfigured(), model: CLAUDE_MODEL, todayUsd: spent, budgetUsd: settings.agents.dailyBudgetUsd },
     events, mode: "SIGNALS_AND_PAPER_ONLY",
   };
 }

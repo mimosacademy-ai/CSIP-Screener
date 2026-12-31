@@ -75,6 +75,18 @@ export function SystemView() {
           <Figure k="Chart readings reused" v={reused ? `${Math.round((p.analysesReused / reused) * 100)}%` : "–"} note="no new candle, so not computed again" />
         </dl>
       </section>
+      <section className="panel p-4 space-y-4">
+        <h2>AI use and cost</h2>
+        <dl className="grid grid-cols-2 md:grid-cols-4 gap-x-8 gap-y-4">
+          <Figure k="Calls to Claude" v={count(data.ai.calls)} note={`in 30 days, ${data.ai.failed} failed`} />
+          <Figure k="Tokens" v={count(data.ai.tokensIn + data.ai.tokensOut)} note={`${count(data.ai.tokensIn)} read, ${count(data.ai.tokensOut)} written`} />
+          <Figure k="Estimated cost" v={`$${data.ai.costUsd.toFixed(2)}`} note="in 30 days" />
+          <Figure k="Today" v={`$${data.ai.todayUsd.toFixed(2)}`} note={`at most $${data.ai.budgetUsd} a day`} />
+        </dl>
+        <p className="text-muted max-w-[90ch]">
+          {!data.ai.enabled ? "Claude is switched off in Settings. " : !data.ai.configured ? "The server has no key for Claude, so it cannot cost anything. " : ""}Scanning, signals, scheduled tasks and research work by fixed rules and use no AI.
+        </p>
+      </section>
       <section>
         <h2 className="mb-2">Changes of state</h2>
         {data.events.length === 0 && <p className="text-muted">None recorded yet.</p>}

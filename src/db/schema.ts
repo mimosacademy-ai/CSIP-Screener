@@ -899,3 +899,65 @@ export const labReports = pgTable(
   },
   (t) => [index("lab_reports_kind_idx").on(t.kind, t.at)],
 );
+
+/* ============================ AGENT OPERATIONS ============================ */
+
+/** Work the agents do by the clock (lib/ops). The key holds the job and its period, so a period is worked on once, whatever restarts in between. */
+export const agentTasks = pgTable(
+  "agent_tasks",
+  {
+    id: serial("id").primaryKey(),
+    key: text("key").notNull(),
+    agent: text("agent").notNull(),
+    job: text("job").notNull(),
+    objective: text("objective").notNull(),
+    /** Start of the period it covers. */
+    periodAt: timestamp("period_at", { withTimezone: true }).notNull(),
+    status: text("status").notNull().default("QUEUED"), // QUEUED|RUNNING|DONE|FAILED|REPLACED
+    priority: integer("priority").notNull(),
+    attempts: integer("attempts").notNull().default(0),
+    nextAt: timestamp("next_at", { withTimezone: true }).notNull(),
+    /** A task that is still running at this time was cut off, and may be taken again. */
+    lockedUntil: timestamp("locked_until", { withTimezone: true }),
+    strategyVersion: text("strategy_version").notNull(),
+    /** What it found: the evidence that it ran. */
+    result: jsonb("result"),
+    error: text("error"),
+    createdAt: at("created_at"),
+    startedAt: timestamp("started_at", { withTimezone: true }),
+    finishedAt: timestamp("finished_at", { withTimezone: true }),
+    durationMs: integer("duration_ms"),
+  },
+  (t) => [uniqueIndex("agent_tasks_key_idx").on(t.key), index("agent_tasks_queue_idx").on(t.status, t.nextAt), index("agent_tasks_agent_idx").on(t.agent, t.createdAt)],
+);
+
+/** What the agents know. Something seen, an idea, the result of a test and a decision are four kinds and never overwrite each other. */
+export const agentMemory = pgTable(
+  "agent_memory",
+  {
+    id: serial("id").primaryKey(),
+    /** The same thing seen again is the same row, seen once more. */
+    key: text("key").notNull(),
+    kind: text("kind").notNull(), // OBSERVATION|HYPOTHESIS|RESULT|DECISION
+    agent: text("agent").notNull(),
+    taskId: integer("task_id"),
+    tf: text("tf"),
+    strategyVersion: text("strategy_version").notNull(),
+    subject: text("subject").notNull(),
+    text: text("text").notNull(),
+    /** Where the numbers come from: the ledger of this server, or a run of the lab. */
+    dataset: text("dataset").notNull(),
+    config: jsonb("config"),
+    periodFrom: timestamp("period_from", { withTimezone: true }),
+    periodTo: timestamp("period_to", { withTimezone: true }),
+    results: jsonb("results"),
+    interpretation: text("interpretation"),
+    /** Of an idea: OPEN, PROMISING or REJECTED. Of the others: NOTED. */
+    status: text("status").notNull(),
+    decision: text("decision"),
+    seen: integer("seen").notNull().default(1),
+    createdAt: at("created_at"),
+    lastAt: timestamp("last_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [uniqueIndex("agent_memory_key_idx").on(t.key), index("agent_memory_kind_idx").on(t.kind, t.status, t.lastAt)],
+);

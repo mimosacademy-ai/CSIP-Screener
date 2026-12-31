@@ -2,6 +2,7 @@
  * The research lab, run outside the web server: on GitHub's free runners by a schedule, or on any computer.
  *
  *   npx tsx scripts/lab.mts study  [--tf 15m,1h,4h] [--pairs 50] [--from 2023-01] [--random 60] [--out lab]
+ *   npx tsx scripts/lab.mts trial  [--tf 15m,1h,4h] [--most 16] [--out lab]
  *   npx tsx scripts/lab.mts shadow [--out lab]
  *
  * It reads the public archive only. No key, no password and no database: what it finds is written to files, and the

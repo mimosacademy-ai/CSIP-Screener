@@ -122,7 +122,7 @@ const controls = WIDTHS.map(async (width) => {
   check(`${width}: the menu opens`, await page.isVisible('a[href="/settings"]'));
   await page.keyboard.press("Escape");
   check(`${width}: Escape closes it`, !(await page.isVisible('a[href="/settings"]')));
-  for (const href of ["/trade", "/screener", "/belajar", "/performance", "/history", "/agents", "/learning", "/backtest", "/system", "/settings", "/mcp"]) {
+  for (const href of ["/trade", "/screener", "/belajar", "/performance", "/history", "/agents", "/intelligence", "/learning", "/backtest", "/system", "/settings", "/mcp"]) {
     if (narrow || !(await page.isVisible(`.nav-panel a[href="${href}"]`))) await page.click(toggle);
     await page.click(`.nav-panel a[href="${href}"]`);
     await page.waitForSelector(`.nav-panel a[href="${href}"][aria-current="page"]`, { state: "attached", timeout: 10_000 }).catch(() => undefined);
