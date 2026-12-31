@@ -238,6 +238,25 @@ export const DEFAULT_SETTINGS = {
     minDepthUsd: 25_000,
   },
 
+  /**
+   * The simulated account of "Trader Faez" (engine/trader.ts), apart from the paper account above and from the one that
+   * takes every signal. A change applies to the next signal; what was already decided is never worked out again.
+   */
+  trader: {
+    enabled: true,
+    startEquity: 10_000,
+    /** Loss at the stop, costs included, as a share of the balance. */
+    riskPct: 0.5,
+    /** Waiting and open together, one for each pair. */
+    maxOpen: 5,
+    /** No new trade for the rest of the UTC day once ended trades of that day lost this share of the balance it began with. */
+    dailyLossPct: 2,
+    /** A signal seen later than this after its candle closed is not taken. */
+    maxDelayMinutes: 10,
+    /** The first target has to be at least this many times the cost of the trade away. 0 for no limit. 30 lost least in study 9. */
+    minTargetCosts: 30,
+  },
+
   /** Agent panel. The rule engine always runs; Claude joins only when the server has a key. */
   agents: {
     useClaude: true,

@@ -1,10 +1,10 @@
 /** Copies of the signal records: a JSON file that can be restored, and a CSV to read. */
-import { asc, desc, eq, getTableColumns, getTableName, sql } from "drizzle-orm";
+import { asc, desc, eq, getTableColumns, getTableName, ne, sql } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 import { db } from "@/db";
 import {
   agentAssessments, agentDebates, improvementProposals, lifecycleEvents, marketSnapshots, modelInvocations, paperTrades, riskDecisions, signalCandidates, signalIndicatorSnapshots, signalLedger, signals, strategyEvents, strategyVersions, tradeReviews, tradingPresets,
-  researchExperiments, signalConfigEvents, signalConfigs, validationRuns,
+  researchExperiments, signalConfigEvents, signalConfigs, traderTrades, validationRuns,
 } from "@/db/schema";
 import { forgetConfigs } from "@/lib/lab/registry";
 import { resetVersionCache } from "@/lib/learning/versions";
@@ -16,7 +16,7 @@ export type Backup = { app: "confluence"; format: 1; createdAt: string; settings
 
 /** The panel's records, parents before children. */
 const RECORDS = {
-  signalIndicatorSnapshots, strategyVersions, strategyEvents, signalCandidates, marketSnapshots, agentAssessments, agentDebates, riskDecisions, lifecycleEvents, paperTrades, tradeReviews, improvementProposals, validationRuns, modelInvocations, researchExperiments, signalLedger, signalConfigs, signalConfigEvents,
+  signalIndicatorSnapshots, strategyVersions, strategyEvents, signalCandidates, marketSnapshots, agentAssessments, agentDebates, riskDecisions, lifecycleEvents, paperTrades, tradeReviews, improvementProposals, validationRuns, modelInvocations, researchExperiments, signalLedger, signalConfigs, signalConfigEvents, traderTrades,
 } satisfies Record<string, PgTable>;
 
 /** About a month. The whole file is built in memory, and a free server has little of it. */
@@ -32,7 +32,9 @@ export async function exportBackup(): Promise<Backup> {
     settings: await getSettings(),
     customPreset: custom?.configuration ?? null,
     signals: rows.map(({ id: _id, ...r }) => r),
-    records: Object.fromEntries(await Promise.all(Object.entries(RECORDS).map(async ([name, table]) => [name, await (table === signalLedger ? db.select().from(signalLedger).orderBy(desc(signalLedger.confirmedAt)).limit(LEDGER_ROWS) : db.select().from(table as PgTable))] as const))),
+    records: Object.fromEntries(await Promise.all(Object.entries(RECORDS).map(async ([name, table]) => [name, await (table === signalLedger ? db.select().from(signalLedger).orderBy(desc(signalLedger.confirmedAt)).limit(LEDGER_ROWS)
+      // The signals it left are only told apart by their reason, and there are hundreds a day.
+      : table === traderTrades ? db.select().from(traderTrades).where(ne(traderTrades.status, "SKIPPED")) : db.select().from(table as PgTable))] as const))),
   };
 }
 

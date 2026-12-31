@@ -19,6 +19,7 @@ Status: SIAP (dibina dan diuji), DISAHKAN (juga dilihat berjalan atas data seben
 | P12 | Dashboard lima bahagian | – | Utama | DISAHKAN | `components/` | `test:ui` pada 375, 768 dan 1280 px | P6, P7, P9 | – |
 | P13 | Penggunaan AI dan kos dalam System | Reliability | Utama | DISAHKAN | `queries.ts`, `SystemView.tsx` | Halaman System | – | – |
 | P14 | Paper trade untuk semua signal, akaun berasingan | Performance | Utama | DISAHKAN | `engine/allSignals.ts`, `AllSignalsView.tsx` | `test:ledger`; jumlah dikira semula atas 462 dagangan sebenar, sama | P7 | – |
+| P15 | Akaun simulasi Trader Faez dengan had | Performance | Utama | SIAP | `engine/trader.ts`, `engine/traderRules.ts`, `TraderView.tsx` | `test:trader`; kajian 9 | P14 | Belum dilihat dalam production |
 | R7 | Signal terbuka tidak diikut lagi selepas bursa bertukar | Signals | Utama | DISAHKAN | `engine/ledger.ts` | Ujian baharu; 60 signal OKX sebenar diikut semula, semua sama | – | Belum dilihat dalam production |
 | R1 | Trial membaca harga selepas sempadan | Validator | Pemeriksa jumpa, Utama baiki | SIAP | `lab/cli.ts` | Ujian baharu; semua trial diulang | P11 | – |
 | R2 | Idea boleh berubah tanpa ujian baharu | Investigator | Pemeriksa jumpa, Utama baiki | SIAP | `ops/memory.ts` | Ujian baharu | P10 | – |

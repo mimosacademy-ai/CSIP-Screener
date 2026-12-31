@@ -28,6 +28,7 @@
     "test:intel": "tsx tests/intel.test.mts",
     "test:research": "tsx tests/research.test.mts",
     "test:ledger": "tsx tests/ledger.test.mts",
+    "test:trader": "tsx tests/trader.test.mts",
     "test:flow": "tsx tests/flow.test.mts",
     "test:lab": "tsx tests/lab.test.mts",
     "test:ops": "tsx tests/ops.test.mts",

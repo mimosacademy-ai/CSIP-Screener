@@ -158,6 +158,19 @@ export function sanitizeSettingsPatch(input: unknown): { patch: SettingsPatch; r
       minDepthUsd: num(r.minDepthUsd, 0, 1e8, b.minDepthUsd),
     };
   }
+  if (allow("trader") && typeof src.trader === "object" && src.trader !== null) {
+    const t = src.trader as Record<string, unknown>;
+    const b = d.trader;
+    patch.trader = {
+      enabled: bool(t.enabled, b.enabled),
+      startEquity: num(t.startEquity, 100, 1e8, b.startEquity),
+      riskPct: num(t.riskPct, 0.05, 2, b.riskPct),
+      maxOpen: Math.round(num(t.maxOpen, 1, 50, b.maxOpen)),
+      dailyLossPct: num(t.dailyLossPct, 0.5, 20, b.dailyLossPct),
+      maxDelayMinutes: Math.round(num(t.maxDelayMinutes, 1, 15, b.maxDelayMinutes)),
+      minTargetCosts: num(t.minTargetCosts, 0, 100, b.minTargetCosts),
+    };
+  }
   if (allow("agents") && typeof src.agents === "object" && src.agents !== null) {
     const a = src.agents as Record<string, unknown>;
     const b = d.agents;
@@ -264,7 +277,7 @@ export function sanitizeSettingsPatch(input: unknown): { patch: SettingsPatch; r
     "scanConcurrency", "universeRefreshSeconds", "tickIntervalSeconds", "preferredTimeframe", "signalTimeframes",
     "emaPeriod", "atrPeriod", "minScore", "minRiskReward", "slAtrBuffer", "tpR", "maxAtrPctOfPrice", "minAtrPctOfPrice",
     "maxStopAtrMultiple", "minStopAtrMultiple", "maxHoldBars", "feeRatePct", "slippagePct", "fundingReservePct", "confluence", "backtestPeriodDays", "backtestEntryTf", "backtestConcurrency",
-    "scoreWeights", "opportunities", "maxSpreadPct", "risk", "agents", "learning", "research", "operations", "asi", "macd", "smc", "alerts", "markets", "maxMove24hPct", "minListingDays", "trailAtr", "maxOpenPerSide",
+    "scoreWeights", "opportunities", "maxSpreadPct", "risk", "trader", "agents", "learning", "research", "operations", "asi", "macd", "smc", "alerts", "markets", "maxMove24hPct", "minListingDays", "trailAtr", "maxOpenPerSide",
   ]);
   for (const k of Object.keys(src)) {
     if (!known.has(k)) rejected.push(`unknown setting rejected: ${k}`);
