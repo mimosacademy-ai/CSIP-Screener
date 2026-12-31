@@ -11,21 +11,14 @@ Satu pelayan Next.js dan satu Postgres. Tiada perkhidmatan baharu, tiada kos bah
 5. Monitor mengikuti isyarat hingga tamat. Setiap isyarat yang tamat disemak dengan sepuluh soalan.
 6. Penyelidikan berjalan antara scan, hanya jika dihidupkan. Ia menulis jadualnya sendiri dan boleh mencadangkan versi, tidak mengaktifkannya.
 
-## Sembilan peranan
+## Dua belas ejen
 
-Peranan ialah kod sedia ada yang bernama, bukan proses atau panggilan LLM. Senarai sebenar ada dalam `intel/orchestrator.ts`.
+Ejen ialah kod bernama dengan satu tugas dan had tetap, bukan proses berasingan atau panggilan LLM. Senarai penuh, jadual dan hadnya ada dalam [projek/DAFTAR-EJEN.md](projek/DAFTAR-EJEN.md).
 
-| Peranan | Tugas | Tidak boleh |
-| --- | --- | --- |
-| Market Intelligence | Regime, breadth, keadaan Bitcoin | Menapis isyarat |
-| Signal Hunter | Mencari setup dengan peraturan aktif | Mengubah peraturan |
-| Indicator Optimizer | Menguji 23 parameter berhad pada sejarah | Menulis tetapan |
-| Strategy Researcher | Mengukur sumbangan setiap indikator (17 gabungan) | Menerbitkan isyarat |
-| Backtesting and Validation | Menilai pada data yang tidak memilih calon | Meluluskan versi |
-| Signal Quality Analyst | Memisahkan skor, statistik, entry, risiko dan data | Menggabungkannya menjadi satu nombor |
-| Risk Guardian | Had keras dan veto | Diatasi oleh ejen lain |
-| Performance and Learning | Semakan, corak, calibration | Mengubah peraturan daripada satu trade |
-| Chief Orchestrator | Event, giliran, beban pelayan | Mengaktifkan strategi |
+- **Giliran (`ops/queue.ts`).** Tugas disimpan dalam `agent_tasks`. Satu tempoh dirancang sekali. Tugas yang gagal dicuba tiga kali. Tugas yang pelayannya mati diambil semula selepas lima minit.
+- **Jadual (`ops/clock.ts`).** Semakan setiap 15 minit, ringkasan setiap jam, siasatan setiap hari, perbandingan setiap minggu. Satu tugas pada satu masa, hanya di antara scan. Ubah atau matikan dalam Settings.
+- **Ingatan (`ops/memory.ts`).** Pemerhatian, hipotesis, keputusan ujian dan keputusan rasmi disimpan berasingan dalam `agent_memory`. Keputusan ujian tidak pernah ditulis semula.
+- **Strategi (`engine/strategies.ts`).** 14 strategi, masing-masing dengan versi, andaian, entry, exit, regime dan julat parameter. Sepuluh berjalan. Empat hanya dalam makmal.
 
 ## Penyelidikan
 
@@ -43,11 +36,12 @@ Pelayan percuma tidur apabila tiada pelawat, jadi kajian berat tidak boleh dijal
 | Bila | Kerja |
 | --- | --- |
 | Setiap hari, 14:23 waktu Malaysia | Diagnosis 90 hari terakhir, dan keputusan konfigurasi yang diperhatikan pada candle baharu |
+| Setiap Ahad, 16:11 waktu Malaysia | Trial: idea daripada 90 hari terakhir dan setiap strategi secara berasingan, diuji pada tahun-tahun sebelum tempoh terkunci |
 | 12 hari bulan, 15:41 waktu Malaysia | Kajian penuh M15, H1 dan H4 |
 
 1. **Data.** Arkib rasmi Binance USD-M sejak Januari 2023, 50 pasangan paling aktif setiap bulan mengikut bulan sebelumnya. Pasangan yang sudah dinyahsenarai turut dikira.
 2. **Diagnosis.** `lab/diagnose.ts` mengasingkan kerugian mengikut strategi, regime, arah, gred, volatiliti, jarak stop dan masa masuk, kemudian menulis idea yang boleh diuji.
-3. **Carian.** 6 keluarga strategi, 60 titik rawak, idea daripada diagnosis, dan gabungan yang terbaik.
+3. **Carian.** 8 keluarga strategi, 60 titik rawak, idea daripada diagnosis, dan gabungan yang terbaik.
 4. **Walk-forward.** Pilihan dibuat semula setiap enam bulan dengan data sebelumnya sahaja, untuk melihat sama ada cara memilih ini pernah membantu.
 5. **Tempoh terkunci.** Enam bulan terakhir dibuka sekali bagi satu calon. Setiap kali tempoh yang sama dibuka lagi, syaratnya lebih ketat.
 6. **Hasil.** Ditulis pada branch `lab`. Kerja itu tiada kunci ke pelayan, database atau bursa. Pelayan membacanya setiap tiga jam dan menyemak setiap nilai terhadap senarai yang dibenarkan.
@@ -84,11 +78,12 @@ Hanya operator boleh meluluskan, mengaktifkan atau rollback versi (Learning Lab,
 ## Rollback
 
 1. Strategi: Learning Lab, butang rollback. Rekod trade kekal.
-2. Penyelidikan: butang "Turn research off" pada `/intelligence`. Tiada kesan pada scanner.
+2. Ejen berjadual: Settings, nyahtanda "Let the agents work through their schedule". Scanner dan signal tidak terjejas.
+   Penyelidikan: butang "Turn research off" pada `/intelligence`. Tiada kesan pada scanner.
 3. Konfigurasi isyarat: butang "Roll back" di Control center, atau "Pause" untuk menolak hasil baharu. Untuk menghentikan kerja harian, buka tab Actions di GitHub dan pilih Disable workflow.
 4. Aplikasi: dalam Render, pilih deploy sebelumnya dan Rollback, atau revert merge commit dalam GitHub.
 5. Selepas rollback aplikasi, kod lama kembali mengimbas M15 sahaja. Gred tersimpan kekal 85/70/55, tetapi kod lama membaca skor mentah, jadi tukar gred kepada 75/66/58 di Settings. Tiada rekod isyarat atau trade yang berubah.
-6. Database: jadual baharu (`research_experiments`, `research_units`, `agent_events`, `signal_configs`, `signal_config_events`, `lab_reports`) dan tiga lajur dalam `signal_ledger` hanya ditambah. Kod lama tidak membacanya, jadi tiada apa perlu dipadam.
+6. Database: jadual baharu (`research_experiments`, `research_units`, `agent_events`, `signal_configs`, `signal_config_events`, `lab_reports`, `agent_tasks`, `agent_memory`) dan tiga lajur dalam `signal_ledger` hanya ditambah. Kod lama tidak membacanya, jadi tiada apa perlu dipadam.
 
 ## Had
 

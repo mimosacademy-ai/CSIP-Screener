@@ -132,7 +132,8 @@ export async function tryIdeas(state: LabState, tf: SignalTimeframe, span: { fro
   ].map((x) => ({ ...x, patch: clean(x.patch, base) }));
   const todo = [...new Map(ideas.filter((x) => patchKey(x.patch) !== "unchanged" && !known.has(patchKey(x.patch))).map((x) => [patchKey(x.patch), x])).values()].slice(0, most);
   if (!todo.length) return [];
-  const got = await evaluate([{}, ...todo.map((x) => x.patch)], span, [], false);
+  // The end is a border: a trade that was still open there was decided by candles of the sealed period, so it is left out.
+  const got = await evaluate([{}, ...todo.map((x) => x.patch)], span, [span.toMs], false);
   const running = cut(got.unchanged.tally, span), mid = weekFloor((span.fromMs + span.toMs) / 2);
   const halves = [{ fromMs: span.fromMs, toMs: mid }, { fromMs: mid, toMs: span.toMs }];
   // Asking many questions at once finds something by luck, so each one has to be surer.

@@ -32,7 +32,13 @@ export async function remember(list: NewMemory[], now = Date.now()): Promise<str
     if (m.kind === "RESULT" || m.kind === "DECISION") await insert.onConflictDoNothing();
     else await insert.onConflictDoUpdate({
       target: agentMemory.key,
-      set: { text: values.text, results: values.results, periodFrom: values.periodFrom, periodTo: values.periodTo, taskId: values.taskId, lastAt: at, seen: sql`${agentMemory.seen} + 1` },
+      set: {
+        // A change that is no longer the one that was tested is a new question. The old answer stays among the results.
+        status: sql`case when ${agentMemory.kind} = 'HYPOTHESIS' and ${agentMemory.config} -> 'patch' is distinct from excluded.config -> 'patch' then 'OPEN' else ${agentMemory.status} end`,
+        interpretation: sql`case when ${agentMemory.config} -> 'patch' is distinct from excluded.config -> 'patch' then excluded.interpretation else ${agentMemory.interpretation} end`,
+        config: sql`case when ${agentMemory.config} -> 'patch' is distinct from excluded.config -> 'patch' then excluded.config else ${agentMemory.config} end`,
+        text: values.text, results: values.results, periodFrom: values.periodFrom, periodTo: values.periodTo, taskId: values.taskId, lastAt: at, seen: sql`${agentMemory.seen} + 1`,
+      },
       // A task that is done a second time after a crash does not count the same thing twice.
       setWhere: sql`${agentMemory.taskId} is distinct from excluded.task_id`,
     });
@@ -40,7 +46,7 @@ export async function remember(list: NewMemory[], now = Date.now()): Promise<str
   return rows.map((r) => r.key).filter((k) => !known.has(k));
 }
 
-/** An idea was tested. What was tested once is not opened again. */
+/** An idea was tested. It is not opened again unless the change it proposes becomes another one. */
 export async function settleIdea(key: string, status: Exclude<IdeaStatus, "OPEN">, interpretation: string, results: unknown, now = Date.now()): Promise<boolean> {
   const done = await db.update(agentMemory).set({ status, interpretation: interpretation.slice(0, 2000), config: sql`coalesce(${agentMemory.config}, '{}'::jsonb) || ${JSON.stringify({ test: results ?? null })}::jsonb`, lastAt: new Date(now) })
     .where(and(eq(agentMemory.key, key), eq(agentMemory.kind, "HYPOTHESIS"), inArray(agentMemory.status, status === "REJECTED" ? ["OPEN", "PROMISING"] : ["OPEN"]))).returning({ id: agentMemory.id });

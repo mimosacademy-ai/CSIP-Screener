@@ -17,6 +17,7 @@ const { REGIMES } = await import("../src/lib/intel/regime");
 const { CREW } = await import("../src/lib/intel/orchestrator");
 const { JOBS, ideaKey, verdictOn } = await import("../src/lib/ops/jobs");
 const { nextPeriod, periodOf } = await import("../src/lib/ops/clock");
+const { sanitizeSettingsPatch } = await import("../src/lib/settings-validator");
 const { tryIdeas } = await import("../src/lib/lab/cli");
 const { emptyState, stateSchema } = await import("../src/lib/lab/report");
 const { study } = await import("../src/lib/lab/study");
@@ -76,6 +77,10 @@ console.log("4. The clock");
   check("the quarter begins once its candles have been read", iso(periodOf("CHECK", o, now)) === "2026-12-31T10:15:00.000Z" && iso(periodOf("CHECK", o, now + 2 * MIN)) === "2026-12-31T10:30:00.000Z");
   check("hour, day and week begin where they should", iso(periodOf("SUMMARY", o, now)) === "2026-12-31T10:00:00.000Z" && iso(periodOf("DAY", o, now)) === "2026-12-31T00:00:00.000Z" && iso(periodOf("WEEK", o, now)) === "2026-12-28T00:00:00.000Z", iso(periodOf("WEEK", o, now)));
   check("the next one is always ahead", (["CHECK", "SUMMARY", "DAY", "WEEK"] as const).every((e) => nextPeriod(e, o, now) > now && periodOf(e, o, nextPeriod(e, o, now)) > periodOf(e, o, now)));
+  const { patch, rejected } = sanitizeSettingsPatch({ operations: { enabled: false, checkMinutes: 1, summaryMinutes: 90 } });
+  check("Settings can change the schedule within its limits", rejected.length === 0 && JSON.stringify(patch.operations) === '{"enabled":false,"checkMinutes":5,"summaryMinutes":90}', { patch, rejected });
+  const { research, risk, agents, learning, operations: ops } = DEFAULT_SETTINGS;
+  check("everything the risk and agents form sends is taken", sanitizeSettingsPatch({ research, risk, maxSpreadPct: DEFAULT_SETTINGS.maxSpreadPct, agents, learning, operations: ops }).rejected.length === 0);
   check("every job belongs to an agent that exists", Object.values(JOBS).every((j) => j.agent in CREW));
   check("nothing in a job asks a language model", !/askClaude|anthropic/i.test(Object.values(JOBS).map((j) => String(j.run)).join()));
 }
@@ -100,7 +105,8 @@ const finding = (patch: unknown, cause = "STOP_TOO_NEAR", group = "Stop under 2 
 const state = emptyState("2026-12-31T00:00:00.000Z");
 state.pulse = [{ tf, fromMs: 0, toMs: 1, pairs: 1, diagnosis: { findings: [finding({ set: { minStop: 3 } }), finding({ set: { minScore: 80 } }, "TOO_PERMISSIVE", "Score under 80"), finding(null, "ONE_SIDE", "Longs")] } as never }];
 let asked = 0;
-const evaluate = async (patches: unknown[], got: { fromMs: number; toMs: number }) => {
+const evaluate = async (patches: unknown[], got: { fromMs: number; toMs: number }, borders: number[]) => {
+  check("a trade that the sealed period decided is left out", borders.includes(span.toMs));
   asked += patches.length;
   check("only the years before the sealed period are read", got.toMs <= span.toMs);
   return Object.fromEntries(patches.map((p) => { const k = patchKey(p as never); return [k, { tally: k === "minStop=3" ? tally(0.1) : k === "only VOLATILITY" ? tally(0.1, 1) : tally(-0.1), signals: 1 }]; }));
@@ -165,6 +171,17 @@ if (!new URL(process.env.DATABASE_URL).pathname.endsWith("_test")) {
     check("after three times it has failed, and is left alone", (await Q.perform(last as never, async () => { throw new Error("no luck"); }, () => now + 20 * MIN)) === "FAILED" && (await Q.claim(now + DAY)) === null);
     await Q.enqueue(task("C", 0), now);
     const lost = await Q.claim(now);
+    await Q.enqueue(task("E", 0), now);
+    const leaky = await Q.claim(now);
+    await Q.perform(leaky as never, async () => { throw new Error("Failed query: select secret\nparams: 42"); }, () => now);
+    check("what a database says does not reach the page", (await row(Q.taskKey("E", 0))).error === "The database refused or did not answer");
+    const limits = Q.QUEUE as { limitMs: number }, usual = limits.limitMs;
+    limits.limitMs = 30;
+    await Q.enqueue(task("F", 0), now);
+    check("a task that hangs gives up by itself", (await Q.perform((await Q.claim(now)) as never, () => new Promise(() => undefined), () => now)) === "QUEUED" && (await row(Q.taskKey("F", 0))).error === "It took too long");
+    limits.limitMs = usual;
+    await db.delete(agentTasks).where(eq(agentTasks.key, Q.taskKey("F", 0)));
+    await db.delete(agentTasks).where(eq(agentTasks.key, Q.taskKey("E", 0)));
     check("a task whose server stopped is not taken while its lease runs", (await Q.claim(now + MIN)) === null);
     const taken = await Q.claim(now + 6 * MIN);
     check("and is taken again when it is over", taken?.id === lost?.id && taken?.attempts === 2);
@@ -236,6 +253,10 @@ if (!new URL(process.env.DATABASE_URL).pathname.endsWith("_test")) {
     check("no result of a signal changed on the way", (await db.select({ n: sql<number>`count(*)::int`, r: sql<number>`sum(r)::float8` }).from(signalLedger))[0].r === rows.reduce((a, x) => a + (x.r as number), 0));
     await db.delete(labReports).where(eq(labReports.id, "none"));
 
+    await remember([{ key: idea?.key as string, kind: "HYPOTHESIS", agent: "INVESTIGATOR", taskId: 999, strategyVersion: "v6", subject: "S", text: "another change", dataset: "ledger", config: { patch: { set: { needMomentum: 0.5 } } } }]);
+    const changed = (await db.select().from(agentMemory).where(eq(agentMemory.key, idea?.key as string)))[0];
+    check("the same cause with another change is a new question", changed.status === "OPEN" && changed.interpretation === null && JSON.stringify(changed.config).includes("0.5"), changed);
+
     console.log("10. The pages");
     forgetAnswers();
     const o = JSON.parse(JSON.stringify(await operations()));
@@ -264,6 +285,7 @@ if (!new URL(process.env.DATABASE_URL).pathname.endsWith("_test")) {
     check("a record has everything that is asked of a signal", first.rows.every((x) => x.id && x.exchange && x.strategyLabel && x.candleClosedAt && x.expiresAt && x.stage && x.targets.length === 3 && x.regime && x.evaluatedTo && x.configId));
     check("won, lost and pair narrow it", (await signalRecords(readRecordFilter(new URLSearchParams("show=lost")), now)).rows.every((x) => (x.r as number) <= 0) && (await signalRecords(readRecordFilter(new URLSearchParams("symbol=p1")), now)).rows.every((x) => x.symbol === "P1USDT"));
     check("odd filters are harmless", readRecordFilter(new URLSearchParams("tf=5m&show=x&before=~&symbol=%27%3B--")).symbol === null && readRecordFilter(new URLSearchParams("before=~a")).before === null);
+    check("an impossible page mark is ignored", ["1e20~x", "-9e15~a", "NaN~a"].every((b) => readRecordFilter(new URLSearchParams({ before: b })).before === null) && readRecordFilter(new URLSearchParams("before=5~%00a")).before?.[1] === "a");
     await db.execute(sql`truncate agent_tasks, agent_memory, agent_events, signal_ledger, scan_jobs, lab_reports, signal_configs, signal_config_events restart identity cascade`);
   }
 }

@@ -253,9 +253,12 @@ crypto only. M15 had the weakest result of the three timeframes there too.
 | `src/lib/engine/lifecycle.ts`, `trade.ts`, `paper.ts` | states of a signal, exits and costs, the paper account |
 | `src/lib/engine/v3scanner.ts`, `scheduler.ts` | the live scanner and its timing |
 | `src/lib/engine/replay.ts`, `chance.ts` | the backtest, and its comparison with random entry times |
+| `src/lib/ops/` | the twelve scheduled agents: queue, clock, jobs and memory |
+| `src/lib/engine/strategies.ts` | the register of fourteen strategies |
+| `docs/projek/` | audit, backlog, progress, test evidence and limits, to continue the work from |
 | `src/lib/agents/` | roles, fixed rules, Claude calls, debate, risk manager, strategist |
 | `src/lib/learning/` | reviews, patterns, validation, versions |
-| `src/lib/intel/` | market regimes, signal quality, exposure, the nine roles and their events, the Intelligence page's data |
+| `src/lib/intel/` | market regimes, signal quality, exposure, the nine roles and their events, the Research page's data |
 | `src/lib/lab/` | the research lab: archive, diagnosis, search, walk-forward, sealed period, configurations and their rollback, the control center's data |
 | `src/lib/research/` | statistics, the split of history, the search space, the judge and the research loop |
 | `src/lib/providers/` | Binance, Bybit, OKX, Bitget, Gate, Pionex and the switch between them |
@@ -278,6 +281,7 @@ database in `.env`.
 | `npm run test:research` | the research loop: restart, two processes, pause, faults, shadow test. Same database rule as `test:e2e` |
 | `npm run test:ledger` | the record of all signals and the figures of the Performance page. Same database rule as `test:e2e` |
 | `npm run test:lab` | the lab on made-up markets where the answer is known: a real edge is found, noise and an edge that ended are refused; approval, shadow, rollback. Part of `npm test`; its second half needs a `_test` database |
+| `npm run test:ops` | the scheduled agents: one task per period, retry, crash, memory, from losing signals to a verdict, stages, records. Part of `npm test`; its second half needs a `_test` database |
 | `npm run test:scanner` | a real scan |
 | `npm run test:integration` | real exchange data |
 
@@ -286,10 +290,10 @@ database in `.env`.
 - **Awake only when used.** On a free plan nothing is scanned while the page is closed, so setups in that time are missed and Telegram stays silent. After waking, the first scan of 150 pairs takes about two minutes on 0.1 CPU, and until then the page says its results are old. For scanning around the clock use plans that do not sleep, for the app and for the database. Run one scanning copy; set `DISABLE_SCHEDULER=1` on others.
 - **Alerts.** Set `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` on the server; Settings has the steps and a test button. You get signals, exits, and a warning when no scan has finished for 15 minutes.
 - **Setups of the last 24 hours.** After every newly closed candle the same rules read the last 24 hours again from closed candles, so setups that formed while the server slept are listed with their result (`src/lib/engine/recent.ts`, `GET /api/v3/recent`). They are for reference: the panel does not judge them, and they are not published, traded or sent to Telegram.
-- **Performance of all signals.** After every closed candle each graded M15, H1 and H4 signal is stored with its result in `signal_ledger`, traded or not, and an ended one is never changed. The Performance page counts these and the published signals; the paper account is on the Intelligence page (`src/lib/engine/ledger.ts`, `src/lib/engine/signalResults.ts`). A backup holds the newest 20,000 of them, about a month.
+- **Performance of all signals.** After every closed candle each graded M15, H1 and H4 signal is stored with its result in `signal_ledger`, traded or not, and an ended one is never changed. The Performance page counts these and the published signals; the paper account is on the Research page (`src/lib/engine/ledger.ts`, `src/lib/engine/signalResults.ts`). A backup holds the newest 20,000 of them, about a month.
 - **Uptime monitor.** Only for an app that should never sleep, because its visits keep the app awake. `/api/health?scan=1` answers 503 when scans have stopped and needs no password. A server that is down cannot send its own warning, so let an outside monitor check this.
 - **Backup.** Settings downloads a file that a new, empty database can be restored from, with the panel, paper and learning records. With Telegram connected, a copy is sent there every day. History exports CSV.
-- **The research lab.** `.github/workflows/lab.yml` diagnoses the signals every day and studies new rules every month, on free GitHub runners. It starts once the file is on `main`; the first run can be started by hand under Actions. It writes to the branch `lab` and has no key to anything. A configuration that passes is only watched until you approve it on the Intelligence page. GitHub switches schedules off after 60 days without activity in the repository. Details: [docs/SISTEM-KECERDASAN.md](docs/SISTEM-KECERDASAN.md). By hand: `npm run lab -- study --tf 4h`.
+- **The research lab.** `.github/workflows/lab.yml` diagnoses the signals every day, tries new ideas on past years every week, and studies new rules every month, on free GitHub runners. It starts once the file is on `main`; the first run can be started by hand under Actions. It writes to the branch `lab` and has no key to anything. A configuration that passes is only watched until you approve it on the Research page. GitHub switches schedules off after 60 days without activity in the repository. Details: [docs/SISTEM-KECERDASAN.md](docs/SISTEM-KECERDASAN.md). By hand: `npm run lab -- study --tf 4h`.
 - **Database changes.** The start command runs `npm run db:push`, which so far only adds tables and columns. Take a backup and review the change before deploying anything that removes or renames one.
 
 ## Limits

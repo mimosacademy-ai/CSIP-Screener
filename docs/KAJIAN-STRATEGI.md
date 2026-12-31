@@ -292,3 +292,40 @@ Hanya M15 mendapat mata daripada sejarah (paling banyak 8). Pada data sebelum te
 - Semakan "tetapan berjiran" pada H1 memakai 96 jiran. Selepas itu ia dihadkan kepada 12 supaya kajian M15 dapat siap. H1 gagal lapan daripada sembilan semakan, jadi keputusannya tidak bergantung pada perkara ini.
 - Penilai diuji pada 50 pasaran rekaan yang diketahui jawapannya. Pada 25 pasaran tanpa kelebihan, tiada calon diterima. Pada 25 pasaran yang kelebihannya sudah berakhir, tiada yang disahkan untung dan 2 (8%) mendapat `LOSES_LESS`, iaitu hanya layak diperhatikan.
 - Had: tiada buku pesanan, funding dianggarkan, dan panel agen tidak dikira. Kajian bulanan seterusnya akan melihat sebahagian tempoh yang sama, jadi syaratnya menjadi lebih ketat setiap kali. Bukan nasihat kewangan.
+
+## Kajian 8: setiap strategi sendirian, dan sepuluh idea (31 Disember 2026)
+
+Dua strategi baharu (`RSI_DIVERGENCE` dan `FVG_RETURN`) ditulis dengan peraturan tepat. Kemudian setiap satu daripada 14 strategi diuji sendirian, bersama sepuluh idea yang datang daripada punca rugi 90 hari terakhir. Data: Januari 2023 hingga 25 Jun 2026, 50 pair paling aktif setiap bulan, selepas kos 0.19%. Trade yang masih terbuka pada sempadan ditinggalkan.
+
+**Tiada satu pun daripada 52 ujian menunjukkan purata yang pasti melebihi sifar.** Peraturan semasa: M15 −0.086R, H1 −0.062R, H4 −0.030R.
+
+| Strategi sendirian | M15 | H1 | H4 |
+| --- | --- | --- | --- |
+| TREND | −0.086R (−0.105 hingga −0.067) | −0.049R (−0.086 hingga −0.011) | −0.033R (−0.109 hingga +0.043) |
+| BREAKOUT | −0.069R (−0.086 hingga −0.051) | −0.024R (−0.056 hingga +0.008) | −0.026R (−0.090 hingga +0.039) |
+| PULLBACK | −0.077R (−0.100 hingga −0.054) | −0.044R (−0.083 hingga −0.006) | −0.046R (−0.117 hingga +0.026) |
+| EARLY_REVERSAL | −0.091R (−0.109 hingga −0.074) | −0.052R (−0.085 hingga −0.019) | −0.045R (−0.107 hingga +0.017) |
+| STRUCTURE_SHIFT | −0.077R (−0.091 hingga −0.063) | −0.052R (−0.081 hingga −0.023) | −0.003R (−0.062 hingga +0.055) |
+| EMA_TREND | −0.062R (−0.081 hingga −0.044) | −0.027R (−0.071 hingga +0.017) | −0.026R (−0.105 hingga +0.054) |
+| MACD_SHIFT | −0.085R (−0.097 hingga −0.072) | −0.049R (−0.075 hingga −0.023) | −0.009R (−0.061 hingga +0.044) |
+| RSI_RECOVERY | −0.076R (−0.110 hingga −0.042) | −0.068R (−0.136 hingga −0.000) | −0.104R (−0.221 hingga +0.012) |
+| SR_REACTION | −0.092R (−0.106 hingga −0.078) | −0.054R (−0.080 hingga −0.028) | −0.033R (−0.081 hingga +0.016) |
+| VOLATILITY | −0.091R (−0.112 hingga −0.071) | −0.029R (−0.067 hingga +0.009) | −0.033R (−0.107 hingga +0.042) |
+| RETEST | −0.076R (−0.092 hingga −0.060) | −0.037R (−0.068 hingga −0.005) | −0.021R (−0.084 hingga +0.041) |
+| RANGE_FADE | −0.094R (−0.119 hingga −0.068) | −0.028R (−0.076 hingga +0.021) | −0.012R (−0.114 hingga +0.090) |
+| RSI_DIVERGENCE | −0.091R (−0.126 hingga −0.056) | −0.022R (−0.086 hingga +0.042) | −0.035R (−0.152 hingga +0.082) |
+| FVG_RETURN | −0.083R (−0.106 hingga −0.059) | −0.071R (−0.121 hingga −0.021) | −0.062R (−0.150 hingga +0.027) |
+
+Dalam kurungan ialah julat 95% bagi purata. Idea yang rugi kurang daripada peraturan semasa, dengan keyakinan yang dinaikkan mengikut bilangan ujian:
+
+| Timeframe | Perubahan | Purata | Peraturan semasa |
+| --- | --- | --- | --- |
+| M15 | Kos paling banyak 6% daripada risiko | −0.062R (127,732 trade) | −0.086R |
+| M15 | Hanya EMA_TREND | −0.062R (35,935) | −0.086R |
+| M15 | Stop sekurang-kurangnya 3 ATR | −0.075R (183,479) | −0.086R |
+| M15 | Tinggalkan pasangan strategi dan regime yang lemah | −0.079R (175,836) | −0.086R |
+| H1 | Stop sekurang-kurangnya 3 ATR | −0.048R (50,937) | −0.062R |
+
+- Semuanya masih rugi. Stop yang lebih luas mengurangkan beratnya kos, tetapi tidak menjadikan arah entry lebih tepat.
+- Tiada apa ditukar. Lima idea ini masuk sebagai calon dalam kajian bulanan seterusnya.
+- Larian pertama membenarkan trade sebelum sempadan ditutup oleh candle tempoh terkunci. Semakan bebas menemuinya. Semua 52 ujian diulang: tiada keputusan bertukar, dan perbezaan purata paling besar ialah 0.006R.

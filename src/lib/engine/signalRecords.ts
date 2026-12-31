@@ -13,7 +13,8 @@ export const SHOWS = ["all", "open", "won", "lost", "unfilled"] as const;
 export type RecordFilter = { tf: SignalTimeframe | null; show: (typeof SHOWS)[number]; symbol: string | null; before: [number, string] | null };
 export function readRecordFilter(q: URLSearchParams): RecordFilter {
   const symbol = (q.get("symbol") ?? "").toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 20), tf = q.get("tf"), cut = (q.get("before") ?? "").split("~");
-  return { tf: isSignalTimeframe(tf) ? tf : null, show: SHOWS.find((x) => x === q.get("show")) ?? "all", symbol: symbol || null, before: cut.length === 2 && Number.isFinite(Number(cut[0])) && cut[0] ? [Number(cut[0]), cut[1].slice(0, 80)] : null };
+  const at = Math.trunc(Number(cut[0])), id = (cut[1] ?? "").replace(/[^\x20-\x7e]/g, "").slice(0, 80);
+  return { tf: isSignalTimeframe(tf) ? tf : null, show: SHOWS.find((x) => x === q.get("show")) ?? "all", symbol: symbol || null, before: cut.length === 2 && cut[0] && at > 0 && at < 4e12 ? [at, id] : null };
 }
 
 const LOST_MS = 2 * 86_400_000;

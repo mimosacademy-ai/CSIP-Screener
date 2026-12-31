@@ -13,6 +13,8 @@ export type NewTask = { agent: CrewId; job: string; objective: string; periodMs:
 export const QUEUE = {
   /** A task may take this long. After it, somebody else may take it. */
   leaseMs: 5 * 60_000,
+  /** A little less than the lease. */
+  limitMs: 4 * 60_000,
   attempts: 3,
   /** Wait after the first and the second failure. */
   retryMs: [2 * 60_000, 10 * 60_000],
@@ -47,13 +49,17 @@ export async function perform(task: Task, work: (t: Task) => Promise<unknown>, n
   // Only the worker that holds the lease may write the end, so one that was given up on cannot overwrite its successor.
   const mine = and(eq(agentTasks.id, task.id), eq(agentTasks.status, "RUNNING"), eq(agentTasks.attempts, task.attempts));
   try {
-    const result = await track(task.agent as CrewId, task.objective, () => work(task));
+    // A task that hangs gives up before its lease ends, so that it never holds up the others.
+    let bell: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<never>((_, no) => { bell = setTimeout(() => no(new Error("It took too long")), QUEUE.limitMs); bell.unref?.(); });
+    const result = await track(task.agent as CrewId, task.objective, () => Promise.race([work(task), late])).finally(() => clearTimeout(bell));
     await db.update(agentTasks).set({ status: "DONE", result: result ?? {}, error: null, lockedUntil: null, finishedAt: new Date(now()), durationMs: now() - started }).where(mine);
     return "DONE";
   } catch (err) {
-    const error = (err as Error).message.slice(0, 500);
+    // The page shows this line. What a database says can hold a query and its values, so that stays in the log.
+    const full = (err as Error).message ?? "", error = /^Failed query|\bparams:/.test(full) ? "The database refused or did not answer" : full.split("\n")[0].slice(0, 200);
     const again = task.attempts < QUEUE.attempts;
-    log("warn", "agent-task", { job: task.job, attempt: task.attempts, error });
+    log("warn", "agent-task", { job: task.job, attempt: task.attempts, error: full.slice(0, 500) });
     await db.update(agentTasks).set({ status: again ? "QUEUED" : "FAILED", error, lockedUntil: null, nextAt: new Date(now() + (QUEUE.retryMs[task.attempts - 1] ?? 0)), finishedAt: again ? null : new Date(now()), durationMs: now() - started })
       .where(mine).catch((e: Error) => log("error", "agent-task-not-stored", { job: task.job, error: e.message.slice(0, 200) }));
     return again ? "QUEUED" : "FAILED";
