@@ -18,10 +18,13 @@ export function assertTestDatabase(): void {
     throw new Error("Refusing database-writing test while NODE_ENV=production.");
   }
 
-  const databaseName = decodeURIComponent(url.pathname.replace(/^\\//, ""));
+  const databaseName = decodeURIComponent(url.pathname.startsWith("/") ? url.pathname.slice(1) : url.pathname);
   const isSupabaseHost = url.hostname.endsWith(".supabase.co") || url.hostname.endsWith(".supabase.com");
   if (isSupabaseHost) {
-    const hostRef = /^db\\.([a-z0-9-]+)\\.supabase\\.co$/i.exec(url.hostname)?.[1];
+    const suffix = ".supabase.co";
+    const hostRef = url.hostname.startsWith("db.") && url.hostname.endsWith(suffix)
+      ? url.hostname.slice(3, -suffix.length)
+      : undefined;
     const configuredRef = process.env.SUPABASE_TEST_PROJECT_REF?.trim();
     const explicitlyAllowed =
       process.env.ALLOW_TEST_DB_NAME === "1" &&
