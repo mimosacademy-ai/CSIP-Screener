@@ -1,6 +1,7 @@
 import { Client } from "pg";
+import { databaseUrl } from "../src/db/url";
 
-const raw = process.env.APP_DATABASE_URL?.trim() || process.env.DATABASE_URL?.trim();
+const raw = databaseUrl();
 if (!raw) {
   console.error("[db-diagnostic] DATABASE_URL/APP_DATABASE_URL is not set");
   process.exit(1);
@@ -19,12 +20,15 @@ console.log("[db-diagnostic] target", JSON.stringify({
   hostname: parsed.hostname,
   port: parsed.port || "5432",
   usernamePrefix,
+  tlsMode: parsed.searchParams.get("sslmode") || "(driver default)",
+  libpqCompat: parsed.searchParams.get("uselibpqcompat") || "false",
 }));
 
 const client = new Client({ connectionString: raw, connectionTimeoutMillis: 12000 });
 try {
   await client.connect();
-  console.log("[db-diagnostic] PostgreSQL connection: PASS");
+  await client.query("select 1");
+  console.log("[db-diagnostic] PostgreSQL connection and SELECT 1: PASS");
 } catch (error) {
   const err = error as NodeJS.ErrnoException;
   const safeMessage = String(err.message || error)
