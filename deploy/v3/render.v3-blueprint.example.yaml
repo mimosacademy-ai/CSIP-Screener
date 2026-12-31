@@ -1,0 +1,83 @@
+# REVIEWED-ONLY V3 BLUEPRINT — NOT APPLIED TO PRODUCTION.
+# The live `render.yaml` at the repository root is unchanged. Do not deploy
+# this blueprint against the existing `confluence-signals` service or the
+# protected Supabase project `mimos-chief-of-staff`.
+#
+# Always-on 24/7 execution requires paid always-on plans. Render Free sleeps
+# after 15 minutes of inactivity and its free Postgres expires after 30 days.
+services:
+  - type: web
+    name: confluence-signals-v3
+    runtime: node
+    region: singapore
+    plan: standard
+    buildCommand: npm ci --include=dev && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: DISABLE_SCHEDULER
+        value: "1"   # scheduler runs in the dedicated scanner worker
+      - key: APP_PASSWORD
+        sync: false
+      - key: MCP_AUTH_TOKEN
+        sync: false
+      - key: DATABASE_URL
+        sync: false
+
+  - type: worker
+    name: csip-v3-scanner
+    runtime: node
+    region: singapore
+    plan: standard
+    buildCommand: npm ci --include=dev
+    startCommand: npx tsx scripts/v3-worker.mts
+    envVars:
+      - key: V3_WORKER_ROLE
+        value: scanner
+      - key: V3_WORKER_PORT
+        value: "3100"
+      - key: DISABLE_SCHEDULER
+        value: "0"
+      - key: DATABASE_URL
+        sync: false
+
+  - type: worker
+    name: csip-v3-monitor
+    runtime: node
+    region: singapore
+    plan: standard
+    buildCommand: npm ci --include=dev
+    startCommand: npx tsx scripts/v3-worker.mts
+    envVars:
+      - key: V3_WORKER_ROLE
+        value: monitor
+      - key: V3_WORKER_PORT
+        value: "3101"
+      - key: DISABLE_SCHEDULER
+        value: "1"
+      - key: DATABASE_URL
+        sync: false
+
+  - type: worker
+    name: csip-v3-maintenance
+    runtime: node
+    region: singapore
+    plan: standard
+    buildCommand: npm ci --include=dev
+    startCommand: npx tsx scripts/v3-worker.mts
+    envVars:
+      - key: V3_WORKER_ROLE
+        value: maintenance
+      - key: V3_WORKER_PORT
+        value: "3102"
+      - key: DISABLE_SCHEDULER
+        value: "1"
+      - key: DATABASE_URL
+        sync: false
+
+databases:
+  - name: confluence-db-v3
+    region: singapore
+    plan: standard
