@@ -39,3 +39,23 @@ export const finite = (v: unknown): number | null => {
   const n = v === null || v === undefined || v === "" ? NaN : Number(v);
   return Number.isFinite(n) ? n : null;
 };
+
+/**
+ * V3 multi-level book reader. Preserves full depth for execution impact
+ * modelling instead of collapsing the book to one 0.25% depth number.
+ */
+export function readBookLevels(bids: Level[], asks: Level[]) {
+  const bid = bids.length ? Math.max(...bids.map((l) => l[0])) : null;
+  const ask = asks.length ? Math.min(...asks.map((l) => l[0])) : null;
+  if (bid === null || ask === null || ask < bid) return null;
+  const mid = (bid + ask) / 2;
+  const toLevels = (rows: Level[]) => rows.map(([price, size]) => ({ price, size: price * size }));
+  return {
+    bid, ask, mid, spreadPct: spreadPct(bid, ask),
+    bids: toLevels(bids).sort((a, b) => b.price - a.price),
+    asks: toLevels(asks).sort((a, b) => a.price - b.price),
+    /** Notional within DEPTH_BAND on each side. */
+    bidDepthUsd: bids.filter(([p]) => Math.abs(p - mid) <= mid * DEPTH_BAND).reduce((a, [p, q]) => a + p * q, 0),
+    askDepthUsd: asks.filter(([p]) => Math.abs(p - mid) <= mid * DEPTH_BAND).reduce((a, [p, q]) => a + p * q, 0),
+  };
+}

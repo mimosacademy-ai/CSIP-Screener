@@ -1,6 +1,8 @@
 import { TF_MS, type Timeframe } from "@/lib/config";
 import type { ContractMarket } from "@/lib/markets";
 import type { MarketFlow } from "./flow";
+import type { VenuePin } from "@/lib/v3/types";
+import type { BookLevel } from "@/lib/v3/executionV3";
 
 export type Candle = {
   openTimeMs: number;
@@ -68,6 +70,23 @@ export type MarketProvider = {
   listSpreads?(): Promise<Map<string, number>>;
   /** Order book, funding and open interest right now. */
   getFlow?(symbol: string): Promise<MarketFlow>;
+
+  /* ---- Optional V3 microstructure capabilities (all optional for compatibility) ---- */
+
+  /** Immutable venue/contract identity for this provider. */
+  venuePin?(symbol: string, atMs: number): VenuePin;
+  /** Timestamped open-interest observations. Never infer direction from OI alone. */
+  getOpenInterestHistory?(args: { symbol: string; limit?: number }): Promise<Array<{ value: number; timestampMs: number }>>;
+  /** Native aggregate-trade aggressor sides. Returns null/undefined when unavailable. */
+  getAggressorFlow?(args: { symbol: string; limit?: number }): Promise<Array<{ timestampMs: number; takerBuyVolume: number; takerSellVolume: number }> | null>;
+  /** Multi-level L2 order book with an observation timestamp. */
+  getOrderBook?(args: { symbol: string; depth?: number }): Promise<{ bids: BookLevel[]; asks: BookLevel[]; observationMs: number | null } | null>;
+  /** Spot reference price with market type and observation timestamp. */
+  getSpotReference?(symbol: string): Promise<{ price: number; observationMs: number | null; marketType: "SPOT" } | null>;
+  /** Native liquidation stream summary. Returns null when the venue has no reliable feed. */
+  getLiquidations?(args: { symbol: string; limit?: number }): Promise<Array<{ timestampMs: number; longLiquidationUsd: number; shortLiquidationUsd: number; price?: number }> | null>;
+  /** Funding settlement interval for this venue, in milliseconds. */
+  fundingIntervalMs?: number;
 };
 
 export function providerError(message: string, opts?: { status?: number; blocked?: boolean }) {

@@ -13,6 +13,7 @@ import {
   type ExecutionCostQuote,
   type ExecutionSettings,
 } from "./execution";
+import type { FundingProjection } from "@/lib/v3/fundingV3";
 
 export type LiveCostInput = {
   exchange: string;
@@ -20,6 +21,10 @@ export type LiveCostInput = {
   atrPct?: number | null;
   /** Order-book spread as a percentage, measured at publication. */
   spreadPct?: number | null;
+  /** Optional V3 per-venue funding projection (never labelled as actual funding). */
+  fundingProjection?: FundingProjection;
+  /** Optional V3 dynamic entry/exit leg quotes. */
+  v3Legs?: { entryFeePct: number; exitFeePct: number; entrySlippagePct: number; exitSlippagePct: number };
 };
 
 const finite = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
@@ -64,11 +69,25 @@ export function makeLiveCostQuote(s: ExecutionSettings, input: LiveCostInput): E
     spreadPct,
     entrySpreadPct: spreadPct,
     exitSpreadPct: spreadPct,
-    fundingPct: s.fundingReservePct,
+    fundingPct: input.fundingProjection?.costPct ?? s.fundingReservePct,
     fundingSource: "ESTIMATED",
-    fundingComplete: false,
+    fundingComplete: input.fundingProjection ? input.fundingProjection.fallbackWindows === 0 && input.fundingProjection.expectedWindows > 0 : false,
+    ...(input.fundingProjection ? { estimatedFundingWindows: input.fundingProjection.fallbackWindows + input.fundingProjection.predictedWindows } : {}),
   });
-  return { ...quote, costBasis: "PUBLICATION_SNAPSHOT" };
+  const withV3 = input.v3Legs ? {
+    ...quote,
+    entryFeePct: input.v3Legs.entryFeePct,
+    exitFeePct: input.v3Legs.exitFeePct,
+    entrySlippagePct: input.v3Legs.entrySlippagePct,
+    exitSlippagePct: input.v3Legs.exitSlippagePct,
+    feePct: input.v3Legs.entryFeePct + input.v3Legs.exitFeePct,
+    slippagePct: input.v3Legs.entrySlippagePct + input.v3Legs.exitSlippagePct,
+  } : quote;
+  return {
+    ...withV3,
+    totalPct: withV3.feePct + withV3.slippagePct + withV3.fundingPct,
+    costBasis: "PUBLICATION_SNAPSHOT",
+  };
 }
 
 /** Settings captured in a snapshot, including execution overrides when present. */

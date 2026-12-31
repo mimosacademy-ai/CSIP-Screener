@@ -167,3 +167,25 @@ export function assessByRules(agent: AnalystId, snapshot: Snapshot, s: AppSettin
       return timeframes(view, snapshot.direction);
   }
 }
+
+/**
+ * V3 microstructure evidence for the analyst panel. Each entry names its
+ * independent evidence family; a missing or stale feed is reported as missing
+ * rather than given a neutral directional vote.
+ */
+export function v3MicrostructureEvidence(micro: import("@/lib/v3/types").MicrostructureFeatures | null | undefined): Array<{ family: string; side: number | null; detail: string; quality: string }> {
+  if (!micro) return [];
+  const read = (family: string, value: number | null, status: string, scale = 1) => ({
+    family,
+    side: value === null || status !== "OK" ? null : Math.max(-1, Math.min(1, value * scale)),
+    detail: value === null ? `${family}: feed unavailable (${status})` : `${family} reading ${value.toFixed(3)} (${status})`,
+    quality: status,
+  });
+  return [
+    read("DERIVATIVES_POSITIONING", micro.openInterest?.alignedChangePct ?? null, micro.openInterest?.observation.status ?? "UNSUPPORTED", 1 / 5),
+    read("AGGRESSOR_FLOW", micro.takerFlow?.imbalance ?? null, micro.takerFlow?.observation.status ?? "UNSUPPORTED"),
+    read("CVD", micro.cvd?.cvdSlope ?? null, micro.cvd?.observation.status ?? "UNSUPPORTED"),
+    read("FUNDING_BASIS", micro.basis?.percentageBasis ?? null, micro.basis?.observation.status ?? "UNSUPPORTED", 1 / 0.5),
+    read("LIQUIDATION_STRESS", micro.liquidations?.imbalance ?? null, micro.liquidations?.observation.status ?? "UNSUPPORTED"),
+  ];
+}

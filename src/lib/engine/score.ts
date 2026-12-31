@@ -9,6 +9,8 @@
 import type { AppSettings, Timeframe } from "@/lib/config";
 import type { FeatureReading } from "@/lib/indicators/features";
 import type { LegState } from "./confluence";
+import { scoreV3, type FamilyEvidence, type ScoreDecomposition } from "@/lib/v3/featureScore";
+import type { MicrostructureFeatures } from "@/lib/v3/types";
 
 export type FrameSide = { tf: Timeframe; side: number; trend: number };
 
@@ -25,7 +27,15 @@ export type FlowInput = {
 export const NO_FLOW: FlowInput = { spreadPct: null, imbalance: null, depthUsd: null, fundingRate: null, turnover24h: null };
 
 export type ScorePart = { key: string; label: string; weight: number; raw: number; weighted: number; detail: string };
-export type ScoreResult = { score: number; parts: ScorePart[]; missing: string[] };
+export type ScoreResult = {
+  score: number;
+  parts: ScorePart[];
+  missing: string[];
+  /** Optional V3 explainable decomposition; absent for legacy callers. */
+  v3?: ScoreDecomposition;
+  /** Optional quality penalty applied when V3 microstructure is stale/inconsistent. */
+  qualityPenaltyPct?: number;
+};
 
 export type ScoreInput = {
   leg: LegState;
@@ -38,12 +48,16 @@ export type ScoreInput = {
   atrOk: boolean;
   vmcOk: boolean;
   s: AppSettings;
+  /** Optional V3 microstructure; when supplied, stale/inconsistent data reduces the score. */
+  microstructure?: MicrostructureFeatures | null;
+  /** Optional V3 family evidence + regime for the explainable decomposition. */
+  v3?: { evidence: readonly FamilyEvidence[]; regime: ScoreDecomposition["regime"]; regimeDirection?: "BULL" | "BEAR" | "NEUTRAL" };
 };
 
 /** Each check gives a share of its part's points: true, false, a fraction, or null for "not supplied". */
 type Check = [name: string, points: number, got: boolean | number | null];
 
-export function scoreSetup({ leg, f, frames, flow, netRr, stopAtr, atrIdeal, atrOk, vmcOk, s }: ScoreInput): ScoreResult {
+export function scoreSetup({ leg, f, frames, flow, netRr, stopAtr, atrIdeal, atrOk, vmcOk, s, microstructure, v3 }: ScoreInput): ScoreResult {
   const sign = leg.direction === "LONG" ? 1 : -1;
   const missing: string[] = [];
   const parts: ScorePart[] = [];
@@ -105,5 +119,23 @@ export function scoreSetup({ leg, f, frames, flow, netRr, stopAtr, atrIdeal, atr
     ["narrow spread", 2, flow.spreadPct === null ? null : flow.spreadPct <= s.maxSpreadPct / 2 ? 1 : flow.spreadPct <= s.maxSpreadPct ? 0.5 : 0],
     ["deep book", 2, flow.depthUsd === null ? null : flow.depthUsd / (2 * s.risk.minDepthUsd)],
   ]);
-  return { score: Math.round(parts.reduce((a, p) => a + p.weighted, 0)), parts, missing };
+  let score = Math.round(parts.reduce((a, p) => a + p.weighted, 0));
+  let qualityPenaltyPct: number | undefined;
+  if (microstructure) {
+    // Stale or inconsistent microstructure must not be silently treated as
+    // neutral confirmation; discount the legacy score proportionally.
+    const bad = microstructure.quality.staleFamilies.length
+      + (["INCONSISTENT", "INVALID"].includes(microstructure.quality.worstStatus) ? 1 : 0);
+    qualityPenaltyPct = bad > 0 ? Math.min(50, bad * 15) : 0;
+    if (qualityPenaltyPct > 0) score = Math.round(score * (1 - qualityPenaltyPct / 100));
+  }
+  const decomposition = v3 ? scoreV3({
+    evidence: v3.evidence, regime: v3.regime, regimeDirection: v3.regimeDirection,
+    microstructure: microstructure ?? null,
+  }) : undefined;
+  return {
+    score, parts, missing,
+    ...(qualityPenaltyPct !== undefined ? { qualityPenaltyPct } : {}),
+    ...(decomposition ? { v3: decomposition } : {}),
+  };
 }
