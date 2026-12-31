@@ -54,6 +54,16 @@ Pelayan percuma tidur apabila tiada pelawat, jadi kajian berat tidak boleh dijal
 
 Keputusan kajian: `VALIDATED` (untung selepas kos), `LOSES_LESS` (lebih baik daripada peraturan semasa, belum untung), `REJECTED`, `INSUFFICIENT`, atau `KEEP_CURRENT` (tiada yang layak membuka tempoh terkunci).
 
+### Pemantauan aliran order
+
+Kajian sumber baharu (31 Disember 2026) menguji funding, basis, open interest, aliran order dan kedudukan trader. Hanya aliran order berpotensi, dan ia belum terbukti: ia lulus pada 2025 hingga 2026 dan pada 2020 hingga 2021, tetapi gagal pada pair ke-51 hingga ke-100.
+
+- `lab/flow.ts` merekod satu bakul sehari selepas kerja harian: long 10 pair yang paling banyak dibeli oleh taker selama tujuh hari, short 10 yang paling banyak dijual, dipegang tujuh hari. Kos 0.18% dan funding sebenar ditolak.
+- Ia di atas kertas sahaja. Ia tidak memberi signal, tidak mengubah ranking dan tidak dibaca oleh pelayan.
+- Hasilnya ada pada branch `lab`: `lab/FLOW.md` untuk dibaca, `lab/flow.json` untuk rekod penuh.
+- Penilaian dibuat sekali, selepas 364 bakul tamat. Syaratnya ialah purata melebihi sifar dengan keyakinan sekurang-kurangnya 95%. Peraturannya dikunci: menukar satu nombor bermakna rekod baharu.
+- Funding hanya diterbitkan selepas bulan berakhir, jadi hasil terbaharu bersifat sementara.
+
 ### Champion dan challenger
 
 - Setiap timeframe mempunyai konfigurasi sendiri: `M15.0`, `H1.0` dan `H4.0` ialah peraturan dalam kod. Calon yang lulus menjadi `M15.1` dan seterusnya, dan hanya diperhatikan.

@@ -75,7 +75,7 @@ async function file(cache: string, path: string, settled: boolean): Promise<Buff
   return b;
 }
 
-const monthOf = (ms: number) => new Date(ms).toISOString().slice(0, 7);
+export const monthOf = (ms: number) => new Date(ms).toISOString().slice(0, 7);
 const dayOf = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 export const monthStart = (m: string) => Date.parse(`${m}-01T00:00:00Z`);
 export const nextMonth = (m: string) => monthOf(monthStart(m) + 32 * DAY);
@@ -86,21 +86,33 @@ export function monthsBetween(fromMs: number, toMs: number): string[] {
 }
 
 /** Closed candles of a pair. Whole months where the archive has them, single days for the month still running. */
-export async function archiveCandles(cache: string, symbol: string, tf: string, fromMs: number, toMs: number): Promise<CandleLike[]> {
+export const archiveCandles = (cache: string, symbol: string, tf: string, fromMs: number, toMs: number): Promise<CandleLike[]> => archiveRows(cache, symbol, tf, fromMs, toMs, parseKlines);
+
+/** The same files, for a reader that needs other columns of them. */
+export async function archiveRows<R extends { openTimeMs: number }>(cache: string, symbol: string, tf: string, fromMs: number, toMs: number, parse: (csv: string) => R[]): Promise<R[]> {
   const parts = await inParallel(monthsBetween(fromMs, toMs), 8, async (m) => {
     const end = monthStart(nextMonth(m));
     const whole = await file(cache, `${ROOT}/monthly/klines/${symbol}/${tf}/${symbol}-${tf}-${m}.zip`, Date.now() - end > 10 * DAY);
-    if (whole) return parseKlines(unzipOne(whole).toString("latin1"));
+    if (whole) return parse(unzipOne(whole).toString("latin1"));
     if (Date.now() - end >= 10 * DAY) return [];
     const days: number[] = [];
     for (let d = Math.max(monthStart(m), Math.floor(fromMs / DAY) * DAY); d < Math.min(toMs, end, Date.now()); d += DAY) days.push(d);
     return (await inParallel(days, 8, async (d) => {
       const one = await file(cache, `${ROOT}/daily/klines/${symbol}/${tf}/${symbol}-${tf}-${dayOf(d)}.zip`, false);
-      return one ? parseKlines(unzipOne(one).toString("latin1")) : [];
+      return one ? parse(unzipOne(one).toString("latin1")) : [];
     })).flat();
   });
   const out = parts.flat();
   return out.filter((c) => c.openTimeMs >= fromMs && c.openTimeMs < toMs);
+}
+
+/** Funding paid in a month, or null while its file is not published. That happens after the month ends. */
+export async function archiveFunding(cache: string, symbol: string, month: string): Promise<Array<{ atMs: number; rate: number }> | null> {
+  const z = await file(cache, `${ROOT}/monthly/fundingRate/${symbol}/${symbol}-fundingRate-${month}.zip`, false);
+  if (!z) return null;
+  const rows = unzipOne(z).toString("latin1").split("\n").filter((l) => l && l.charCodeAt(0) <= 57).map((l) => l.split(",").map(Number));
+  if (rows.some((r) => !Number.isFinite(r[0]) || !Number.isFinite(r[2]))) throw new Error("a funding row makes no sense");
+  return rows.map((r) => ({ atMs: r[0], rate: r[2] }));
 }
 
 /** Runs of candles without a hole. A pair that was taken off and came back is not one series. */
