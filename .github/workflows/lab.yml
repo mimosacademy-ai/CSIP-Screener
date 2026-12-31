@@ -58,6 +58,10 @@ jobs:
           test -f results/lab/state.json || cp src/lib/lab/seed.json results/lab/state.json
       - name: Run
         run: npx tsx scripts/lab.mts "$JOB" --out results/lab --cache .lab-cache
+      # Paper record of one rule from the study of new signal sources. It must never stop the job above.
+      - name: Order flow watch
+        continue-on-error: true
+        run: npx tsx scripts/flow.mts --out results/lab --cache .lab-cache
       - name: Keep the results
         env:
           TOKEN: ${{ github.token }}
