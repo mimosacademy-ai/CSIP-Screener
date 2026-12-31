@@ -8,6 +8,7 @@ import { useEffect, useRef, useState } from "react";
 const MAIN = [
   ["/", "Signals"],
   ["/trade", "Trade"],
+  ["/paper", "Paper"],
   ["/performance", "Performance"],
   ["/intelligence", "Research"],
   ["/agents", "Agents"],

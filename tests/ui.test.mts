@@ -28,7 +28,7 @@ const { chromium } = createRequire(import.meta.url)("playwright") as { chromium:
 
 const BASE = process.env.BASE_URL ?? "http://localhost:3000";
 const SHOTS = process.env.SHOTS;
-const PAGES = ["/", "/trade", "/belajar", "/agents", "/intelligence", "/performance", "/learning", "/screener", "/backtest", "/history", "/system", "/settings", "/mcp", "/analysis/BTCUSDT"];
+const PAGES = ["/", "/trade", "/belajar", "/agents", "/intelligence", "/performance", "/paper", "/learning", "/screener", "/backtest", "/history", "/system", "/settings", "/mcp", "/analysis/BTCUSDT"];
 const WIDTHS = [375, 768, 1280];
 const httpCredentials = process.env.APP_PASSWORD ? { username: "test", password: process.env.APP_PASSWORD } : undefined;
 
@@ -122,7 +122,7 @@ const controls = WIDTHS.map(async (width) => {
   check(`${width}: the menu opens`, await page.isVisible('a[href="/settings"]'));
   await page.keyboard.press("Escape");
   check(`${width}: Escape closes it`, !(await page.isVisible('a[href="/settings"]')));
-  for (const href of ["/trade", "/screener", "/belajar", "/performance", "/history", "/agents", "/intelligence", "/learning", "/backtest", "/system", "/settings", "/mcp"]) {
+  for (const href of ["/trade", "/screener", "/belajar", "/paper", "/performance", "/history", "/agents", "/intelligence", "/learning", "/backtest", "/system", "/settings", "/mcp"]) {
     if (narrow || !(await page.isVisible(`.nav-panel a[href="${href}"]`))) await page.click(toggle);
     await page.click(`.nav-panel a[href="${href}"]`);
     await page.waitForSelector(`.nav-panel a[href="${href}"][aria-current="page"]`, { state: "attached", timeout: 10_000 }).catch(() => undefined);

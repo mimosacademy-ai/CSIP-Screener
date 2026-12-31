@@ -92,17 +92,19 @@ const PAIRS = [["strategy", "tf"], ["strategy", "regime"], ["regime", "tf"]] as 
 export type Row = { key: string } & Stats;
 
 /** Both kinds in one shape. A setup that is in both is counted once, as the published signal. */
-const all = (now: number) => sql`
+export const allSignals = (now: number) => sql`
   with s as (
     select signal_id as id, symbol, entry_tf as tf, direction, ${STRICT}::text as grade, ${STRICT}::text as strategy, coalesce(confirmed_at, detected_at) as at, exit_at as ended_at, entry_status as status,
       realized_r as r, tp1_hit_at is not null as tp1, false as late, false as lost, coalesce(entry_price, trigger_price) as entry, stop_loss as stop, exchange,
-      ${UNRECORDED}::text as regime, strategy_version as version, extract(epoch from exit_at - triggered_at) / 3600 as hours, null::jsonb as conditions
+      ${UNRECORDED}::text as regime, strategy_version as version, extract(epoch from exit_at - triggered_at) / 3600 as hours, null::jsonb as conditions,
+      trigger_price as planned, coalesce(triggered_at, case when realized_r is not null then coalesce(confirmed_at, detected_at) end) as filled_at, null::float8 as cost
     from signals
   ), o as (
     select id, symbol, tf, direction, grade, strategy, confirmed_at as at, closed_at as ended_at, status, r, tp_hit > 0 as tp1, late,
       closed_at is null and (plan->>'entryExpiresMs')::float8 + (plan->>'maxHoldMs')::float8 + ${LOST_MS} < ${now} as lost,
       coalesce((state->>'fill')::float8, (plan->>'entry')::float8) as entry, (plan->>'stop')::float8 as stop, exchange,
-      coalesce(regime, ${UNRECORDED}) as regime, coalesce(config_id, strategy_version) as version, ((state->>'closedMs')::float8 - (state->>'filledMs')::float8) / 3600000 as hours, context->'conditions' as conditions
+      coalesce(regime, ${UNRECORDED}) as regime, coalesce(config_id, strategy_version) as version, ((state->>'closedMs')::float8 - (state->>'filledMs')::float8) / 3600000 as hours, context->'conditions' as conditions,
+      (plan->>'entry')::float8 as planned, to_timestamp((state->>'filledMs')::float8 / 1000) as filled_at, cost_pct as cost
     from signal_ledger
   ), every as (
     select * from s union all
@@ -124,7 +126,7 @@ export const readFilter = (q: URLSearchParams): ResultFilter => ({
 async function read({ tf, days }: ResultFilter) {
   const now = Date.now();
   const where = sql`where at >= ${new Date(days ? now - days * 86_400_000 : 0).toISOString()}::timestamptz ${tf ? sql`and tf = ${tf}` : sql``}`;
-  const ask = async <T>(q: ReturnType<typeof sql>) => (await db.execute(sql`${all(now)} ${q}`)).rows as T[];
+  const ask = async <T>(q: ReturnType<typeof sql>) => (await db.execute(sql`${allSignals(now)} ${q}`)).rows as T[];
   const column = (d: string) => sql.identifier(d);
   // One pass over the table answers every split: the database adds up, and only the sums travel.
   const sets = sql.join([sql`()`, ...DIMENSIONS.map((d) => sql`(${column(d)})`), ...PAIRS.map(([a, b]) => sql`(${column(a)}, ${column(b)})`)], sql`, `);
