@@ -9,7 +9,7 @@ import { candles as candlesTable } from "@/db/schema";
 import { TF_MS, type Timeframe } from "@/lib/config";
 import { getProvider } from "@/lib/providers";
 import { sleep } from "@/lib/providers/http";
-import { type Candle } from "@/lib/providers/types";
+import { closedCandles, type Candle } from "@/lib/providers/types";
 import { combineRange } from "@/lib/stream/candleFeeds";
 import { streamedQuarter } from "@/lib/stream/candleStream";
 
@@ -71,9 +71,8 @@ export function quality(rows: Candle[], tf: Timeframe, now = Date.now()): { stal
   return { stale: !rows.length || rows[rows.length - 1].openTimeMs < latestClosedOpenTime(tf, now), gaps: countGaps(rows, tf) };
 }
 
-function dropUnclosed(rows: Candle[]): Candle[] {
-  const now = Date.now();
-  return rows.filter((c) => c.closeTimeMs <= now);
+function dropUnclosed(rows: Candle[], now = Date.now()): Candle[] {
+  return closedCandles(rows, now);
 }
 
 async function readDb(symbol: string, tf: Timeframe, limit: number, provider: string): Promise<Candle[]> {
@@ -346,7 +345,7 @@ export async function getHistoricalCandles(
     cursorEnd = oldest;
     if (remaining > 0) await sleep(20);
   }
-  const merged = dedupeMerge(collected).filter((c) => c.closeTimeMs <= endMs);
+  const merged = closedCandles(dedupeMerge(collected), endMs);
   if (persistToDb && merged.length) {
     for (let i = 0; i < merged.length; i += 800) {
       await persist(symbol, tf, merged.slice(i, i + 800), provider.id);

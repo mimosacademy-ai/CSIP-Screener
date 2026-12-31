@@ -25,11 +25,13 @@
  */
 import { TF_MS, type Timeframe } from "@/lib/config";
 import { finite, levels, readBook, spreadPct, type MarketFlow } from "./flow";
+import { createFundingPagination } from "./fundingPagination";
 import { marketOf, type ContractMarket } from "@/lib/markets";
 import { fetchJson, isPaused, pausedUntil, RateLimitedError, sleep } from "./http";
 import { parseKlineCsv, readZip, type CsvRow } from "./zip";
 import {
   type Candle,
+  type FundingRatePoint,
   type InstrumentInfo,
   type MarketProvider,
   type Ticker,
@@ -555,6 +557,56 @@ async function getFundingRate(symbol: string): Promise<number | null> {
   return finite((await fapiFetch<Premium>("/fapi/v1/premiumIndex", { symbol }, 6)).lastFundingRate);
 }
 
+/** Public settled funding history; no account key or order endpoint is involved. */
+async function getFundingHistory(args: { symbol: string; startMs?: number; endMs?: number; limit?: number }): Promise<FundingRatePoint[]> {
+  const wanted = Math.max(1, Math.floor(args.limit ?? 1000));
+  const originalStart = args.startMs;
+  const originalEnd = args.endMs ?? Date.now();
+  let cursorStart = originalStart;
+  let cursorEnd = originalEnd;
+  // Keep every distinct rate at a settlement. If two pages disagree, the
+  // coverage loader must see the conflict instead of the last row winning.
+  const pagination = createFundingPagination(wanted);
+  let ascending = true;
+  // A full API page is requested even when only a few unique rows are still
+  // needed: duplicate rows must not shrink the page and strand the cursor.
+  const pageLimit = 1000;
+  const maxPages = Math.min(200, Math.max(20, Math.ceil(wanted / pageLimit) * 4 + 10));
+  for (let page = 0; page < maxPages; page++) {
+    if (cursorStart !== undefined && cursorEnd !== undefined && cursorStart > cursorEnd) break;
+    const rows = await fapiFetch<Array<{ fundingTime: number; fundingRate: string }>>("/fapi/v1/fundingRate", {
+      symbol: args.symbol, startTime: cursorStart, endTime: cursorEnd, limit: pageLimit,
+    }, 4);
+    if (!rows.length) break;
+    const times = rows.flatMap((row) => Number.isFinite(Number(row.fundingTime)) ? [Number(row.fundingTime)] : []);
+    if (!times.length) break;
+    if (rows.length > 1) ascending = Number(rows[0].fundingTime) <= Number(rows[rows.length - 1].fundingTime);
+    const parsed = rows.flatMap((row) => {
+      const rate = Number(row.fundingRate);
+      const fundingTimeMs = Number(row.fundingTime);
+      return Number.isFinite(rate) && Number.isFinite(fundingTimeMs) &&
+        (originalStart === undefined || fundingTimeMs >= originalStart) && fundingTimeMs <= originalEnd
+        ? [{ fundingTimeMs, rate }] : [];
+    }).sort((a, b) => ascending ? a.fundingTimeMs - b.fundingTimeMs : b.fundingTimeMs - a.fundingTimeMs);
+    pagination.add(parsed, page);
+    if (pagination.stop(page, rows.length, pageLimit)) break;
+    const latest = Math.max(...times);
+    const oldest = Math.min(...times);
+    if (ascending) {
+      if (originalEnd !== undefined && latest >= originalEnd) break;
+      const next = latest + 1;
+      if (cursorStart !== undefined && next <= cursorStart) break;
+      cursorStart = next;
+    } else {
+      if (originalStart !== undefined && oldest <= originalStart) break;
+      const next = oldest - 1;
+      if (cursorEnd !== undefined && next >= cursorEnd) break;
+      cursorEnd = next;
+    }
+  }
+  return pagination.rows();
+}
+
 /** Futures endpoints only: the spot book is never used in its place. */
 async function getFlow(symbol: string): Promise<MarketFlow> {
   const [book, premium, oi] = await Promise.all([
@@ -580,6 +632,7 @@ export const binanceProvider: MarketProvider = {
   listTickers,
   getKlines,
   getFundingRate,
+  getFundingHistory,
   listSpreads,
   getFlow,
 };

@@ -11,6 +11,8 @@ export type Candle = {
   close: number;
   volume: number; // base-asset volume
   turnover: number; // quote (USDT) volume
+  /** True when the exchange returned a still-forming bar. Never include in indicators/replay. */
+  inProgress?: boolean;
 };
 
 export type InstrumentInfo = {
@@ -38,6 +40,8 @@ export type Ticker = {
   ts: number;
 };
 
+export type FundingRatePoint = { fundingTimeMs: number; rate: number };
+
 export type MarketProvider = {
   id: string;
   label: string;
@@ -55,6 +59,11 @@ export type MarketProvider = {
   }): Promise<Candle[]>;
   /** Last settled funding rate as a fraction, where the exchange offers it. */
   getFundingRate?(symbol: string): Promise<number | null>;
+  /**
+   * Optional public funding history. Rates are fractions, as returned by the
+   * exchange. This is data only: it never creates, signs, or sends an order.
+   */
+  getFundingHistory?(args: { symbol: string; startMs?: number; endMs?: number; limit?: number }): Promise<FundingRatePoint[]>;
   /** Bid-ask spread of every pair, in percent of the middle price. */
   listSpreads?(): Promise<Map<string, number>>;
   /** Order book, funding and open interest right now. */
@@ -111,4 +120,9 @@ export function validateCandles(raw: Candle[], tf: Timeframe): Candle[] {
     lastOpen = c.openTimeMs;
   }
   return out;
+}
+
+/** Drop exchange bars whose close is still in the future, including partial bars. */
+export function closedCandles<T extends Candle>(candles: T[], atMs = Date.now()): T[] {
+  return candles.filter((c) => !c.inProgress && c.closeTimeMs <= atMs);
 }

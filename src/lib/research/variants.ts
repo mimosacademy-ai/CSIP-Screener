@@ -5,8 +5,9 @@
 import { type AppSettings, type Timeframe, TF_MS } from "@/lib/config";
 import { chanceDraws, type ChanceDraws } from "@/lib/engine/chance";
 import { buildSeries, HTF_CONFIRMATION, readLeg, type StrategySeries } from "@/lib/engine/confluence";
+import { makeReplayCost } from "@/lib/engine/costing";
 import { htfLookup, replay } from "@/lib/engine/replay";
-import { newTrade, roundTripCostPct, stepTrade, type TradePlan } from "@/lib/engine/trade";
+import { newTrade, stepTradeWithOrdering, type TradePlan } from "@/lib/engine/trade";
 import { INDICATORS, type IndicatorSet } from "@/lib/indicators/adapters";
 import { type CandleLike, isNum } from "@/lib/indicators/core";
 import { featureSeries } from "@/lib/indicators/features";
@@ -87,8 +88,8 @@ const STOP_BARS = 10;
 /** Trades of one combination: it acts on the first candle on which all its parts agree, one position at a time. */
 export function runCombo(b: Bench, combo: Combo, s: AppSettings, fromMs = 0, shifts?: number[]): VariantRun {
   const need = bits(combo);
-  const cost = roundTripCostPct(s);
   const { candles, series } = b;
+  const costFor = makeReplayCost({ settings: s, candles, atr: series.atr, symbol: b.symbol });
   const trades: T[] = [];
   const setups: Array<{ index: number; plan: TradePlan }> = [];
   let busy = -1;
@@ -103,7 +104,13 @@ export function runCombo(b: Bench, combo: Combo, s: AppSettings, fromMs = 0, shi
       let j = i;
       while (st.phase !== "CLOSED" && j + 1 < candles.length) {
         const c = candles[++j];
-        st = stepTrade(plan, st, { openMs: c.openTimeMs, closeMs: c.closeTimeMs, open: c.open, high: c.high, low: c.low, close: c.close }, cost);
+        st = stepTradeWithOrdering(
+          plan,
+          st,
+          { openMs: c.openTimeMs, closeMs: c.closeTimeMs, open: c.open, high: c.high, low: c.low, close: c.close },
+          (bar, state) => costFor(plan, bar, state, i),
+          "STOP_FIRST",
+        );
       }
       busy = j;
       setups.push({ index: i, plan });
@@ -113,7 +120,11 @@ export function runCombo(b: Bench, combo: Combo, s: AppSettings, fromMs = 0, shi
       break;
     }
   }
-  return { trades, signals: setups.length, chance: shifts ? chanceDraws(candles, series.atr, setups, fromMs, s, shifts) : null };
+  return {
+    trades,
+    signals: setups.length,
+    chance: shifts ? chanceDraws(candles, series.atr, setups, fromMs, s, shifts, (plan, bar, state, signalIndex) => costFor(plan, bar, state, signalIndex)) : null,
+  };
 }
 
 /** Stop beyond the extreme of the last ten candles, in the limits of the live rules; the rest as the live rules have it. */
@@ -135,6 +146,7 @@ function commonPlan(candles: CandleLike[], i: number, atr: number, sign: 1 | -1,
 /** The complete live rules, exactly as the scanner runs them. */
 export function runRules(symbol: string, tf: Timeframe, candles: CandleLike[], htf: Frames, s: AppSettings, fromMs = 0, shifts?: number[], ready?: Pick<Bench, "series" | "regimes">): VariantRun {
   const series = ready?.series ?? buildSeries(candles, s);
+  const costFor = makeReplayCost({ settings: s, candles, atr: series.atr, symbol });
   const run = replay({ symbol, tf, candles, htf, settings: s, fromMs, noChance: true, series });
   const regimes = ready?.regimes ?? regimePath(series).path;
   const index = new Map(candles.map((c, i) => [c.closeTimeMs + 1, i]));
@@ -144,7 +156,7 @@ export function runRules(symbol: string, tf: Timeframe, candles: CandleLike[], h
     trades: run.trades.map((t) => ({
       symbol, long: t.direction === "LONG", at: t.signalMs, exit: t.exitMs, r: t.r, risk: (Math.abs(t.entry - t.stop) / t.entry) * 100, hold: t.holdBars, regime: regimes[at(t.signalMs)], score: t.score,
     })),
-    chance: shifts ? chanceDraws(candles, series.atr, run.setups.map((x) => ({ index: at(x.plan.confirmedMs), plan: x.plan })), fromMs, s, shifts) : null,
+    chance: shifts ? chanceDraws(candles, series.atr, run.setups.map((x) => ({ index: at(x.plan.confirmedMs), plan: x.plan })), fromMs, s, shifts, (plan, bar, state, signalIndex) => costFor(plan, bar, state, signalIndex)) : null,
   };
 }
 

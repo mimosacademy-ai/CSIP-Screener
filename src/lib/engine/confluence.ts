@@ -22,6 +22,7 @@ import { type CandleLike, isNum } from "@/lib/indicators/core";
 import { featureSeries, readFeatures, type FeatureReading, type FeatureSeries } from "@/lib/indicators/features";
 import { NO_FLOW, scoreSetup, type FlowInput, type ScorePart } from "./score";
 import { netRiskReward, roundTripCostPct, type TradePlan } from "./trade";
+import { makeLiveCostQuote } from "./liveCosting";
 
 /** Frames whose EMA200 side must agree with a signal on the given frame. */
 export const HTF_CONFIRMATION: Record<Timeframe, Timeframe[]> = {
@@ -211,7 +212,7 @@ export function fmtPrice(v: number | null | undefined): string {
 }
 
 /** `context` holds every higher frame for the score; `htf` only those a signal must agree with. */
-export function evaluateConfluence(leg: LegState, tf: Timeframe, htf: HtfSide[], s: AppSettings, flow: FlowInput = NO_FLOW, context: HtfSide[] = htf): ConfluenceResult {
+export function evaluateConfluence(leg: LegState, tf: Timeframe, htf: HtfSide[], s: AppSettings, flow: FlowInput = NO_FLOW, context: HtfSide[] = htf, exchange?: string): ConfluenceResult {
   const long = leg.direction === "LONG";
   const sign = long ? 1 : -1;
   const side = long ? "above" : "below";
@@ -295,7 +296,14 @@ export function evaluateConfluence(leg: LegState, tf: Timeframe, htf: HtfSide[],
   }
   const risk = stop === null ? NaN : Math.abs(entry - stop);
   const tp = s.tpR.map((m) => entry + sign * risk * m) as [number, number, number];
-  const netRr = stop === null ? null : netRiskReward(entry, stop, tp[2], roundTripCostPct(s));
+  // Historical replay deliberately passes NO_FLOW and keeps its historical cost
+  // path. A real exchange flow supplies the publication-time execution context.
+  const marketFlow = flow && ("bid" in flow || "ask" in flow || "exchange" in flow);
+  const liveExchange = exchange ?? ("exchange" in flow && typeof flow.exchange === "string" ? flow.exchange : "");
+  const costPct = marketFlow
+    ? makeLiveCostQuote(s, { exchange: liveExchange, atrPct: leg.atrPct, spreadPct: flow.spreadPct }).totalPct
+    : roundTripCostPct(s);
+  const netRr = stop === null ? null : netRiskReward(entry, stop, tp[2], costPct);
   const stopOk = stopAtr !== null && stopAtr <= s.maxStopAtrMultiple && (stop as number) > 0 && tp[2] > 0;
   gate("Stop distance", stopOk, stopAtr === null ? "No setup to size yet" : `${stopAtr.toFixed(2)} ATR, limit ${s.maxStopAtrMultiple}`);
   const rrOk = netRr !== null && netRr >= s.minRiskReward;

@@ -12,12 +12,14 @@ import { countGaps, quality } from "../src/lib/engine/candles";
 import { canMove, LIFECYCLE, statesOf, TERMINAL, validityOf } from "../src/lib/engine/lifecycle";
 import type { MtfResult } from "../src/lib/engine/mtf";
 import { paperResult } from "../src/lib/engine/paper";
+import { makeLiveCostQuote } from "../src/lib/engine/liveCosting";
 import { applyPresetToSettings } from "../src/lib/engine/presets";
 import type { ReplayTrade } from "../src/lib/engine/replay";
 import { newTrade, roundTripCostPct, stepTrade } from "../src/lib/engine/trade";
 import { chanceLower, patternStats, patternsOf, suggest, type ReviewedTrade } from "../src/lib/learning/patterns";
 import { answersOf, tenQuestions, evaluateOutcome, kindOf } from "../src/lib/learning/review";
-import { judgeForward, judgeHistory } from "../src/lib/learning/validate";
+import { judgeHistory } from "../src/lib/learning/validate";
+import { FORWARD_GATE_DAYS, FORWARD_GATE_TRADES, forwardGateChecks, forwardGateProblem, type ForwardGateEvidence } from "../src/lib/learning/forwardGate";
 import { checkParams, moveProblem, STAGES, withVersion } from "../src/lib/learning/versions";
 import type { Candle } from "../src/lib/providers/types";
 import { mcpProblem } from "../src/app/api/mcp/route";
@@ -179,6 +181,17 @@ console.log("Debate and decision");
   check("one firm objection means waiting", verdict(clash) === "WAIT_FOR_CONFIRMATION");
   check("two mean the watchlist", verdict(clash.map((a, i) => (i === 1 ? mk(a.agent, "SHORT", 70) : a))) === "WATCHLIST");
   check("a rejection for execution means the watchlist", verdict(agree.map((a, i) => (i === 3 ? mk(a.agent, "REJECT", 90) : a))) === "WATCHLIST");
+  const regimeSnapshot = (regime: string, atrRank: number | null) => snapshot(1, {
+    frames: { ...snapshot().frames, "1h": { ...frame(1), regime, features: { ...frame(1).features, atrRank } } },
+  });
+  for (const [label, snap] of [
+    ["high volatility anomaly", regimeSnapshot("HIGH_VOLATILITY_ANOMALY", 0.97)],
+    ["unavailable market regime", regimeSnapshot("UNKNOWN", null)],
+  ] as const) {
+    const assessments = ANALYSTS.map((a) => a === "MARKET" ? assessByRules(a, snap, s) : mk(a, "LONG", 100));
+    const market = assessments.find((a) => a.agent === "MARKET");
+    check(`a fixed ${label} veto cannot be overruled by agreeing analysts`, market?.stance === "REJECT" && decide(snap, assessments, decideRisk(snap, account, s), s).decision === "WATCHLIST", market);
+  }
   check("no support is not an approval", verdict(ANALYSTS.map((a) => mk(a, "NEUTRAL", 40))) === "WAIT_FOR_CONFIRMATION");
   const fail = (score: number, n: number) => snapshot(1, { setup: { ...snapshot().setup, score, gates: Array.from({ length: n }, (_, i) => ({ name: `G${i}`, pass: false, reason: "no" })) } });
   check("a missing condition is never approved", verdict(agree, fail(95, 1)) === "WAIT_FOR_CONFIRMATION" && verdict(agree, fail(65, 3)) === "WATCHLIST" && verdict(agree, fail(40, 3)) === "REJECTED");
@@ -212,6 +225,9 @@ console.log("Paper results");
   check("net is the result in R times the risk", near(p.net, 60), p);
   check("gross less every cost is net", near(p.gross - p.fees - p.slippage - p.funding, p.net), p);
   check("the costs match the model", near(p.fees, (4000 * 2 * s.feeRatePct) / 100) && near(p.slippage, (4000 * 2 * s.slippagePct) / 100));
+  const liveQuote = makeLiveCostQuote(s, { exchange: "OKX", atrPct: 1, spreadPct: 0.2 });
+  const withQuote = paperResult(100, 99, 40, 1.5, s, liveQuote);
+  check("paper results retain every publication quote component", near(withQuote.fees, (4000 * liveQuote.feePct) / 100) && near(withQuote.slippage, (4000 * liveQuote.slippagePct) / 100) && near(withQuote.funding, (4000 * liveQuote.fundingPct) / 100) && near(withQuote.gross - withQuote.fees - withQuote.slippage - withQuote.funding, withQuote.net), withQuote);
 }
 
 console.log("Reviews");
@@ -265,7 +281,15 @@ console.log("Strategy versions");
   check("one that needs its exact value fails", failedOf(judge(better, base)).includes("Neighbouring values"));
   check("one that needs low costs fails", failedOf(judge(better, better, base)).includes("Costs 50% higher"));
   check("few unseen trades are not enough", failedOf(judge(better.slice(0, 145))).includes("Enough unseen trades"));
-  check("the paper test needs enough trades and a gain", judgeForward(base, better.slice(0, 5), 0, 20).checks.some((c) => !c.pass) && judgeForward(base, better, 0, 20).checks.every((c) => c.pass));
+  const evidence = (days = FORWARD_GATE_DAYS, trades = FORWARD_GATE_TRADES, candidateR = 0.5, baselineR = 0): ForwardGateEvidence => ({
+    versionId: "v7.1", baselineId: "v7", sinceMs: Date.now() - days * DAY, elapsedDays: days,
+    candidate: Array.from({ length: trades }, (_, i) => ({ signalMs: i + 1, exitMs: i + 2, r: candidateR, costComplete: true })),
+    baseline: Array.from({ length: trades }, (_, i) => ({ signalMs: i + 1, exitMs: i + 2, r: baselineR, costComplete: true })),
+  });
+  check("the locked forward gate needs 60 days and 100 complete paper trades", forwardGateProblem(evidence()) === null && forwardGateProblem(evidence(FORWARD_GATE_DAYS - 1))?.includes("Forward paper window") === true && forwardGateProblem(evidence(FORWARD_GATE_DAYS, FORWARD_GATE_TRADES - 1))?.includes("Closed post-proposal paper trades") === true);
+  check("missing paper costs cannot qualify", forwardGateChecks({ ...evidence(), candidate: [{ signalMs: 1, exitMs: 2, r: 1, costComplete: false }] }).find((c) => c.name === "Paper cost provenance")?.pass === false);
+  check("a positive paper result must also beat its baseline", forwardGateProblem({ ...evidence(), baseline: evidence().candidate.map((t) => ({ ...t, r: 1 })) })?.includes("Paper result") === true);
+  check("every forward check is reported", forwardGateChecks(evidence()).every((c) => c.pass) && forwardGateChecks(evidence(0, 0)).some((c) => !c.pass));
 }
 
 console.log("Scores and access");

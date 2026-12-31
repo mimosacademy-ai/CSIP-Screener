@@ -11,7 +11,8 @@ import { type ContractMarket, marketOf } from "@/lib/markets";
 import { finite, type MarketFlow, readBook, spreadPct } from "./flow";
 import { fetchJson } from "./http";
 import { decimalsIn, type KlineArgs, readBack } from "./paging";
-import { type Candle, type InstrumentInfo, type MarketProvider, providerError, type Ticker } from "./types";
+import { createFundingPagination } from "./fundingPagination";
+import { type Candle, type FundingRatePoint, type InstrumentInfo, type MarketProvider, providerError, type Ticker } from "./types";
 
 const HOST = process.env.GATE_API_HOST ?? "https://api.gateio.ws";
 
@@ -110,6 +111,50 @@ async function getKlines(args: KlineArgs): Promise<Candle[]> {
 
 const ticker = async (symbol: string) => (await call<RawTicker[]>("tickers", { contract: toGateContract(symbol) }))[0];
 
+type RawFundingHistory = { t: number; r: string };
+
+/**
+ * Gate returns newest-first rows. Its from bound is inclusive and its to bound
+ * is exclusive, both in Unix seconds; move the exclusive cursor older by page.
+ */
+async function getFundingHistory(args: { symbol: string; startMs?: number; endMs?: number; limit?: number }): Promise<FundingRatePoint[]> {
+  const wanted = Math.max(1, Math.floor(args.limit ?? 1000));
+  const startMs = args.startMs;
+  const endMs = args.endMs ?? Date.now();
+  const pagination = createFundingPagination(wanted);
+  const pageLimit = 1000;
+  const maxPages = Math.min(200, Math.max(20, Math.ceil(wanted / pageLimit) * 4 + 10));
+  const from = startMs === undefined ? undefined : Math.floor(startMs / 1000);
+  // Gate's to is exclusive, so +1 includes a settlement exactly at endMs.
+  let to = Math.floor(endMs / 1000) + 1;
+  for (let page = 0; page < maxPages; page++) {
+    if (from !== undefined && from >= to) break;
+    const raw = await call<RawFundingHistory[]>("funding_rate", {
+      contract: toGateContract(args.symbol), from, to, limit: pageLimit,
+    });
+    if (!Array.isArray(raw)) throw providerError("Gate funding history: invalid response");
+    if (!raw.length) break;
+    const times = raw.flatMap((row) => Number.isFinite(Number(row.t)) ? [Number(row.t)] : []);
+    if (!times.length) break;
+    const valid: FundingRatePoint[] = [];
+    for (const row of raw) {
+      const fundingTimeMs = Number(row.t) * 1000;
+      const rate = Number(row.r);
+      if (!Number.isFinite(fundingTimeMs) || !Number.isFinite(rate)) continue;
+      if ((startMs !== undefined && fundingTimeMs < startMs) || fundingTimeMs > endMs) continue;
+      valid.push({ fundingTimeMs, rate });
+    }
+    pagination.add(valid, page);
+    if (pagination.stop(page, raw.length, pageLimit)) break;
+    const oldest = Math.min(...times);
+    if ((from !== undefined && oldest <= from) || oldest >= to) break;
+    // Gate's upper bound is exclusive. Moving it to the oldest row advances
+    // without repeating that row; duplicate records within a page remain visible.
+    to = oldest < to ? oldest : oldest - 1;
+  }
+  return pagination.rows();
+}
+
 async function getFlow(symbol: string): Promise<MarketFlow> {
   type Row = { p: string; s: number | string };
   const [size, book, t] = await Promise.all([sizeOf(symbol), call<{ asks: Row[]; bids: Row[]; current: number }>("order_book", { contract: toGateContract(symbol), limit: 100 }), ticker(symbol)]);
@@ -128,6 +173,6 @@ export async function probeGate(): Promise<void> {
 
 export const gateProvider: MarketProvider = {
   id: "GATE", label: "Gate V4 (USDT perpetuals)", exchange: "GATE", reachable: true,
-  listInstruments, listTickers, getKlines, listSpreads, getFlow,
+  listInstruments, listTickers, getKlines, getFundingHistory, listSpreads, getFlow,
   getFundingRate: async (symbol) => finite((await ticker(symbol))?.funding_rate),
 };

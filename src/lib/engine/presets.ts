@@ -6,7 +6,7 @@ import { eq, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { tradingPresets } from "@/db/schema";
 import { log } from "@/lib/health";
-import { DEFAULT_SETTINGS, isPresetId, isSignalTimeframe, PRESET_FOR, PRESETS, type PresetConfig, type PresetId, SIGNAL_TIMEFRAMES, type Timeframe } from "@/lib/config";
+import { DEFAULT_SETTINGS, isActiveSignalTimeframe, isPresetId, isSignalTimeframe, PRESET_FOR, PRESETS, PRODUCTION_SIGNAL_TIMEFRAMES, SIGNAL_TIMEFRAMES, type PresetConfig, type PresetId, type Timeframe } from "@/lib/config";
 
 const BUILTIN_IDS: PresetId[] = ["scalper", "intraday", "swing"];
 
@@ -49,11 +49,25 @@ export function presetForTimeframe(tf: Timeframe): { id: PresetId | "custom"; co
 }
 
 /** Applies a preset to the effective engine settings (weights, tolerance, expiry, RR). */
-export function applyPresetToSettings(preset: PresetConfig, settings: typeof DEFAULT_SETTINGS): typeof DEFAULT_SETTINGS {
+export function applyPresetToSettings(
+  preset: PresetConfig,
+  settings: typeof DEFAULT_SETTINGS,
+  options: { research?: boolean } = {},
+): typeof DEFAULT_SETTINGS {
+  const research = options.research === true;
+  const preferredTimeframe = research || isActiveSignalTimeframe(preset.preferredTimeframe)
+    ? preset.preferredTimeframe
+    : isActiveSignalTimeframe(settings.preferredTimeframe)
+      ? settings.preferredTimeframe
+      : DEFAULT_SETTINGS.preferredTimeframe;
   return {
     ...settings,
-    preferredTimeframe: preset.preferredTimeframe,
-    signalTimeframes: [...SIGNAL_TIMEFRAMES],
+    preferredTimeframe,
+    // A preset is not permission to add M15 to production scanning. Research
+    // callers explicitly opt into the complete preset vocabulary instead.
+    signalTimeframes: research
+      ? preset.signalTimeframes.filter(isSignalTimeframe)
+      : [...PRODUCTION_SIGNAL_TIMEFRAMES],
     opportunities: { ...settings.opportunities, ...preset.opportunities },
     minScore: preset.minScore,
     minRiskReward: preset.minRiskReward,
@@ -74,22 +88,26 @@ export function applyPresetToSettings(preset: PresetConfig, settings: typeof DEF
  * Stored settings with a preset and the active strategy version applied: what the scanner and backtest use.
  * With a timeframe it is that timeframe's own preset; without one, the preset chosen for the pages that show a single set of rules.
  */
-export async function getEffectiveSettings(tf?: Timeframe): Promise<typeof DEFAULT_SETTINGS> {
+export async function getEffectiveSettings(tf?: Timeframe, options: { research?: boolean } = {}): Promise<typeof DEFAULT_SETTINGS> {
   const { getSettings } = await import("@/lib/settings");
   const { activeVersion, withVersion } = await import("@/lib/learning/versions");
   const [base, preset, version] = await Promise.all([getSettings(), loadActivePreset(), activeVersion()]);
-  return withVersion(applyPresetToSettings(tf ? presetForTimeframe(tf).config : preset, base), version.id, version.params);
+  return withVersion(applyPresetToSettings(tf ? presetForTimeframe(tf).config : preset, base, options), version.id, version.params);
 }
 
 /** `settings` are those of the strict strategy; `signals` are those of the graded signals, with the configuration the operator approved for them. */
 export type FrameRules = Record<string, { presetId: PresetId | "custom"; preset: PresetConfig; settings: typeof DEFAULT_SETTINGS; signals: { settings: typeof DEFAULT_SETTINGS; configId: string } }>;
 /** The rules of every timeframe that finds signals, all read at the same moment. */
-export async function rulesByTimeframe(): Promise<FrameRules> {
+export async function rulesByTimeframe(options: { production?: boolean } = {}): Promise<FrameRules> {
   const rules: FrameRules = {};
   const { runningConfigs, signalSettings } = await import("@/lib/lab/registry");
   const running = await runningConfigs();
-  for (const tf of SIGNAL_TIMEFRAMES) {
-    const settings = await getEffectiveSettings(tf);
+  // The scanner asks for production frames explicitly. The default registry
+  // retains M15 so stored research configurations remain readable and can be
+  // followed by the lab; it never makes M15 a production scan frame.
+  const frames = options.production ? PRODUCTION_SIGNAL_TIMEFRAMES : SIGNAL_TIMEFRAMES;
+  for (const tf of frames) {
+    const settings = await getEffectiveSettings(tf, { research: !options.production && tf === "15m" });
     const { id, config } = presetForTimeframe(tf);
     rules[tf] = { presetId: id, preset: config, settings, signals: { settings: signalSettings(settings, running[tf]), configId: running[tf].id } };
   }
@@ -163,8 +181,8 @@ export async function setActivePreset(id: PresetId | "custom", config?: Partial<
   try {
     const { saveSettings } = await import("@/lib/settings");
     await saveSettings({
-      preferredTimeframe: next.preferredTimeframe,
-      signalTimeframes: next.signalTimeframes,
+      ...(isActiveSignalTimeframe(next.preferredTimeframe) ? { preferredTimeframe: next.preferredTimeframe } : {}),
+      signalTimeframes: [...PRODUCTION_SIGNAL_TIMEFRAMES],
       minScore: next.minScore,
       minRiskReward: next.minRiskReward,
       slAtrBuffer: next.slAtrBuffer,

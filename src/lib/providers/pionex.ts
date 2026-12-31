@@ -10,8 +10,9 @@
  */
 import { TF_MS, type Timeframe } from "@/lib/config";
 import { finite, levels, readBook, spreadPct, type MarketFlow } from "./flow";
+import { createFundingPagination } from "./fundingPagination";
 import { fetchJson } from "./http";
-import { type Candle, type InstrumentInfo, type MarketProvider, type Ticker, providerError, validateCandles } from "./types";
+import { type Candle, type FundingRatePoint, type InstrumentInfo, type MarketProvider, type Ticker, providerError, validateCandles } from "./types";
 
 const HOST = process.env.PIONEX_API_HOST ?? "https://api.pionex.com";
 const PAGE = 500;
@@ -131,6 +132,40 @@ async function getFundingRate(symbol: string): Promise<number | null> {
   return Number.isFinite(rate) ? rate : null;
 }
 
+/** Pionex pages backwards with endTime; startMs is applied locally. */
+async function getFundingHistory(args: { symbol: string; startMs?: number; endMs?: number; limit?: number }): Promise<FundingRatePoint[]> {
+  const wanted = Math.max(1, Math.floor(args.limit ?? 500));
+  const originalStart = args.startMs;
+  const originalEnd = args.endMs ?? Date.now();
+  let endTime = originalEnd;
+  const pagination = createFundingPagination(wanted);
+  const pageLimit = 500;
+  const maxPages = Math.min(200, Math.max(20, Math.ceil(wanted / pageLimit) * 4 + 10));
+  for (let page = 0; page < maxPages; page++) {
+    const res = await call<{ rates: Array<{ fundingRate: string; fundingTime: number }> }>("/api/v1/market/fundingRates", {
+      symbol: toPionexSymbol(args.symbol), endTime, limit: pageLimit,
+    });
+    if (!res.result) throw providerError(`Pionex funding history: ${res.code} ${res.message}`);
+    const raw = res.data?.rates ?? [];
+    if (!raw.length) break;
+    const times = raw.flatMap((row) => Number.isFinite(Number(row.fundingTime)) ? [Number(row.fundingTime)] : []);
+    if (!times.length) break;
+    const rows = raw.flatMap((row) => {
+      const rate = Number(row.fundingRate);
+      const fundingTimeMs = Number(row.fundingTime);
+      return Number.isFinite(rate) && Number.isFinite(fundingTimeMs) &&
+        (originalStart === undefined || fundingTimeMs >= originalStart) && fundingTimeMs <= originalEnd
+        ? [{ fundingTimeMs, rate }] : [];
+    }).sort((a, b) => b.fundingTimeMs - a.fundingTimeMs);
+    pagination.add(rows, page);
+    if (pagination.stop(page, raw.length, pageLimit)) break;
+    const oldest = Math.min(...times);
+    if (oldest >= endTime || (originalStart !== undefined && oldest <= originalStart)) break;
+    endTime = oldest - 1;
+  }
+  return pagination.rows();
+}
+
 type RawBook = { bids: Array<[string, string]>; asks: Array<[string, string]>; updateTime?: number };
 
 async function listSpreads(): Promise<Map<string, number>> {
@@ -179,6 +214,7 @@ export const pionexProvider: MarketProvider = {
   listTickers,
   getKlines,
   getFundingRate,
+  getFundingHistory,
   listSpreads,
   getFlow,
 };

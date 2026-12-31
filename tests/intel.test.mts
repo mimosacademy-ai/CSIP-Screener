@@ -1,6 +1,6 @@
 /** The intelligence layer without a database: regimes, quality, exposure, statistics, judging, the search space and the roles. */
 import "./env.mts";
-import { DEFAULT_SETTINGS, PRESETS, SIGNAL_TIMEFRAMES, type AppSettings } from "../src/lib/config";
+import { DEFAULT_SETTINGS, PRESETS, PRODUCTION_SIGNAL_TIMEFRAMES, SIGNAL_TIMEFRAMES, type AppSettings } from "../src/lib/config";
 import { applyPresetToSettings, presetForTimeframe } from "../src/lib/engine/presets";
 import { buildSeries } from "../src/lib/engine/confluence";
 import type { CandleLike } from "../src/lib/indicators/core";
@@ -10,6 +10,7 @@ import { beat, CREW, crewOf, emit, LOAD, on, orchestra, ROUTES, serverLoad, sett
 import { performanceOf, type Closed } from "../src/lib/intel/performance";
 import { qualityOf, type QualityInput } from "../src/lib/intel/quality";
 import { rawRegime, regimePath, REGIMES } from "../src/lib/intel/regime";
+import { regimeOf } from "../src/lib/engine/regime";
 import { rollbackReasons } from "../src/lib/intel/rollback";
 import { choose, judge, rank } from "../src/lib/research/judge";
 import { regimeProfiles } from "../src/lib/research/adaptive";
@@ -67,6 +68,8 @@ section("Market regime");
   check("a steep slope in order is a strong trend", rawRegime(f({ slopeAtr: 1.5 })) === "STRONG_BULL" && rawRegime(f({ ema20: 1, ema50: 2, ema200: 3, emaStack: -1, slopeAtr: -1.5 } as Partial<FeatureReading>)) === "STRONG_BEAR");
   check("without a trend volatility decides", rawRegime(f({ slopeAtr: 0, atrRank: 0.97 })) === "HIGH_VOLATILITY" && rawRegime(f({ slopeAtr: 0, atrRank: 0.05 })) === "LOW_VOLATILITY");
   check("too few candles are uncertain", rawRegime(f({ ema200: null })) === "UNCERTAIN");
+  check("a missing volatility rank never becomes calm ranging", rawRegime(f({ slopeAtr: 0, atrRank: null })) === "UNCERTAIN" && regimeOf(f({ emaStack: 0, slopeAtr: 0, atrRank: null })) === "UNKNOWN" && regimeOf(null) === "UNKNOWN");
+  check("a confirmed trend does not depend on an unavailable volatility rank", rawRegime(f({ slopeAtr: 1.5, atrRank: null })) === "STRONG_BULL" && regimeOf(f({ slopeAtr: 1.5, atrRank: null })) === "TRENDING_BULL");
   check("the last reading explains itself", (whole.last?.evidence.length ?? 0) >= 3 && (whole.last?.confidence ?? -1) >= 0 && (whole.last?.confidence ?? 101) <= 100);
   const b = breadthOf([{ regime: "STRONG_BULL", emaSide: 1 }, { regime: "WEAK_BULL", emaSide: 1 }, { regime: "RANGING", emaSide: -1 }, { regime: "WEAK_BEAR", emaSide: -1 }]);
   check("breadth counts both sides", b.charts === 4 && b.bullPct === 50 && b.bearPct === 25 && b.aboveEmaPct === 50, b);
@@ -219,15 +222,16 @@ section("Settings of research");
   check("it is off unless someone turns it on", DEFAULT_SETTINGS.research.enabled === false);
 }
 
-section("Three timeframes at once");
+section("Production H1/H4 and research M15");
 {
-  const rules = Object.fromEntries(SIGNAL_TIMEFRAMES.map((tf) => [tf, { ...presetForTimeframe(tf), settings: applyPresetToSettings(presetForTimeframe(tf).config, s) }]));
-  check("M15, H1 and H4 each have a preset of their own", Object.entries(rules).map(([tf, r]) => `${tf} ${r.id}`).join() === "15m scalper,1h intraday,4h swing");
-  check("each is written for its own timeframe and finds signals there only", SIGNAL_TIMEFRAMES.every((tf) => rules[tf].config.preferredTimeframe === tf && rules[tf].config.signalTimeframes.join() === tf));
-  check("whichever preset is chosen, all three are scanned", Object.values(PRESETS).every((p) => applyPresetToSettings(p, s).signalTimeframes.join() === "15m,1h,4h"));
-  const own = SIGNAL_TIMEFRAMES.map((tf) => rules[tf].settings);
-  check("volatility limits, entry window in hours and reward differ", new Set(own.map((x) => x.maxAtrPctOfPrice)).size === 3 && new Set(own.map((x) => x.minRiskReward)).size === 3 && new Set(own.map((x, i) => x.entryExpiryCandles * [0.25, 1, 4][i])).size === 3);
-  check("H1 opportunities have the wider stop that held up in the study, the others the default", own.map((x) => x.opportunities.minStopAtr).join() === "1.5,2,1.5");
+  const rules = Object.fromEntries(PRODUCTION_SIGNAL_TIMEFRAMES.map((tf) => [tf, { ...presetForTimeframe(tf), settings: applyPresetToSettings(presetForTimeframe(tf).config, s) }]));
+  check("production H1 and H4 each have a preset of their own", PRODUCTION_SIGNAL_TIMEFRAMES.join() === "1h,4h" && Object.entries(rules).map(([tf, r]) => `${tf} ${r.id}`).join() === "1h intraday,4h swing");
+  check("each production preset is written for its own timeframe", PRODUCTION_SIGNAL_TIMEFRAMES.every((tf) => rules[tf].config.preferredTimeframe === tf && rules[tf].config.signalTimeframes.join() === tf));
+  check("normal preset application keeps production at H1/H4", Object.values(PRESETS).every((p) => applyPresetToSettings(p, s).signalTimeframes.join() === "1h,4h"));
+  check("explicit research can still use the M15 Scalper preset", applyPresetToSettings(PRESETS.scalper, s, { research: true }).signalTimeframes.join() === "15m" && PRESETS.scalper.preferredTimeframe === "15m");
+  const own = PRODUCTION_SIGNAL_TIMEFRAMES.map((tf) => rules[tf].settings);
+  check("volatility limits, entry window in hours and reward differ", new Set(own.map((x) => x.maxAtrPctOfPrice)).size === 2 && new Set(own.map((x) => x.minRiskReward)).size === 2 && new Set(own.map((x, i) => x.entryExpiryCandles * [1, 4][i])).size === 2);
+  check("H1 opportunities have the wider stop that held up in the study, H4 keeps the default", own.map((x) => x.opportunities.minStopAtr).join() === "2,1.5");
   check("risk limits are the same for all", new Set(own.map((x) => JSON.stringify(x.risk))).size === 1);
 }
 

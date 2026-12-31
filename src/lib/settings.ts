@@ -1,7 +1,7 @@
 import { and, eq, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { appSettings, tradingPresets } from "@/db/schema";
-import { DEFAULT_SETTINGS, SETTINGS_REVISION, type AppSettings } from "./config";
+import { DEFAULT_SETTINGS, isActiveSignalTimeframe, SETTINGS_REVISION, type AppSettings } from "./config";
 
 const SETTINGS_KEY = "platform";
 
@@ -41,25 +41,38 @@ export function regrade(old: AppSettings): AppSettings {
   return A === 75 && B === 66 && C === 58 ? { ...old, opportunities: { ...old.opportunities, grades: DEFAULT_SETTINGS.opportunities.grades } } : old;
 }
 
+/** Revision 5 makes H1/H4 the production default without hiding an explicit M15 research choice. */
+export function timeframePolicy(old: AppSettings): AppSettings {
+  const d = DEFAULT_SETTINGS;
+  const active = old.signalTimeframes.filter(isActiveSignalTimeframe);
+  return {
+    ...old,
+    preferredTimeframe: old.preferredTimeframe === "1h" || old.preferredTimeframe === "4h" ? old.preferredTimeframe : d.preferredTimeframe,
+    signalTimeframes: active.length ? active : [...d.signalTimeframes],
+    backtestEntryTf: old.backtestEntryTf === "1h" || old.backtestEntryTf === "4h" ? old.backtestEntryTf : d.backtestEntryTf,
+    research: { ...old.research, allowM15: old.research.allowM15 === true },
+  };
+}
+
 async function upgradeStored(old: AppSettings, revision: number): Promise<AppSettings> {
-  const value = { ...regrade(revision < 3 ? widen(old) : old), revision: SETTINGS_REVISION };
+  const value = timeframePolicy({ ...regrade(revision < 3 ? widen(old) : old), revision: SETTINGS_REVISION });
   await db.update(appSettings).set({ value, updatedAt: new Date() }).where(eq(appSettings.key, SETTINGS_KEY));
   return value;
 }
 
 /**
  * Moves an installation from before the agent panel to its market and mode: Binance
- * first with failover, 150 pairs, M15. Runs once; later choices made on the settings
- * page are kept. A Custom preset stays selected.
+ * first with failover, 150 pairs, and H1/H4 production signals. Runs once; later
+ * choices made on the settings page are kept. A Custom preset stays selected.
  */
 async function upgrade(old: AppSettings): Promise<AppSettings> {
   const d = DEFAULT_SETTINGS;
-  const value = {
+  const value = timeframePolicy({
     ...regrade(old),
     universeSize: d.universeSize, maxPairsPerScan: d.maxPairsPerScan, minTurnover24hUsd: d.minTurnover24hUsd,
     preferredTimeframe: d.preferredTimeframe, signalTimeframes: d.signalTimeframes, minScore: d.minScore, minRiskReward: d.minRiskReward, backtestEntryTf: d.backtestEntryTf,
     revision: SETTINGS_REVISION,
-  };
+  });
   await db.transaction(async (tx) => {
     await tx.update(appSettings).set({ value, updatedAt: new Date() }).where(eq(appSettings.key, SETTINGS_KEY));
     const [custom] = await tx.select({ id: tradingPresets.id }).from(tradingPresets).where(and(eq(tradingPresets.id, "custom"), eq(tradingPresets.active, true)));
@@ -90,7 +103,7 @@ export async function getSettings(): Promise<AppSettings> {
 
 export async function saveSettings(patch: unknown): Promise<AppSettings> {
   const current = await getSettings();
-  const next = { ...deepMerge(current, patch), revision: SETTINGS_REVISION };
+  const next = timeframePolicy({ ...deepMerge(current, patch), revision: SETTINGS_REVISION });
   await db
     .insert(appSettings)
     .values({ key: SETTINGS_KEY, value: next as unknown as Record<string, unknown> })

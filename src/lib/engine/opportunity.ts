@@ -17,6 +17,8 @@ import { buildSeries, emaSideAt, ENTRY_FRAME, HTF_CONTEXT, type HtfSide, type St
 import { type FunnelStep, htfLookup, type ReplayResult, type ReplayTrade } from "./replay";
 import { conditionsAt, type MarketCondition } from "@/lib/intel/conditions";
 import { type MarketRegime, regimePath } from "@/lib/intel/regime";
+import { regimePolicy as policyForRegime, type RegimePolicy } from "@/lib/regimes";
+import { familyOf, type Family } from "@/lib/lab/space";
 import { regimeOf } from "./regime";
 import { FEATURES, featureSeries, readFeatures } from "@/lib/indicators/features";
 import { grossRiskReward, levelProblem, netRiskReward, newTrade, roundTripCostPct, stepTrade, type PriceBar, type TradePlan, type TradeState } from "./trade";
@@ -338,9 +340,18 @@ export function assess(s: StrategySeries, i: number, direction: Direction, strat
   };
 }
 
-export type FollowedOpportunity = Opportunity & { index: number; state: TradeState; regime: MarketRegime; conditions: MarketCondition[]; readings: Readings };
+export type FollowedOpportunity = Opportunity & { index: number; state: TradeState; regime: MarketRegime; regimePolicy?: RegimePolicy; conditions: MarketCondition[]; readings: Readings };
 export type OpportunityInput = { tf: Timeframe; candles: CandleLike[]; htf: Partial<Record<Timeframe, CandleLike[]>>; settings: AppSettings; fromMs?: number; series?: StrategySeries; /** Readings of the frames around it, when they are computed already. */ lookups?: Partial<Record<Timeframe, ReturnType<typeof htfLookup>>>; regimes?: MarketRegime[] };
-export type OpportunityRun = { list: FollowedOpportunity[]; refused: Record<Refusal | "Cooldown", number>; fired: number; /** Kept from starting by the configuration. */ unsuited: number; watching: Array<Opportunity & { regime: MarketRegime }> };
+export type OpportunityRun = { list: FollowedOpportunity[]; refused: Record<Refusal | "Cooldown", number>; fired: number; /** Kept from starting by the configuration. */ unsuited: number; watching: Array<Opportunity & { regime: MarketRegime; regimePolicy?: RegimePolicy }> };
+
+const TREND_FAMILIES = new Set<Family>(["TREND_FOLLOWING", "PULLBACK", "MOMENTUM_BREAKOUT", "BREAKOUT_RETEST", "SMC_ENTRY"]);
+/** Quant rules decide eligibility; the anomaly flag remains for the separate volatility-veto review. */
+function regimeEligible(strategy: OpportunityStrategy, regime: MarketRegime): boolean {
+  const policy = policyForRegime(regime);
+  if (policy.failClosed) return false;
+  if (policy.regime === "RANGING_CHOP" && TREND_FAMILIES.has(familyOf(strategy) as Family)) return false;
+  return true;
+}
 
 const round = (v: number | null | undefined) => (v == null || !Number.isFinite(v) ? null : Number(v.toPrecision(5)));
 /** The indicator values of the signal candle, kept with the signal so that its result can be explained later without computing anything again. */
@@ -390,7 +401,13 @@ export function findOpportunities({ tf, candles, htf, settings: s, fromMs = 0, s
       const all = detect(series, i, direction, s);
       if (!all.length) continue;
       run.fired++;
-      const strategies = o.skip.length ? all.filter((x) => !skipped(o.skip, x, regimes[i], direction)) : all;
+      // Data adequacy is a refusal, not an unsuited regime. Check it before
+      // the regime policy can discard every strategy on a short history.
+      if (i + 1 < s.confluence.emaWarmupBars || !isNum(series.atr[i]) || !(series.atr[i] > 0) || !isNum(series.ema[i])) {
+        run.refused.Data++;
+        continue;
+      }
+      const strategies = all.filter((x) => regimeEligible(x, regimes[i]) && (!o.skip.length || !skipped(o.skip, x, regimes[i], direction)));
       if (!strategies.length) {
         run.unsuited++;
         continue;
@@ -413,16 +430,16 @@ export function findOpportunities({ tf, candles, htf, settings: s, fromMs = 0, s
       }
       // While it waits or runs there is no second one on the same side; after it ends, a short pause.
       freeFrom[direction] = state.phase === "CLOSED" ? Math.max(j, i + o.cooldownCandles) : candles.length;
-      run.list.push({ ...found, index: i, state, regime: regimes[i], conditions: conditionsAt(series, i), readings: readingsAt(series, i) });
+      run.list.push({ ...found, index: i, state, regime: regimes[i], regimePolicy: policyForRegime(regimes[i]), conditions: conditionsAt(series, i), readings: readingsAt(series, i) });
     }
   }
   const last = candles.length - 1;
   if (last >= 2) for (const direction of ["LONG", "SHORT"] as const) {
     if (freeFrom[direction] > last) continue;
     const next = forming(series, last, direction, s);
-    if (!next || skipped(o.skip, next.strategy, regimes[last], direction)) continue;
+    if (!next || !regimeEligible(next.strategy, regimes[last]) || skipped(o.skip, next.strategy, regimes[last], direction)) continue;
     const found = assess(series, last, direction, [next.strategy], tf, context(last), s, next.trigger, entryAt(last));
-    if (typeof found !== "string") run.watching.push({ ...found, regime: regimes[last] });
+    if (typeof found !== "string") run.watching.push({ ...found, regime: regimes[last], regimePolicy: policyForRegime(regimes[last]) });
   }
   return run;
 }

@@ -14,7 +14,7 @@ type Act = (body: Record<string, unknown>, done: string) => Promise<void>;
 
 const ACTIONS: Record<string, Array<{ action: string; label: string; done: string; confirm?: string }>> = {
   PROPOSED: [{ action: "validate", label: "Test on history", done: "The test has started. It takes a few minutes." }],
-  BACKTESTED: [{ action: "forward", label: "Test on new candles", done: "The test on candles since the proposal has started." }],
+  BACKTESTED: [{ action: "forward", label: "Check paper evidence", done: "The stored post-proposal paper trades were checked. Replay cannot qualify." }],
   PAPER_VALIDATED: [{ action: "approve", label: "Approve", done: "Approved. It is not running yet." }],
   APPROVED: [{ action: "activate", label: "Run this version", done: "This version now runs.", confirm: "New signals will use this version from the next scan. Continue?" }],
 };
@@ -196,7 +196,7 @@ function ProposalCard({ p, locked, testing, act }: { p: Proposal; locked: boolea
 }
 
 function Run({ r }: { r: Proposal["runs"][number] }) {
-  const title = r.kind === "HISTORY" ? "Test on history" : "Test on new candles";
+  const title = r.kind === "HISTORY" ? "Test on history" : "Forward paper evidence";
   if (r.status === "RUNNING") return <p className="pending">{title}: {r.progress}% done.</p>;
   if (r.status === "FAILED") return <p className="bear">{title} could not finish: {r.error}</p>;
   const res = r.result as (HistoryResult | ForwardResult) & { checks: Array<{ name: string; pass: boolean; detail: string }> };

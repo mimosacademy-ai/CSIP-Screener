@@ -127,7 +127,7 @@ console.log("Markets, settings and records");
 check("coins", ["BTCUSDT", "AVAXUSDT", "TRXUSDT", "SPXUSDT", "SNXUSDT", "1000XUSDT", "0GUSDT", "PEPEUSDT"].every((x) => marketOf(x) === "crypto"));
 check("shares, share funds and revised contracts", ["AAPLXUSDT", "QQQXUSDT", "MUXUSDT", "SNDKXV1USDT", "8SNDKXUSDT", "OPENAIUSDT"].every((x) => marketOf(x) === "stock"));
 check("commodities", ["XAUUSDT", "WTIUSDT", "BRENTOILUSDT", "XAGUSDT"].every((x) => marketOf(x) === "commodity"));
-check("defaults: crypto only, signals on three timeframes, two per side, trailing 3 ATR", s.markets.crypto && !s.markets.stock && !s.markets.commodity && s.signalTimeframes.join() === "15m,1h,4h" && s.maxOpenPerSide === 2 && s.trailAtr === 3);
+check("defaults: crypto only, H1/H4 production signals, M15 research opt-in, two per side, trailing 3 ATR", s.markets.crypto && !s.markets.stock && !s.markets.commodity && s.signalTimeframes.join() === "1h,4h" && s.research.allowM15 === false && s.maxOpenPerSide === 2 && s.trailAtr === 3);
 check("at least one market must stay on", sanitizeSettingsPatch({ markets: { crypto: false, stock: false, commodity: false } }).rejected.length === 1);
 check("the new settings are accepted and bounded", JSON.stringify(sanitizeSettingsPatch({ trailAtr: 99, maxOpenPerSide: 3.4 })) === JSON.stringify({ patch: { trailAtr: 20, maxOpenPerSide: 3 }, rejected: [] }));
 check("scans count as stopped only after the limit", !isStale(0, 15 * 60_000, 15) && isStale(0, 15 * 60_000 + 1, 15) && !isStale(null, 1e12, 15) && !isStale(0, 1e12, 0));
@@ -328,6 +328,21 @@ console.log("Comparison with chance");
   check("averages skip empty draws and ties count as as good", c.averages.join() === "-1,0.5,2" && near(c.mean, 0.5) && near(c.asGood, 2 / 3), c);
   check("pairs add up", JSON.stringify(mergeDraws([a, a])) === JSON.stringify({ sums: [2, -4, 0, 8], counts: [4, 4, 0, 4] }));
   check("a pair without draws means no comparison", mergeDraws([a, null]) === null && mergeDraws([]) === null && compareWithChance(1, null) === null);
+}
+
+console.log("Chance cost provenance");
+{
+  const at = (i: number, open: number, high: number, low: number, close: number): CandleLike => ({
+    openTimeMs: i * HOUR, closeTimeMs: (i + 1) * HOUR - 1, open, high, low, close, volume: 1,
+  });
+  const candles = [at(0, 100, 101, 99, 100), at(1, 100, 102, 99, 101), at(2, 101, 105, 100, 102), at(3, 102, 103, 89, 100), at(4, 100, 101, 99, 100)];
+  const zeroPlan: TradePlan = { ...plan, confirmedMs: HOUR, entryExpiresMs: 10 * HOUR, maxHoldMs: 10 * HOUR };
+  const seen: number[] = [];
+  const zero = chanceDraws(candles, [1, 2, 3, 4, 5], [{ index: 0, plan: zeroPlan }], 0, s, [0], (_p, _b, _state, signalIndex) => {
+    seen.push(signalIndex);
+    return { totalPct: signalIndex === 0 ? 0.2 : 50 } as never;
+  });
+  check("zero shift keeps the signal candle for the whole trade", seen.join() === "0" && zero.counts[0] === 1 && near(zero.sums[0], -1.02), { seen, zero });
 }
 
 /* ---------- screener ---------- */

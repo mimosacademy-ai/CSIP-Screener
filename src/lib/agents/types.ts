@@ -2,10 +2,12 @@
 import type { AppSettings, Direction, Timeframe } from "@/lib/config";
 import type { Gate } from "@/lib/engine/confluence";
 import type { Regime } from "@/lib/engine/regime";
+import type { BtcCorrelationGuard } from "@/lib/engine/btc";
 import type { ScorePart } from "@/lib/engine/score";
 import type { FeatureReading } from "@/lib/indicators/features";
 import type { RegimeState } from "@/lib/intel/regime";
 import type { MarketFlow } from "@/lib/providers/flow";
+import type { ExecutionConfig, ExecutionCostQuote } from "@/lib/engine/execution";
 
 export const AGENTS = ["MARKET", "TECHNICAL", "SMART_MONEY", "ORDER_FLOW", "TIMEFRAMES", "RISK", "STRATEGIST", "LEARNING"] as const;
 export type AgentId = (typeof AGENTS)[number];
@@ -84,13 +86,21 @@ export type Snapshot = {
   basis?: {
     parameters: Pick<AppSettings, "smc" | "vuManChu" | "macd" | "asi" | "emaPeriod" | "atrPeriod" | "confluence" | "scoreWeights" | "minScore" | "minRiskReward">;
     exits: Pick<AppSettings, "tpR" | "trailAtr" | "maxHoldBars" | "entryExpiryCandles" | "entryToleranceAtr" | "slAtrBuffer">;
-    costs: Pick<AppSettings, "feeRatePct" | "slippagePct" | "fundingReservePct">;
+    costs: Pick<AppSettings, "feeRatePct" | "slippagePct" | "fundingReservePct"> & {
+      execution?: ExecutionConfig;
+      /** Exact quote used for risk sizing and live paper monitoring. */
+      quote?: ExecutionCostQuote;
+      /** A funding mode that cannot be reconstructed from this snapshot. */
+      error?: string;
+    };
     /** Exchange each timeframe's candles came from. */
     sources: Record<string, string>;
     regime: RegimeState | null;
   };
   /** Reasons this data cannot support a signal. Empty when it can. */
   problems: string[];
+  /** Closed-candle BTC guard inputs and decision, when this check was run. */
+  btcGuard?: BtcCorrelationGuard;
 };
 
 export type Evidence = { field: string; value: string | number | boolean | null; meaning: string; supports: Stance };

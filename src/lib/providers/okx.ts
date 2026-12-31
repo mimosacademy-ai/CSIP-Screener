@@ -10,7 +10,8 @@ import { type ContractMarket, marketOf } from "@/lib/markets";
 import { finite, type MarketFlow, readBook, spreadPct } from "./flow";
 import { fetchJson } from "./http";
 import { decimalsIn, type KlineArgs, readBack } from "./paging";
-import { type Candle, type InstrumentInfo, type MarketProvider, providerError, type Ticker } from "./types";
+import { createFundingPagination } from "./fundingPagination";
+import { type Candle, type FundingRatePoint, type InstrumentInfo, type MarketProvider, providerError, type Ticker } from "./types";
 
 const HOST = process.env.OKX_API_HOST ?? "https://www.okx.com";
 // Daily bars open at midnight in UTC+8 unless the UTC ones are asked for.
@@ -102,7 +103,57 @@ async function getKlines(args: KlineArgs): Promise<Candle[]> {
 }
 
 async function getFundingRate(symbol: string): Promise<number | null> {
-  return finite((await call<{ fundingRate: string }>("/api/v5/public/funding-rate", { instId: toOkxInstId(symbol) }))[0]?.fundingRate);
+  const row = (await call<{
+    fundingRate?: string;
+    realizedRate?: string;
+    settFundingRate?: string;
+    settState?: string;
+  }>("/api/v5/public/funding-rate", { instId: toOkxInstId(symbol) }))[0];
+  // `fundingRate` is the current/predicted rate. Only an explicitly realized
+  // or settled value is suitable for historical/paper cost accounting.
+  return finite(row?.settState === "settled" ? row.settFundingRate ?? row.realizedRate : row?.realizedRate);
+}
+
+type RawFundingHistory = { fundingTime: string; realizedRate?: string };
+
+/**
+ * OKX returns newest-first history and `after` is an exclusive older-than
+ * cursor. `realizedRate`, not the predicted `fundingRate`, is the settled cost.
+ */
+async function getFundingHistory(args: { symbol: string; startMs?: number; endMs?: number; limit?: number }): Promise<FundingRatePoint[]> {
+  const wanted = Math.max(1, Math.floor(args.limit ?? 1000));
+  const startMs = args.startMs;
+  const endMs = args.endMs ?? Date.now();
+  const pagination = createFundingPagination(wanted);
+  const pageLimit = 400;
+  const maxPages = Math.min(200, Math.max(20, Math.ceil(wanted / pageLimit) * 4 + 10));
+  // OKX's after parameter excludes the requested timestamp. +1 includes an
+  // settlement exactly at endMs; subsequent pages use the oldest time itself.
+  let after = Math.floor(endMs) + 1;
+  for (let page = 0; page < maxPages; page++) {
+    const raw = await call<RawFundingHistory>("/api/v5/public/funding-rate-history", {
+      instId: toOkxInstId(args.symbol), after, limit: pageLimit,
+    });
+    if (!raw.length) break;
+    const times = raw.flatMap((row) => Number.isFinite(Number(row.fundingTime)) ? [Number(row.fundingTime)] : []);
+    if (!times.length) break;
+    const valid: FundingRatePoint[] = [];
+    for (const row of raw) {
+      const fundingTimeMs = Number(row.fundingTime);
+      const rate = Number(row.realizedRate);
+      if (!Number.isFinite(fundingTimeMs) || !Number.isFinite(rate)) continue;
+      if ((startMs !== undefined && fundingTimeMs < startMs) || fundingTimeMs > endMs) continue;
+      valid.push({ fundingTimeMs, rate });
+    }
+    pagination.add(valid, page);
+    // A full page can end at the requested distinct-row limit. Keep reading
+    // until the boundary is passed so a conflicting duplicate is not lost.
+    if (pagination.stop(page, raw.length, pageLimit)) break;
+    const oldest = Math.min(...times);
+    if ((startMs !== undefined && oldest <= startMs) || oldest >= after) break;
+    after = oldest;
+  }
+  return pagination.rows();
 }
 
 async function getFlow(symbol: string): Promise<MarketFlow> {
@@ -132,5 +183,5 @@ export async function probeOkx(): Promise<void> {
 
 export const okxProvider: MarketProvider = {
   id: "OKX", label: "OKX V5 (USDT linear perpetual swaps)", exchange: "OKX", reachable: true,
-  listInstruments, listTickers, getKlines, getFundingRate, listSpreads, getFlow,
+  listInstruments, listTickers, getKlines, getFundingRate, getFundingHistory, listSpreads, getFlow,
 };

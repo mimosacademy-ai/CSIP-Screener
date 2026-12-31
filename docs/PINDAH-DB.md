@@ -2,6 +2,8 @@
 
 Aplikasi berjalan di Render percuma dan hanya aktif apabila link dibuka. Rekod disimpan di Aiven percuma, kerana pangkalan data percuma Render tamat selepas 30 hari. Kad kredit tidak diperlukan untuk kedua-duanya.
 
+> **Perubahan skema v2:** buat sandaran dan jalankan migrasi skema yang telah disemak secara berasingan sebelum memulakan aplikasi. `db:push` tidak lagi dijalankan secara automatik semasa startup. Perubahan v2 bersifat tambahan; lihat `docs/V2-UPGRADE.md`.
+
 ## Langkah
 
 1. Di [Render](https://dashboard.render.com), buka servis web, kemudian **Environment**.

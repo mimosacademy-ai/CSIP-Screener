@@ -5,7 +5,7 @@ import { db } from "@/db";
 import { paperTrades, signals } from "@/db/schema";
 import { type AppSettings, OPEN_SIGNAL_STATUSES } from "@/lib/config";
 import type { Tx } from "./lifecycle";
-import { roundTripCostPct, type TradePlan, type TradeState } from "./trade";
+import { roundTripCostPct, type TradeCostQuote, type TradePlan, type TradeState } from "./trade";
 
 /** The row of a signal that found the account full. It keeps the plan and never becomes a trade. */
 export const OVER_LIMIT = "OVER_LIMIT";
@@ -40,14 +40,18 @@ export type PaperResult = { gross: number; fees: number; slippage: number; fundi
  * Money result of a closed trade. `r` is already net of costs; the parts are split out
  * so the report can show what costs took.
  */
-export function paperResult(fill: number, stop: number, quantity: number, r: number, s: AppSettings): PaperResult {
+export function paperResult(fill: number, stop: number, quantity: number, r: number, s: AppSettings, cost?: TradeCostQuote): PaperResult {
   const notional = fill * quantity;
   const part = (pct: number) => (notional * pct) / 100;
-  const fees = part(2 * s.feeRatePct);
-  const slippage = part(2 * s.slippagePct);
-  const funding = part(s.fundingReservePct);
+  const totalPct = cost?.totalPct ?? roundTripCostPct(s);
+  const feePct = cost?.feePct ?? 2 * s.feeRatePct;
+  const slippagePct = cost?.slippagePct ?? 2 * s.slippagePct;
+  const fundingPct = cost?.fundingPct ?? totalPct - feePct - slippagePct;
+  const fees = part(feePct);
+  const slippage = part(slippagePct);
+  const funding = part(fundingPct);
   const net = r * Math.abs(fill - stop) * quantity;
-  return { gross: net + (notional * roundTripCostPct(s)) / 100, fees, slippage, funding, net };
+  return { gross: net + (notional * totalPct) / 100, fees, slippage, funding, net };
 }
 
 /** Brings the paper row in line with the trade. A closed row is never touched again. */
@@ -67,7 +71,7 @@ export async function syncPaper(tx: Tx, signalId: string, plan: TradePlan, st: T
     return;
   }
   const r = st.r as number;
-  const { gross, fees, slippage, funding, net } = paperResult(st.fill, plan.stop, row.quantity, r, s);
+  const { gross, fees, slippage, funding, net } = paperResult(st.fill, plan.stop, row.quantity, r, s, st.cost);
   await tx
     .update(paperTrades)
     .set({ status: "CLOSED", ...opened, exitPrice: st.exit, closedAt: new Date(st.closedMs as number), outcome: st.status, grossPnl: gross, fees, slippage, funding, netPnl: net, realizedR: r })

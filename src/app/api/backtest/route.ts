@@ -17,7 +17,11 @@ export async function GET(req: Request) {
   const url = new URL(req.url);
   const chosen = await getEffectiveSettings();
   const symbol = url.searchParams.get("symbol")?.toUpperCase();
-  const tf = (url.searchParams.get("tf") ?? chosen.backtestEntryTf) as Timeframe;
+  const requestedTf = url.searchParams.get("tf");
+  if (requestedTf !== null && !FRAMES.includes(requestedTf as Timeframe)) {
+    return NextResponse.json({ error: `Unsupported backtest timeframe: ${requestedTf}` }, { status: 400 });
+  }
+  const tf = (requestedTf ?? chosen.backtestEntryTf) as Timeframe;
   const settings = await getEffectiveSettings(tf);
   const presetId = presetForTimeframe(tf).id;
   const days = Number(url.searchParams.get("days")) || settings.backtestPeriodDays;
@@ -43,7 +47,12 @@ export async function GET(req: Request) {
         mergeRuns(
           usable.map((r) => {
             const m = r.metrics as BacktestMetrics;
-            return { trades: (r.trades ?? []) as ReplayTrade[], signals: m.totalSignals, unfilled: m.unfilled, openAtEnd: m.openAtEnd, setups: [], funnel: m.funnel, chance: m.chance };
+            return {
+              trades: (r.trades ?? []) as ReplayTrade[], signals: m.totalSignals, unfilled: m.unfilled, openAtEnd: m.openAtEnd,
+              setups: [], funnel: m.funnel, chance: m.chance,
+              ...(m.fundingComplete !== undefined ? { fundingComplete: m.fundingComplete } : {}),
+              ...(m.fundingWarning ? { fundingWarning: m.fundingWarning } : {}),
+            };
           }),
         ),
         settings,
@@ -57,9 +66,12 @@ export async function GET(req: Request) {
 /** Starts a replay in the background. `wait: true` answers when it has finished. */
 export async function POST(req: Request) {
   const body = (await req.json().catch(() => ({}))) as { symbols?: unknown; limit?: unknown; periodDays?: unknown; entryTf?: unknown; wait?: unknown };
+  if (body.entryTf !== undefined && !FRAMES.includes(body.entryTf as Timeframe)) {
+    return NextResponse.json({ error: `Unsupported backtest timeframe: ${String(body.entryTf)}` }, { status: 400 });
+  }
   const settings = await getEffectiveSettings();
   const periodDays = Math.round(Math.max(7, Math.min(365, Number(body.periodDays) || settings.backtestPeriodDays)));
-  const entryTf = FRAMES.includes(body.entryTf as Timeframe) ? (body.entryTf as Timeframe) : settings.backtestEntryTf;
+  const entryTf = (body.entryTf as Timeframe | undefined) ?? settings.backtestEntryTf;
 
   const live = await runningJobId();
   if (live !== null) return NextResponse.json({ error: "A backtest is already running.", jobId: live }, { status: 409 });

@@ -10,6 +10,7 @@ import { signalLedger } from "@/db/schema";
 import { type Direction, TF_MS, type Timeframe } from "@/lib/config";
 import { log } from "@/lib/health";
 import type { CandleLike } from "@/lib/indicators/core";
+import { closedCandles } from "@/lib/providers/types";
 import { providerById } from "@/lib/providers/registry";
 import { countGaps, getCandles } from "./candles";
 import { type FollowedOpportunity, type Grade, sideOf } from "./opportunity";
@@ -99,7 +100,7 @@ export async function followElsewhere(active: string, tried: Map<string, number>
     try {
       const startMs = from(list);
       const limit = Math.min(MOST_BARS, Math.ceil((now - startMs) / TF_MS[tf]) + 1);
-      const candles = (await provider.getKlines({ symbol, tf, startMs, limit })).filter((c) => c.closeTimeMs <= now);
+      const candles = closedCandles(await provider.getKlines({ symbol, tf, startMs, limit }), now);
       failures.delete(exchange);
       if (countGaps(candles, tf) > 0) continue;
       for (const r of list) await moveOn(r, candles);

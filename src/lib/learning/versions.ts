@@ -8,6 +8,7 @@ import { db } from "@/db";
 import { strategyEvents, strategyVersions } from "@/db/schema";
 import { type AppSettings, STRATEGY_VERSION } from "@/lib/config";
 import type { Tx } from "@/lib/engine/lifecycle";
+import { forwardGateProblem, loadForwardGateEvidence } from "./forwardGate";
 
 export type TunableKey =
   | "minScore" | "minRiskReward" | "slAtrBuffer" | "trailAtr" | "entryToleranceAtr" | "entryExpiryCandles" | "maxStopAtrMultiple" | "maxHoldBars"
@@ -87,6 +88,13 @@ async function setStage(tx: Tx, id: string, to: Stage, actor: Actor, note: strin
   if (!row) throw new Error(`Unknown version ${id}`);
   const problem = moveProblem(row.stage as Stage, to, actor);
   if (problem) throw new Error(problem);
+  if (to === "PAPER_VALIDATED" || to === "APPROVED") {
+    // Recheck at every transition. Replay is never treated as paper evidence.
+    const evidence = await loadForwardGateEvidence(id, undefined, Date.now(), tx);
+    const gateProblem = forwardGateProblem(evidence);
+    if (gateProblem) throw new Error(`${id} cannot become ${to}: ${gateProblem}`);
+    note = `${note || `Forward paper gate passed: ${evidence.candidate.length} closed post-proposal trades`}`;
+  }
   const now = new Date();
   await tx.update(strategyVersions).set({ stage: to, ...(to === "ACTIVE" ? { activatedAt: now, retiredAt: null } : {}), ...(to === "RETIRED" ? { retiredAt: now } : {}) }).where(eq(strategyVersions.id, id));
   await tx.insert(strategyEvents).values({ versionId: id, fromStage: row.stage, toStage: to, actor, note });
@@ -133,6 +141,12 @@ async function activate(id: string, actor: Actor, note: string): Promise<void> {
     const mine = id === STRATEGY_VERSION || id.startsWith(`${STRATEGY_VERSION}.`);
     const problem = mine ? moveProblem(target.stage as Stage, "ACTIVE", actor) : `${id} was tested on older rules and cannot run on ${STRATEGY_VERSION}`;
     if (problem) throw new Error(problem);
+    if (target.stage === "APPROVED") {
+      // An APPROVED candidate can activate only after the same evidence recheck.
+      const evidence = await loadForwardGateEvidence(id, undefined, Date.now(), tx);
+      const gateProblem = forwardGateProblem(evidence);
+      if (gateProblem) throw new Error(`${id} cannot become ACTIVE: ${gateProblem}`);
+    }
     const running = await tx.select().from(strategyVersions).where(eq(strategyVersions.stage, "ACTIVE"));
     for (const v of running) await setStage(tx, v.id, "RETIRED", actor, `Replaced by ${id}`);
     await setStage(tx, id, "ACTIVE", actor, note);

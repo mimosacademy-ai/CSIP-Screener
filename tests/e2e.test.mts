@@ -6,11 +6,8 @@
 import "./env.mts";
 import { asc, eq, inArray, sql } from "drizzle-orm";
 
-const name = new URL(process.env.DATABASE_URL ?? "postgresql://x/none").pathname.slice(1);
-if (!name.endsWith("_test")) {
-  console.error(`This test writes made-up signals, so it only runs on a database whose name ends in "_test". This one is "${name}".`);
-  process.exit(1);
-}
+import { assertTestDatabase } from "./test-db-guard.mts";
+assertTestDatabase();
 for (const k of ["ANTHROPIC_API_KEY", "TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID"]) delete process.env[k];
 
 const { db, pool } = await import("../src/db").then((m) => m as typeof m & { pool?: { end(): Promise<void> } });

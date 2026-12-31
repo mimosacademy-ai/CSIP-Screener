@@ -8,11 +8,8 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { eq, sql } from "drizzle-orm";
 
-const name = new URL(process.env.DATABASE_URL ?? "postgresql://x/none").pathname.slice(1);
-if (!name.endsWith("_test")) {
-  console.error(`This test only runs on a database whose name ends in "_test". This one is "${name}".`);
-  process.exit(1);
-}
+import { assertTestDatabase } from "./test-db-guard.mts";
+assertTestDatabase();
 const { db } = await import("../src/db");
 const { paperTrades, signalLedger, traderTrades } = await import("../src/db/schema");
 const { DEFAULT_SETTINGS } = await import("../src/lib/config");

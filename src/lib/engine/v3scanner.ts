@@ -17,10 +17,11 @@
  */
 import { and, desc, eq, inArray, lt, or, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { paperTrades, riskDecisions, scanJobs, scanTasks, signalCandidates, signalIndicatorSnapshots, signals as signalsTable, tfAnalyses } from "@/db/schema";
+import { marketSnapshots, paperTrades, riskDecisions, scanJobs, scanTasks, signalCandidates, signalIndicatorSnapshots, signals as signalsTable, tfAnalyses } from "@/db/schema";
 import {
   type AppSettings,
   type Direction,
+  isActiveSignalTimeframe,
   type PresetConfig,
   type Timeframe,
   OPEN_SIGNAL_STATUSES,
@@ -32,10 +33,10 @@ import { screenReading } from "./reading";
 import { decideSignalForTimeframe, evaluateCandidate, type CandidateEvaluation } from "./signal";
 import { planOf, stateOf, statusReason } from "./validity";
 import { historicalReference } from "./backtest";
-import { BTC_SYMBOL, btcAlignment, type BtcAlignment } from "./btc";
+import { BTC_SYMBOL, btcAlignment, btcCorrelationGuard, type BtcAlignment, type BtcCorrelationGuard, type BtcPortfolioPosition } from "./btc";
 import { flushCandles, getCandles, pruneCandles } from "./candles";
 import { fmtPrice } from "./confluence";
-import { MAX_RISK_PCT, type AccountState, onlyOverLimit, type RiskCheck } from "@/lib/agents/risk";
+import { decideRisk, MAX_RISK_PCT, type AccountState, onlyOverLimit, type RiskCheck } from "@/lib/agents/risk";
 import { diagnose, mustJudge, type PairReading, type ScanReport } from "./diagnostics";
 import { HTF_CONTEXT } from "./confluence";
 import type { Snapshot } from "@/lib/agents/types";
@@ -49,9 +50,11 @@ import { recordSignalLatency } from "@/lib/metrics";
 import type { MarketFlow } from "@/lib/providers/flow";
 import { buildSnapshot, consider, expireCandidates, marketView } from "./candidates";
 import { advance, statesOf } from "./lifecycle";
-import { OVER_LIMIT, syncPaper } from "./paper";
+import { accountState, OVER_LIMIT, syncPaper } from "./paper";
+import { evaluateBtcGuard } from "./btcGuard";
 import { renewRecent, setupId } from "./recent";
-import { levelProblem, type PositionSize, roundTripCostPct, stepTrade, stopNow, type PriceBar, type TradeState } from "./trade";
+import { levelProblem, type PositionSize, stepTrade, stopNow, type PriceBar, type TradeCost, type TradeState } from "./trade";
+import { quoteFromSnapshot } from "./liveCosting";
 import { markHistoryOk, refreshUniverse, type UniverseRow } from "./universe";
 import { evidenceEn } from "@/lib/evidence";
 import { createAlert, type AlertType } from "./alerts";
@@ -138,7 +141,7 @@ export async function runV3Scan(opts: ScanOptions = {}): Promise<V3ScanSummary> 
 
 async function scanOnce(opts: ScanOptions): Promise<V3ScanSummary> {
   // Every timeframe is judged by its own preset on every scan. What a page shows or which preset is chosen stops none of them.
-  const rules = await rulesByTimeframe();
+  const rules = await rulesByTimeframe({ production: true });
   // Pairs, limits and indicators are shared, so a chart is read and computed once for all three.
   const settings = await getEffectiveSettings();
   const signalTfs = Object.keys(rules) as Timeframe[];
@@ -476,7 +479,19 @@ async function judge({ ctx, rec: found, tf }: Found, market: Snapshot["market"])
   }
   // The same rules again, now with the order book in the score.
   const rec = evaluateCandidate(tf, found.direction, mtf, settings, { symbol: row.symbol, tickSize: row.tickSize, pricePrecision: row.pricePrecision }, flow ?? undefined);
-  const snapshot = buildSnapshot({ symbol: row.symbol, exchange: row.exchange, tf, rec, mtf, flow, market, settings });
+  const preliminary = buildSnapshot({ symbol: row.symbol, exchange: row.exchange, tf, rec, mtf, flow, market, settings });
+  let btcGuard: BtcCorrelationGuard | undefined;
+  if (rec.setup) {
+    const account = await accountState(settings);
+    const risk = decideRisk(preliminary, account, settings);
+    if (risk.size) {
+      btcGuard = await evaluateBtcGuard({
+        symbol: row.symbol, direction: rec.direction, tf, signalCloseMs: mtf.analyses[tf].closeTimeMs,
+        settings, provider: ctx.provider, candidateNotional: risk.size.notional, equity: account.equity,
+      });
+    }
+  }
+  const snapshot = buildSnapshot({ symbol: row.symbol, exchange: row.exchange, tf, rec, mtf, flow, market, settings, btcGuard });
   if (!(await consider(id, snapshot, presetId, settings, rec.anchorMs as number))) return "NOT_APPROVED";
   return publishSignal(ctx, rec, tf, flow);
 }
@@ -600,6 +615,9 @@ async function readBtcAlignment(symbol: string, direction: Direction, tf: Timefr
 const signalIdOf = (row: UniverseRow, tf: Timeframe, rec: CandidateEvaluation) => setupId(row, tf, rec.direction, rec.anchorMs);
 
 export async function publishSignal(ctx: SignalContext, rec: CandidateEvaluation, tf: Timeframe, flow: MarketFlow | null): Promise<"NEW" | "PUBLISHED"> {
+  if (!isActiveSignalTimeframe(tf) || !ctx.settings.signalTimeframes.includes(tf)) {
+    throw new Error(`Not published: ${tf} is not an active production signal timeframe`);
+  }
   const wrong = levelProblem(rec.direction, rec.triggerPrice, rec.stopLoss, [rec.tp1, rec.tp2, rec.tp3]);
   if (wrong) throw new Error(`Not published: ${wrong}`);
   const { row, mtf, settings, preset, presetId } = ctx;
@@ -611,13 +629,22 @@ export async function publishSignal(ctx: SignalContext, rec: CandidateEvaluation
   const confirmedMs = analysis.closeTimeMs + 1;
   const history = await historicalReference(row.symbol, direction, tf, settings.strategyVersion, presetId);
   const stop = rec.stopLoss as number;
-  const btc = await readBtcAlignment(row.symbol, direction, tf, analysis.closeTimeMs, settings);
   const fundingRate = flow?.fundingRate ?? null;
   const [risk] = await db.select().from(riskDecisions).where(eq(riskDecisions.signalId, id)).orderBy(desc(riskDecisions.id)).limit(1);
   const size = risk?.size as PositionSize | null | undefined;
   // The account may be full. The signal then stands on its own and the account does not trade it.
   const overLimit = risk ? !risk.allowed && onlyOverLimit(risk.checks as RiskCheck[]) : false;
   if (!(risk?.allowed || overLimit) || !size) throw new Error("There is no risk decision for this setup");
+  const account = risk.account as AccountState;
+  const btcGuard = await evaluateBtcGuard({
+    symbol: row.symbol, direction, tf, signalCloseMs: analysis.closeTimeMs,
+    settings, provider: ctx.provider, candidateNotional: size.notional, equity: account.equity,
+  });
+  if (btcGuard.decision === "VETO" || btcGuard.decision === "INSUFFICIENT_DATA") {
+    throw new Error(`Not published: BTC guard ${btcGuard.decision}: ${btcGuard.reason}`);
+  }
+  // Keep the legacy label even when the optional guard is switched off.
+  const btc = btcGuard.alignment ?? await readBtcAlignment(row.symbol, direction, tf, analysis.closeTimeMs, settings);
   const [candidate] = await db.select({ regime: signalCandidates.regime }).from(signalCandidates).where(eq(signalCandidates.signalId, id));
   const trail = settings.trailAtr > 0 ? settings.trailAtr * rec.atr : null;
   // The signal, its state and its paper position are stored together or not at all.
@@ -670,6 +697,10 @@ export async function publishSignal(ctx: SignalContext, rec: CandidateEvaluation
         vuManChu: analysis.vuManChu,
         asi: analysis.asi,
         macd: analysis.macd,
+        btcGuard: {
+          decision: btcGuard.decision, reason: btcGuard.reason, correlation: btcGuard.correlation,
+          samples: btcGuard.samples, projectedBtcBeta: btcGuard.projectedBtcBeta, btcExposurePct: btcGuard.btcExposurePct,
+        },
       },
       scoreBreakdown: rec.breakdown,
       gates: rec.gates,
@@ -849,10 +880,20 @@ export function monitorEntryValidity(settings?: AppSettings): Promise<MonitorCou
 
 async function monitorOnce(settings?: AppSettings): Promise<MonitorCounts> {
   const s = settings ?? (await getEffectiveSettings());
-  const cost = roundTripCostPct(s);
   const takenAt = Date.now();
   const ranges = takeRanges();
   const open = await db.select(signalLight).from(signalsTable).where(inArray(signalsTable.status, OPEN_SIGNAL_STATUSES));
+  // The approved snapshot is immutable. Reuse its quote for every missed bar;
+  // never reconstruct a historical trade with today's flow or settings.
+  const snapshots = new Map<string, unknown>();
+  if (open.length) {
+    const rows = await db
+      .select({ signalId: signalCandidates.signalId, data: marketSnapshots.data })
+      .from(signalCandidates)
+      .innerJoin(marketSnapshots, eq(signalCandidates.snapshotId, marketSnapshots.id))
+      .where(inArray(signalCandidates.signalId, open.map((o) => o.signalId)));
+    for (const row of rows) snapshots.set(row.signalId, row.data);
+  }
   const counts = { checked: 0, changed: 0, noPrice: 0, errors: 0 };
   setUrgentSymbols(open.map((o) => o.symbol));
   await followElsewhere(open);
@@ -873,6 +914,8 @@ async function monitorOnce(settings?: AppSettings): Promise<MonitorCounts> {
       const seenTo = lp ? Math.max(takenAt, sig.lastUpdatedAt.getTime()) : missed[missed.length - 1].closeMs + 1;
       const last = lp?.price ?? missed[missed.length - 1].close;
       const plan = planOf(sig, s);
+      if (!snapshots.has(sig.signalId)) throw new Error(`No approved cost-basis snapshot for signal ${sig.signalId}`);
+      const cost: TradeCost = quoteFromSnapshot(s, snapshots.get(sig.signalId), { requireSavedBasis: true }).quote;
       const before = stateOf(sig);
       let st = before;
       const hits: Partial<Record<"tp1HitAt" | "tp2HitAt" | "tp3HitAt" | "slHitAt", Date>> = {};

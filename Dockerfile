@@ -13,5 +13,5 @@ COPY --from=build --chown=node:node /app ./
 USER node
 EXPOSE 3000
 HEALTHCHECK --interval=30s --timeout=10s --start-period=40s CMD ["node", "-e", "fetch('http://127.0.0.1:3000/api/health').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
-# Only adds tables and columns; see "Database changes" in the README.
-CMD ["sh", "-c", "npm run db:push && npm start"]
+# Schema changes are applied explicitly by the operator before startup.
+CMD ["npm", "start"]
