@@ -157,7 +157,7 @@ async function investigate({ task, settings: s, now }: Context) {
     for (const f of r.diagnosis.findings) {
       // Which side lost says where the market went. It is written down, but it is not an idea for a rule.
       const idea = f.patch !== null;
-      list.push({ ...base, key: idea ? ideaKey(r.tf, f) : `SEEN:${ideaKey(r.tf, f)}`, kind: idea ? "HYPOTHESIS" : "OBSERVATION", tf: r.tf, subject: f.group, text: `${f.hypothesis}. ${f.trades} ${name(r.tf)} signals like this made ${r3(f.average)}, the others ${r3(f.rest)}.`, period, config: idea ? { patch: f.patch, cause: f.cause } : { cause: f.cause }, results: { trades: f.trades, average: f.average, rest: f.rest, cost: f.cost } });
+      list.push({ ...base, key: idea ? ideaKey(r.tf, f) : `SEEN:${ideaKey(r.tf, f)}`, kind: idea ? "HYPOTHESIS" : "OBSERVATION", tf: r.tf, subject: f.group, text: `${f.hypothesis}. ${f.trades} ${name(r.tf)} signals like this made ${r3(f.average)}${f.share < 1 ? `, the others ${r3(f.rest)}` : ""}.`, period, config: idea ? { patch: f.patch, cause: f.cause } : { cause: f.cause }, results: { trades: f.trades, average: f.average, rest: f.rest, cost: f.cost } });
     }
     // What wins is as much worth knowing as what loses.
     for (const [dimension, groups] of Object.entries(r.diagnosis.groups)) {

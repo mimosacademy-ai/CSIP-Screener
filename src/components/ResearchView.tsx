@@ -3,6 +3,7 @@
 /** The register of strategies and what the agents have learned. Ideas, results and decisions stand apart, so that none is taken for another. */
 import type { Research } from "@/lib/ops/research";
 import { type Json, useApi } from "@/lib/useApi";
+import { STRATEGY } from "./Opportunities";
 import { Figure, signed, tone, utc, words } from "./ui";
 
 type Data = Json<Research>;
@@ -35,6 +36,7 @@ export function Register({ data }: { data: Data }) {
                 <tr key={s.id} className="align-top">
                   <td className="wrap">
                     <span className="font-semibold">{s.model}</span> <span className="text-note text-muted">{s.label}</span>
+                    {STRATEGY.en[s.id] !== s.model && <span className="block text-note text-muted">Shown on signals as {STRATEGY.en[s.id]}</span>}
                     <details>
                       <summary className="cursor-pointer text-note text-[var(--accent)]">Rule</summary>
                       <dl className="text-note mt-1 space-y-1 max-w-[60ch]">

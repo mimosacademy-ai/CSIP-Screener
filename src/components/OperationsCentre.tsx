@@ -14,13 +14,13 @@ const EVERY: Record<string, string> = { CHECK: "every quarter of an hour", SUMMA
 /** Numbers and short texts of a result, readable. What is nested deeper stays in the database. */
 export function evidence(result: unknown): string[] {
   if (typeof result !== "object" || result === null) return [];
-  const say = (v: unknown): string | null => (v === null || v === "" ? null : typeof v === "number" ? v.toLocaleString("en-US", { maximumFractionDigits: 3 }) : typeof v === "boolean" ? (v ? "yes" : "no") : typeof v === "string" ? v : null);
+  const say = (v: unknown): string | null => (v === null || v === "" ? null : typeof v === "number" ? v.toLocaleString("en-US", { maximumFractionDigits: 3 }) : typeof v === "boolean" ? (v ? "yes" : "no") : typeof v === "string" ? (/^\d{4}-\d\d-\d\dT/.test(v) ? `${utc(v)} UTC` : v) : null);
   return Object.entries(result).flatMap(([k, v]) => {
     const name = k.replace(/([A-Z0-9]+)/g, " $1").toLowerCase();
     if (Array.isArray(v)) return v.every((x) => typeof x === "string") ? (v.length ? [`${name}: ${v.slice(0, 4).join("; ")}${v.length > 4 ? ` and ${v.length - 4} more` : ""}`] : []) : [`${name}: ${v.length}`];
     if (typeof v === "object" && v !== null) { const inner = Object.entries(v).flatMap(([a, b]) => { const x = say(b); return x === null ? [] : [`${a.replace(/([A-Z]+)/g, " $1").toLowerCase()} ${x}`]; }); return inner.length ? [`${name}: ${inner.join(", ")}`] : []; }
     const x = say(v);
-    return x === null ? [] : [`${name}: ${x}`];
+    return x === null ? [] : [k === "text" ? x : `${name}: ${x}`];
   });
 }
 
@@ -53,7 +53,7 @@ export function Centre({ data, error }: { data: Data; error: string | null }) {
       </dl>
       <div className="panel overflow-x-auto" tabIndex={0}>
         <table className="grid-table stack-table">
-          <thead><tr><th>Agent</th><th>Status</th><th>Last success</th><th className="num">Done / failed, 24h</th><th>What it found last</th></tr></thead>
+          <thead><tr><th>Agent</th><th>Status</th><th className="num">Last success</th><th className="num">Done / failed, 24h</th><th>What it found last</th></tr></thead>
           <tbody>
             {data.agents.map((a) => {
               const last = a.jobs.filter((j) => j.last?.status === "DONE").sort((x, y) => (y.last?.at ?? 0) - (x.last?.at ?? 0))[0];
@@ -74,7 +74,7 @@ export function Centre({ data, error }: { data: Data; error: string | null }) {
                     )}
                   </td>
                   <td className="wrap"><span className={`badge badge-${STATE[a.state][0]}`}>{STATE[a.state][1]}</span>{(a.task ?? a.error) && <span className="block text-note text-muted">{a.task ?? a.error}</span>}</td>
-                  <td data-k="Last success">{a.lastSuccessAt ? `${ago(data.at - a.lastSuccessAt)} ago` : "–"}</td>
+                  <td data-k="Last success" className="num">{a.lastSuccessAt ? `${ago(data.at - a.lastSuccessAt)} ago` : "–"}</td>
                   <td data-k="Done / failed, 24h" className="num">{a.jobs.length ? `${a.tasks24h.done} / ${a.tasks24h.failed}` : "with scans"}</td>
                   <td className="wrap text-note text-muted max-w-[60ch]">{found || (a.event ? `${words(a.event.type)}${a.event.subject ? `: ${a.event.subject}` : ""}` : "Nothing yet")}</td>
                 </tr>
