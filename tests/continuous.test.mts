@@ -12,11 +12,8 @@ import type { Candle } from "../src/lib/providers/types";
 import type { Timeframe } from "../src/lib/config";
 import type { ScanReport } from "../src/lib/engine/diagnostics";
 
-const name = new URL(process.env.DATABASE_URL ?? "postgresql://x/none").pathname.slice(1);
-if (!name.endsWith("_test")) {
-  console.error(`This test writes made-up signals, so it only runs on a database whose name ends in "_test". This one is "${name}".`);
-  process.exit(1);
-}
+import { assertTestDatabase } from "./test-db-guard.mts";
+assertTestDatabase();
 for (const k of ["ANTHROPIC_API_KEY", "TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID"]) delete process.env[k];
 
 /* ---------- a clock that can be moved ---------- */
