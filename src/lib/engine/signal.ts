@@ -6,6 +6,8 @@
 import {
   type AppSettings,
   type Direction,
+  isActiveSignalTimeframe,
+  isSignalTimeframe,
   type Timeframe,
   TF_LABEL,
   ratingForScore,
@@ -95,7 +97,7 @@ export function evaluateCandidate(
 ): CandidateEvaluation {
   const analysis = mtf.analyses[tf];
   const frame = (t: Timeframe) => ({ tf: t, side: mtf.analyses[t]?.emaSide ?? 0, trend: mtf.analyses[t]?.smc.marketTrend ?? 0 });
-  const r = evaluateConfluence(analysis.legs[direction], tf, HTF_CONFIRMATION[tf].map(frame), settings, flow, HTF_CONTEXT[tf].map(frame));
+  const r = evaluateConfluence(analysis.legs[direction], tf, HTF_CONFIRMATION[tf].map(frame), settings, flow, HTF_CONTEXT[tf].map(frame), mtf.provider);
   const long = direction === "LONG";
   const tick = meta.tickSize;
   // Rounded so that the stop never gets tighter and a target never gets further away.
@@ -165,11 +167,18 @@ function decide(symbol: string, candidates: CandidateEvaluation[], mtf: MtfResul
 }
 
 /** Best setup across all signal timeframes (pair analysis page). `rules` holds the settings of each timeframe's own preset. */
-export function decideSignal(symbol: string, mtf: MtfResult, settings: AppSettings, meta: InstrumentMeta, rules: Record<string, { settings: AppSettings }> = {}): SignalDecision {
+export function decideSignal(
+  symbol: string,
+  mtf: MtfResult,
+  settings: AppSettings,
+  meta: InstrumentMeta,
+  rules: Record<string, { settings: AppSettings }> = {},
+  options: { research?: boolean } = {},
+): SignalDecision {
   const candidates = settings.signalTimeframes
-    .filter((tf) => mtf.analyses[tf])
+    .filter((tf) => isSignalTimeframe(tf) && (options.research === true || isActiveSignalTimeframe(tf)) && mtf.analyses[tf])
     .flatMap((tf) => (["LONG", "SHORT"] as const).map((d) => evaluateCandidate(tf, d, mtf, rules[tf]?.settings ?? settings, meta)));
-  return decide(symbol, candidates, mtf, "No timeframe has enough candles yet.");
+  return decide(symbol, candidates, mtf, options.research === true ? "No research timeframe has enough candles yet." : "No production timeframe has enough candles yet.");
 }
 
 /** Independent decision for one timeframe, so 15M, 1H and 4H can differ on the same pair. */
@@ -179,11 +188,15 @@ export function decideSignalForTimeframe(
   mtf: MtfResult,
   settings: AppSettings,
   meta: InstrumentMeta,
+  options: { research?: boolean } = {},
 ): SignalDecision {
-  const candidates = mtf.analyses[tf]
+  const researchOnly = tf === "15m" && options.research !== true;
+  const candidates = !researchOnly && isSignalTimeframe(tf) && mtf.analyses[tf]
     ? (["LONG", "SHORT"] as const).map((d) => evaluateCandidate(tf, d, mtf, settings, meta))
     : [];
-  return decide(symbol, candidates, mtf, `Not enough candles for ${TF_LABEL[tf]}.`);
+  return decide(symbol, candidates, mtf, researchOnly
+    ? "M15 is available only as an explicit research view; it cannot start a production signal."
+    : `Not enough candles for ${TF_LABEL[tf]}.`);
 }
 
 /** V3 ranking comparator: rating bucket, then score, then entry validity, RR, freshness. */

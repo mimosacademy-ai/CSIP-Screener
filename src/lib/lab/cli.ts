@@ -1,7 +1,7 @@
 /** The three jobs of scripts/lab.mts. Everything that decides something is in study.ts; this gives it data and keeps its records. */
 import type { ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { OPPORTUNITY_STRATEGIES, SIGNAL_TIMEFRAMES, type SignalTimeframe, TF_MS } from "@/lib/config";
+import { OPPORTUNITY_STRATEGIES, PRESET_TIMEFRAMES, SIGNAL_TIMEFRAMES, type SignalTimeframe, TF_MS } from "@/lib/config";
 import { roundTripCostPct } from "@/lib/engine/trade";
 import { archiveCandles, inParallel, monthlyUniverse, monthsBetween, monthStart } from "./archive";
 import { diagnose } from "./diagnose";
@@ -64,7 +64,8 @@ export async function main(argv: string[], fork: () => ChildProcess[]): Promise<
   const arg = (name: string, fallback: string) => { const i = argv.indexOf(`--${name}`); return i < 0 ? fallback : argv[i + 1]; };
   if (command !== "study" && command !== "shadow" && command !== "trial") throw new Error("Say study, trial or shadow");
   const out = arg("out", "lab"), cache = arg("cache", ".lab-cache"), size = Number(arg("pairs", "50"));
-  const frames = arg("tf", SIGNAL_TIMEFRAMES.join(",")).split(",").filter((t): t is SignalTimeframe => (SIGNAL_TIMEFRAMES as readonly string[]).includes(t));
+  // The explicit lab command may research M15; normal server scans still use SIGNAL_TIMEFRAMES.
+  const frames = arg("tf", SIGNAL_TIMEFRAMES.join(",")).split(",").filter((t): t is SignalTimeframe => (PRESET_TIMEFRAMES as readonly string[]).includes(t));
   mkdirSync(`${out}/runs`, { recursive: true });
   const file = `${out}/state.json`;
   let state: LabState = existsSync(file) ? stateSchema.parse(JSON.parse(readFileSync(file, "utf8"))) : emptyState(new Date().toISOString());

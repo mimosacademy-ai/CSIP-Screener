@@ -7,7 +7,8 @@ import { marketOf } from "@/lib/markets";
 import { finite, type MarketFlow, readBook, spreadPct } from "./flow";
 import { fetchJson } from "./http";
 import { type KlineArgs, readBack } from "./paging";
-import { type Candle, type InstrumentInfo, type MarketProvider, providerError, type Ticker } from "./types";
+import { createFundingPagination } from "./fundingPagination";
+import { type Candle, type FundingRatePoint, type InstrumentInfo, type MarketProvider, providerError, type Ticker } from "./types";
 
 const HOST = process.env.BITGET_API_HOST ?? "https://api.bitget.com";
 const PRODUCT = "USDT-FUTURES";
@@ -82,6 +83,40 @@ async function getKlines(args: KlineArgs): Promise<Candle[]> {
 
 const ticker = async (symbol: string) => (await call<RawTicker[]>("ticker", { symbol }))[0];
 
+type RawFundingHistory = { symbol?: string; fundingTime: string; fundingRate: string };
+
+/** Bitget's numbered pages run newest-first; time bounds are applied locally. */
+async function getFundingHistory(args: { symbol: string; startMs?: number; endMs?: number; limit?: number }): Promise<FundingRatePoint[]> {
+  const wanted = Math.max(1, Math.floor(args.limit ?? 1000));
+  const startMs = args.startMs;
+  const endMs = args.endMs ?? Date.now();
+  const pagination = createFundingPagination(wanted);
+  const pageSize = 100;
+  const maxPages = Math.min(200, Math.max(20, Math.ceil(wanted / pageSize) * 4 + 10));
+  for (let page = 0; page < maxPages; page++) {
+    const raw = await call<RawFundingHistory[]>("history-fund-rate", {
+      symbol: args.symbol, pageSize, pageNo: page + 1,
+    });
+    if (!raw.length) break;
+    const times = raw.flatMap((row) => Number.isFinite(Number(row.fundingTime)) ? [Number(row.fundingTime)] : []);
+    if (!times.length) break;
+    const valid: FundingRatePoint[] = [];
+    for (const row of raw) {
+      const fundingTimeMs = Number(row.fundingTime);
+      const rate = Number(row.fundingRate);
+      if (!Number.isFinite(fundingTimeMs) || !Number.isFinite(rate)) continue;
+      if ((startMs !== undefined && fundingTimeMs < startMs) || fundingTimeMs > endMs) continue;
+      if (row.symbol && row.symbol !== args.symbol) continue;
+      valid.push({ fundingTimeMs, rate });
+    }
+    pagination.add(valid, page);
+    if (pagination.stop(page, raw.length, pageSize)) break;
+    const oldest = Math.min(...times);
+    if (startMs !== undefined && oldest <= startMs) break;
+  }
+  return pagination.rows();
+}
+
 async function getFlow(symbol: string): Promise<MarketFlow> {
   const [book, t] = await Promise.all([call<{ asks: Array<[number, number]>; bids: Array<[number, number]>; ts: string }>("merge-depth", { symbol, limit: "max" }), ticker(symbol)]);
   const side = (rows: Array<[number, number]> | undefined) => (rows ?? []).map(([p, q]): [number, number] => [Number(p), Number(q)]).filter(([p, q]) => p > 0 && q > 0);
@@ -99,6 +134,6 @@ export async function probeBitget(): Promise<void> {
 
 export const bitgetProvider: MarketProvider = {
   id: "BITGET", label: "Bitget V2 (USDT-M perpetuals)", exchange: "BITGET", reachable: true,
-  listInstruments, listTickers, getKlines, listSpreads, getFlow,
+  listInstruments, listTickers, getKlines, getFundingHistory, listSpreads, getFlow,
   getFundingRate: async (symbol) => finite((await ticker(symbol))?.fundingRate),
 };

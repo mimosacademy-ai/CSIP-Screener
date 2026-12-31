@@ -14,6 +14,8 @@ import { advance } from "./lifecycle";
 import type { FrameAnalysis, MtfResult } from "./mtf";
 import { accountState } from "./paper";
 import type { CandidateEvaluation } from "./signal";
+import type { BtcCorrelationGuard } from "./btc";
+import { makeLiveCostQuote } from "./liveCosting";
 
 /** An order book or price older than this cannot support an approval. */
 const MAX_QUOTE_AGE_MS = 30_000;
@@ -57,24 +59,36 @@ export function dataProblems(tf: Timeframe, mtf: MtfResult, flow: MarketFlow | n
   return out;
 }
 
-function basisOf(s: AppSettings, mtf: MtfResult, tf: Timeframe): Snapshot["basis"] {
+function basisOf(a: { settings: AppSettings; mtf: MtfResult; tf: Timeframe; exchange: string; rec: CandidateEvaluation; flow: MarketFlow | null }): Snapshot["basis"] {
+  const { settings: s, mtf, tf, exchange, rec, flow } = a;
   const { smc, vuManChu, macd, asi, emaPeriod, atrPeriod, confluence, scoreWeights, minScore, minRiskReward, tpR, trailAtr, maxHoldBars, entryExpiryCandles, entryToleranceAtr, slAtrBuffer, feeRatePct, slippagePct, fundingReservePct } = s;
+  let quote: ReturnType<typeof makeLiveCostQuote> | undefined;
+  let error: string | undefined;
+  try {
+    quote = makeLiveCostQuote(s, { exchange, atrPct: rec.atrPct, spreadPct: flow?.spreadPct });
+  } catch (err) {
+    error = (err as Error).message;
+  }
   return {
     parameters: { smc, vuManChu, macd, asi, emaPeriod, atrPeriod, confluence, scoreWeights, minScore, minRiskReward },
     exits: { tpR, trailAtr, maxHoldBars, entryExpiryCandles, entryToleranceAtr, slAtrBuffer },
-    costs: { feeRatePct, slippagePct, fundingReservePct },
+    costs: { feeRatePct, slippagePct, fundingReservePct, execution: s.execution, ...(quote ? { quote } : {}), ...(error ? { error } : {}) },
     sources: Object.fromEntries(Object.keys(mtf.analyses).map((f) => [f, mtf.provider])),
     regime: mtf.analyses[tf].intel,
   };
 }
 
 export function buildSnapshot(a: {
-  symbol: string; exchange: string; tf: Timeframe; rec: CandidateEvaluation; mtf: MtfResult; flow: MarketFlow | null; market: Snapshot["market"]; settings: AppSettings; now?: number;
+  symbol: string; exchange: string; tf: Timeframe; rec: CandidateEvaluation; mtf: MtfResult; flow: MarketFlow | null; market: Snapshot["market"]; settings: AppSettings; now?: number; btcGuard?: BtcCorrelationGuard;
 }): Snapshot {
   const { rec, mtf, tf, flow } = a;
   const now = a.now ?? Date.now();
   const leg = mtf.analyses[tf].legs[rec.direction];
   const mid = flow && flow.bid !== null && flow.ask !== null ? Number(((flow.bid + flow.ask) / 2).toPrecision(12)) : null;
+  const problems = dataProblems(tf, mtf, flow, a.exchange, now);
+  if (a.btcGuard && (a.btcGuard.decision === "VETO" || a.btcGuard.decision === "INSUFFICIENT_DATA")) {
+    problems.push(`BTC guard: ${a.btcGuard.reason}`);
+  }
   return {
     id: randomUUID(), takenAtMs: now, exchange: a.exchange, instrument: "USDT_PERPETUAL", symbol: a.symbol, tf, direction: rec.direction,
     strategyVersion: a.settings.strategyVersion, candleCloseMs: leg.closeTimeMs,
@@ -86,8 +100,8 @@ export function buildSnapshot(a: {
       tp1: rec.tp1, tp2: rec.tp2, tp3: rec.tp3, netRr: rec.netRr, stopAtr: rec.stopAtr, atrPct: rec.atrPct,
     },
     frames: Object.fromEntries(Object.entries(mtf.analyses).map(([f, x]) => [f, frameView(x)])),
-    basis: basisOf(a.settings, mtf, tf),
-    market: a.market, flow, problems: dataProblems(tf, mtf, flow, a.exchange, now),
+    basis: basisOf(a),
+    market: a.market, flow, problems, btcGuard: a.btcGuard,
   };
 }
 

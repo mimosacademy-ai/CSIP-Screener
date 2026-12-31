@@ -11,9 +11,12 @@ import { type CandleLike, closes, ema } from "@/lib/indicators/core";
 import { smcSeries } from "@/lib/indicators/smc";
 import { buildSeries, emaSideAt, evaluateConfluence, HTF_CONFIRMATION, HTF_CONTEXT, planFrom, readLeg, type ConfluenceResult, type StrategySeries } from "./confluence";
 import { chanceDraws, mergeDraws, type ChanceDraws } from "./chance";
+import { makeReplayCost } from "./costing";
+import { type ExecutionContext, type OrderType } from "./execution";
+import { fundingCostForMode, type FundingEvent } from "./funding";
 import { regimeOf, type Regime } from "./regime";
 import { NO_FLOW } from "./score";
-import { newTrade, roundTripCostPct, stepTrade, type TradePlan, type TradeState } from "./trade";
+import { newTrade, roundTripCostPct, stepTradeWithOrdering, type TradeCostQuote, type TradePlan, type TradeState } from "./trade";
 
 export type ReplayTrade = {
   symbol: string;
@@ -35,6 +38,12 @@ export type ReplayTrade = {
   ambiguous: boolean;
   /** Regime of the signal timeframe when the signal appeared. */
   regime?: Regime;
+  /** Actual/estimated cost quote used for this result. */
+  cost?: TradeCostQuote;
+  /** Target-first bound when the candle order is ambiguous. */
+  alternativeR?: number | null;
+  alternativeStatus?: string;
+  alternativeCost?: TradeCostQuote;
 };
 
 /** One setup that met every condition, and where its trade stands on the last candle. */
@@ -79,6 +88,9 @@ export type BacktestMetrics = {
   /** The same setups at other times. Missing in results stored before it was added. */
   chance?: ChanceDraws | null;
   assumptions: string[];
+  /** Loader-level coverage is retained even when no trade closes. */
+  fundingComplete?: boolean;
+  fundingWarning?: string;
 };
 
 /** 95% Wilson score interval, in percent. */
@@ -148,13 +160,38 @@ export type ReplayInput = {
   noChance?: boolean;
   /** The indicators of these candles, when they are computed already. */
   series?: StrategySeries;
+  /** Exchange and order-type context for fees and slippage. */
+  exchange?: string;
+  execution?: ExecutionContext;
+  /** Settled funding events on the same exchange/symbol. Omitted means no history was supplied; an empty array explicitly means none were found. */
+  funding?: FundingEvent[];
+  /** Coverage metadata from the loader, including failures with no events. */
+  fundingProvenance?: { complete: boolean; warning?: string };
+  entryOrder?: OrderType;
+  exitOrder?: OrderType;
 };
 
-export type ReplayResult = { trades: ReplayTrade[]; signals: number; unfilled: number; openAtEnd: number; funnel: FunnelStep[]; setups: ReplaySetup[]; chance?: ChanceDraws | null };
+export type ReplayResult = {
+  trades: ReplayTrade[];
+  signals: number;
+  unfilled: number;
+  openAtEnd: number;
+  funnel: FunnelStep[];
+  setups: ReplaySetup[];
+  chance?: ChanceDraws | null;
+  fundingComplete?: boolean;
+  fundingWarning?: string;
+};
 
-export function replay({ symbol, tf, candles, htf, settings: s, fromMs = 0, noChance, series = buildSeries(candles, s) }: ReplayInput): ReplayResult {
+export function replay({
+  symbol, tf, candles, htf, settings: s, fromMs = 0, noChance,
+  series = buildSeries(candles, s), execution = {}, funding, fundingProvenance,
+  entryOrder = "LIMIT", exitOrder = "MARKET", exchange,
+}: ReplayInput): ReplayResult {
+  const forming = [...candles, ...Object.values(htf).flat()].find((c) => c.inProgress);
+  if (forming) throw new Error(`Replay requires closed candles; forming bar ${forming.openTimeMs} was supplied`);
   const frames = HTF_CONTEXT[tf].map((t) => ({ tf: t, at: htfLookup(htf[t] ?? [], s) }));
-  const cost = roundTripCostPct(s);
+  const costFor = makeReplayCost({ settings: s, candles, atr: series.atr, symbol, exchange, execution, funding, entryOrder, exitOrder });
   const trades: ReplayTrade[] = [];
   const setups: Array<ReplaySetup & { index: number }> = [];
   const reached = new Map<string, number>(); // anchor -> furthest funnel step
@@ -181,13 +218,24 @@ export function replay({ symbol, tf, candles, htf, settings: s, fromMs = 0, noCh
       signals++;
       const plan = planFrom(result, tf, candles[i].closeTimeMs + 1, s);
       let st: TradeState = newTrade();
+      let alternative: TradeState = newTrade();
+      let alternativeR: number | null = null;
+      let alternativeStatus: string | null = null;
       let j = i;
-      while (st.phase !== "CLOSED" && j + 1 < candles.length) {
+      while ((st.phase !== "CLOSED" || alternative.phase !== "CLOSED") && j + 1 < candles.length) {
         j++;
         const b = candles[j];
-        st = stepTrade(plan, st, { openMs: b.openTimeMs, closeMs: b.closeTimeMs, open: b.open, high: b.high, low: b.low, close: b.close }, cost);
+        const bar = { openMs: b.openTimeMs, closeMs: b.closeTimeMs, open: b.open, high: b.high, low: b.low, close: b.close };
+        if (st.phase !== "CLOSED") st = stepTradeWithOrdering(plan, st, bar, (bar, state) => costFor(plan, bar, state), "STOP_FIRST");
+        if (alternative.phase !== "CLOSED") alternative = stepTradeWithOrdering(plan, alternative, bar, (bar, state) => costFor(plan, bar, state), "TARGET_FIRST");
         // As live: structure turning before the entry ends the setup.
-        if (st.phase === "PENDING" && (direction === "LONG" ? series.smc.bearCHoCH : series.smc.bullCHoCH)[j]) st = { ...st, phase: "CLOSED", status: "INVALIDATED" };
+        const turned = (direction === "LONG" ? series.smc.bearCHoCH : series.smc.bullCHoCH)[j];
+        if (st.phase === "PENDING" && turned) st = { ...st, phase: "CLOSED", status: "INVALIDATED" };
+        if (alternative.phase === "PENDING" && turned) alternative = { ...alternative, phase: "CLOSED", status: "INVALIDATED" };
+        if (st.ambiguous || alternative.ambiguous) {
+          alternativeR = alternative.r;
+          alternativeStatus = alternative.status;
+        }
       }
       busyUntil = j;
       setups.push({ index: i, anchorMs: leg.smc.anchorMs, score: result.score, plan, state: st });
@@ -199,8 +247,13 @@ export function replay({ symbol, tf, candles, htf, settings: s, fromMs = 0, noCh
         trades.push({
           symbol, direction, signalMs: plan.confirmedMs, entryMs: st.filledMs as number, exitMs: st.closedMs as number,
           entry: st.fill, stop: plan.stop, tp: plan.tp, exit: st.exit as number, status: st.status, tpHit: st.tpHit,
-          r: st.r, mfe: st.mfe, mae: st.mae, score: result.score, holdBars: j - i, ambiguous: st.ambiguous,
-          regime: regimeOf(leg.features),
+          r: st.r, mfe: st.mfe, mae: st.mae, score: result.score, holdBars: j - i, ambiguous: st.ambiguous || alternative.ambiguous,
+          regime: regimeOf(leg.features), cost: st.cost,
+          ...(st.ambiguous || alternative.ambiguous ? {
+            alternativeR,
+            alternativeStatus: alternativeStatus ?? (alternative.phase === "CLOSED" ? alternative.status : "OPEN_AT_END"),
+            alternativeCost: alternative.cost,
+          } : {}),
         });
       }
     }
@@ -210,7 +263,11 @@ export function replay({ symbol, tf, candles, htf, settings: s, fromMs = 0, noCh
     trades, signals, unfilled, openAtEnd,
     setups: setups.map(({ anchorMs, score, plan, state }) => ({ anchorMs, score, plan, state })),
     funnel: FUNNEL.map((f, k) => ({ name: f.name, count: depths.filter((d) => d > k).length })),
-    chance: noChance ? null : chanceDraws(candles, series.atr, setups, fromMs, s),
+    chance: noChance ? null : chanceDraws(candles, series.atr, setups, fromMs, s, undefined, (plan, bar, state, signalIndex) => costFor(plan, bar, state, signalIndex)),
+    ...(fundingProvenance ? {
+      fundingComplete: fundingProvenance.complete,
+      ...(fundingProvenance.warning ? { fundingWarning: fundingProvenance.warning } : {}),
+    } : {}),
   };
 }
 
@@ -265,6 +322,9 @@ export function summarize(run: ReplayResult, s: AppSettings, fromMs: number, toM
     return { segment: k + 1, ...slice(trades.filter((t) => t.signalMs >= from && t.signalMs < to)), fromMs: Math.round(from), toMs: Math.round(to) };
   });
   const share = (n: number) => (decided ? (trades.filter((t) => t.tpHit >= n).length / decided) * 100 : null);
+  const meanCost = trades.length
+    ? trades.reduce((sum, t) => sum + (t.cost?.totalPct ?? roundTripCostPct(s)), 0) / trades.length
+    : roundTripCostPct(s);
   return {
     totalSignals: run.signals,
     unfilled: run.unfilled,
@@ -284,7 +344,7 @@ export function summarize(run: ReplayResult, s: AppSettings, fromMs: number, toM
     avgHoldBars: trades.length ? trades.reduce((a, t) => a + t.holdBars, 0) / trades.length : 0,
     maxConsecutiveWins: maxWins,
     maxConsecutiveLosses: maxLosses,
-    costPerTradePct: roundTripCostPct(s),
+    costPerTradePct: meanCost,
     byDirection: { LONG: byDirection("LONG"), SHORT: byDirection("SHORT") },
     inSample: slice(trades.slice(0, cut)),
     outOfSample: slice(trades.slice(cut)),
@@ -292,6 +352,8 @@ export function summarize(run: ReplayResult, s: AppSettings, fromMs: number, toM
     ambiguousCandles: trades.filter((t) => t.ambiguous).length,
     funnel: run.funnel,
     chance: run.chance ?? null,
+    ...(run.fundingComplete !== undefined ? { fundingComplete: run.fundingComplete } : {}),
+    ...(run.fundingWarning ? { fundingWarning: run.fundingWarning } : {}),
     assumptions: [
       "Setups are judged on closed candles; the earliest fill is the next candle's open.",
       `A setup waits ${s.entryExpiryCandles} candles for price to trade in its entry zone, then expires.`,
@@ -299,17 +361,22 @@ export function summarize(run: ReplayResult, s: AppSettings, fromMs: number, toM
         ? `Half is closed at TP1. The stop of the other half moves to entry, then follows the best price at ${s.trailAtr} ATR.`
         : "Half is closed at TP1 and the stop moves to entry; a quarter closes at TP2 and a quarter at TP3.",
       "A change of character the other way before the entry cancels the setup.",
-      "Order book, spread and funding history is not available, so those parts of the score count half and the agents' live objections are not replayed.",
+      "Order book and spread are not available, so those parts of the score count half and the agents' live objections are not replayed. Funding provenance and estimated-window counts are stored with each trade cost.",
       "When one candle touches both the stop and a target, the stop counts first.",
       `Costs per trade: ${roundTripCostPct(s).toFixed(2)}% of position size (fee ${s.feeRatePct}% and slippage ${s.slippagePct}% per side, funding ${s.fundingReservePct}%). These are estimates.`,
       `One position at a time per pair and timeframe, held at most ${s.maxHoldBars} candles. The live limit on signals open at once is not applied here.`,
       "Win means TP1 was reached before the stop. Time exits count towards R but not the win rate.",
+      ...(run.fundingWarning ? [`Funding coverage warning: ${run.fundingWarning}`] : []),
     ],
   };
 }
 
 /** Joins runs of several pairs into one, for a combined summary. */
 export function mergeRuns(runs: ReplayResult[]): ReplayResult {
+  const warnings = [...new Set(runs.flatMap((r) => r.fundingWarning ? [r.fundingWarning] : []))];
+  const fundingComplete = runs.length > 0 && runs.every((r) => r.fundingComplete === true)
+    ? true
+    : runs.some((r) => r.fundingComplete === false) ? false : undefined;
   return {
     trades: runs.flatMap((r) => r.trades),
     signals: runs.reduce((a, r) => a + r.signals, 0),
@@ -318,5 +385,7 @@ export function mergeRuns(runs: ReplayResult[]): ReplayResult {
     setups: runs.flatMap((r) => r.setups),
     funnel: FUNNEL.map((f, k) => ({ name: f.name, count: runs.reduce((a, r) => a + (r.funnel[k]?.count ?? 0), 0) })),
     chance: mergeDraws(runs.map((r) => r.chance)),
+    ...(fundingComplete !== undefined ? { fundingComplete } : {}),
+    ...(warnings.length ? { fundingWarning: warnings.join(" ") } : {}),
   };
 }

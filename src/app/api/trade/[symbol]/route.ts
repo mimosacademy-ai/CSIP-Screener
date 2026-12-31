@@ -21,8 +21,11 @@ const SHOWN = 160;
  */
 export async function GET(req: Request, ctx: { params: Promise<{ symbol: string }> }) {
   const symbol = (await ctx.params).symbol.toUpperCase();
-  const asked = new URL(req.url).searchParams.get("tf") as Frame;
-  const tf = FRAMES.includes(asked) ? asked : "15m";
+  const asked = new URL(req.url).searchParams.get("tf");
+  if (asked !== null && !FRAMES.includes(asked as Frame)) {
+    return NextResponse.json({ error: `Unsupported trade timeframe: ${asked}` }, { status: 400 });
+  }
+  const tf = (asked ?? "15m") as Frame;
   const [inst] = await db.select().from(instruments).where(eq(instruments.symbol, symbol)).limit(1);
   if (!inst) return NextResponse.json({ error: `Pair ${symbol} is not followed` }, { status: 404 });
 

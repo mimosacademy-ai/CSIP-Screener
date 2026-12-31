@@ -252,6 +252,8 @@ export type CandleLike = {
   close: number;
   volume: number;
   turnover: number;
+  /** Explicit provider marker; replay refuses these instead of using a forming bar. */
+  inProgress?: boolean;
 };
 
 export function closes(c: CandleLike[]): number[] {

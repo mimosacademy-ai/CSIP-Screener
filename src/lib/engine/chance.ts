@@ -6,7 +6,9 @@
  */
 import type { AppSettings } from "@/lib/config";
 import type { CandleLike } from "@/lib/indicators/core";
-import { newTrade, roundTripCostPct, stepTrade, type TradePlan } from "./trade";
+import { makeReplayCost } from "./costing";
+import type { ExecutionCostQuote } from "./execution";
+import { newTrade, stepTradeWithOrdering, type PriceBar, type TradePlan, type TradeState } from "./trade";
 
 export const DRAWS = 200;
 /** Evenly spread, away from 0 and 1 where a setup would land next to itself. */
@@ -23,8 +25,10 @@ export function chanceDraws(
   fromMs: number,
   s: AppSettings,
   shifts = SHIFTS,
+  costFor?: (plan: TradePlan, bar: PriceBar, state: TradeState, signalIndex: number) => ExecutionCostQuote,
 ): ChanceDraws {
-  const cost = roundTripCostPct(s);
+  const defaultCost = makeReplayCost({ settings: s, candles, atr });
+  const quoteFor = costFor ?? defaultCost;
   const found = candles.findIndex((c) => c.openTimeMs >= fromMs);
   const lo = found < 0 ? candles.length : found;
   const n = candles.length - lo;
@@ -36,9 +40,18 @@ export function chanceDraws(
       const moved = movePlan(plan, candles[j], atr[j] / atr[index]);
       if (!moved) continue;
       let st = newTrade();
+      // The moved signal candle is fixed for the whole trade. In particular, do
+      // not let each later exit candle change the entry volatility reading.
+      const signalIndex = j;
       while (st.phase !== "CLOSED" && j + 1 < candles.length) {
         const b = candles[++j];
-        st = stepTrade(moved, st, { openMs: b.openTimeMs, closeMs: b.closeTimeMs, open: b.open, high: b.high, low: b.low, close: b.close }, cost);
+        st = stepTradeWithOrdering(
+          moved,
+          st,
+          { openMs: b.openTimeMs, closeMs: b.closeTimeMs, open: b.open, high: b.high, low: b.low, close: b.close },
+          (bar, state) => quoteFor(moved, bar, state, signalIndex),
+          "STOP_FIRST",
+        );
       }
       if (st.phase !== "CLOSED" || st.fill === null || st.r === null) continue;
       sums[k] += st.r;

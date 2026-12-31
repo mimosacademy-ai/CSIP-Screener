@@ -7,10 +7,12 @@
  */
 import { TF_MS, type Timeframe } from "@/lib/config";
 import { finite, levels, readBook, spreadPct, type MarketFlow } from "./flow";
+import { createFundingPagination } from "./fundingPagination";
 import { marketOf, type ContractMarket } from "@/lib/markets";
 import { fetchJson } from "./http";
 import {
   type Candle,
+  type FundingRatePoint,
   type InstrumentInfo,
   type MarketProvider,
   type Ticker,
@@ -221,6 +223,45 @@ async function getFundingRate(symbol: string): Promise<number | null> {
   return finite((await tickers(symbol)).result.list[0]?.fundingRate);
 }
 
+/** Bybit pages newest-first and rejects startTime without endTime. */
+async function getFundingHistory(args: { symbol: string; startMs?: number; endMs?: number; limit?: number }): Promise<FundingRatePoint[]> {
+  const wanted = Math.max(1, Math.floor(args.limit ?? 200));
+  const startMs = args.startMs;
+  const originalEnd = args.endMs ?? Date.now();
+  let endMs = originalEnd;
+  const pagination = createFundingPagination(wanted);
+  const pageLimit = 200;
+  const maxPages = Math.min(200, Math.max(20, Math.ceil(wanted / pageLimit) * 4 + 10));
+  // Bybit pages newest-first. Continue on raw page progress, not on the number
+  // of unique rows: a duplicate-only page still advances the endTime cursor.
+  for (let page = 0; page < maxPages; page++) {
+    const res = await fetchJson<{ retCode: number; retMsg: string; result: { list: Array<{ fundingRate: string; fundingRateTimestamp: string }> } }>({
+      host: HOST,
+      path: "/v5/market/funding/history",
+      query: { category: "linear", symbol: args.symbol, startTime: startMs, endTime: endMs, limit: pageLimit },
+      rateLimitPerSecond: 8,
+    });
+    if (res.retCode !== 0) throw new Error(`Bybit funding history error: ${res.retMsg}`);
+    const raw = res.result.list;
+    if (!raw.length) break;
+    const times = raw.flatMap((row) => Number.isFinite(Number(row.fundingRateTimestamp)) ? [Number(row.fundingRateTimestamp)] : []);
+    if (!times.length) break;
+    const rows = raw.flatMap((row) => {
+      const rate = Number(row.fundingRate);
+      const fundingTimeMs = Number(row.fundingRateTimestamp);
+      return Number.isFinite(rate) && Number.isFinite(fundingTimeMs) &&
+        (startMs === undefined || fundingTimeMs >= startMs) && fundingTimeMs <= originalEnd
+        ? [{ fundingTimeMs, rate }] : [];
+    }).sort((a, b) => b.fundingTimeMs - a.fundingTimeMs);
+    pagination.add(rows, page);
+    if (pagination.stop(page, raw.length, pageLimit)) break;
+    const oldest = Math.min(...times);
+    if ((startMs !== undefined && oldest <= startMs) || oldest >= endMs) break;
+    endMs = oldest - 1;
+  }
+  return pagination.rows();
+}
+
 async function getFlow(symbol: string): Promise<MarketFlow> {
   const [book, ticker] = await Promise.all([
     fetchJson<{ retCode: number; retMsg: string; result: { b: Array<[string, string]>; a: Array<[string, string]>; ts: number } }>({
@@ -246,6 +287,7 @@ export const bybitProvider: MarketProvider = {
   listTickers,
   getKlines,
   getFundingRate,
+  getFundingHistory,
   listSpreads,
   getFlow,
 };

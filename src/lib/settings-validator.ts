@@ -6,7 +6,7 @@
  * the engine configuration. This validator only permits known keys, coerces
  * types, and clamps numeric ranges.
  */
-import { DEFAULT_SETTINGS, OPPORTUNITY_STRATEGIES, type AppSettings, type Timeframe } from "./config";
+import { DEFAULT_SETTINGS, FORWARD_GATE_TRADES, OPPORTUNITY_STRATEGIES, isActiveSignalTimeframe, type AppSettings, type Timeframe } from "./config";
 
 const TIMEFRAMES: Timeframe[] = ["5m", "15m", "1h", "4h", "1d"];
 
@@ -70,8 +70,17 @@ export function sanitizeSettingsPatch(input: unknown): { patch: SettingsPatch; r
   if (allow("scanConcurrency")) patch.scanConcurrency = Math.round(num(src.scanConcurrency, 1, 24, d.scanConcurrency));
   if (allow("universeRefreshSeconds")) patch.universeRefreshSeconds = Math.round(num(src.universeRefreshSeconds, 60, 86400, d.universeRefreshSeconds));
   if (allow("tickIntervalSeconds")) patch.tickIntervalSeconds = Math.round(num(src.tickIntervalSeconds, 5, 3600, d.tickIntervalSeconds));
-  if (allow("preferredTimeframe")) patch.preferredTimeframe = tf(src.preferredTimeframe, d.preferredTimeframe);
-  if (allow("signalTimeframes")) patch.signalTimeframes = tfArray(src.signalTimeframes, d.signalTimeframes);
+  if (allow("preferredTimeframe")) {
+    const requested = tf(src.preferredTimeframe, d.preferredTimeframe);
+    if (!isActiveSignalTimeframe(requested)) rejected.push("The production preferred timeframe must be H1 or H4; use research opt-in for M15");
+    patch.preferredTimeframe = isActiveSignalTimeframe(requested) ? requested : d.preferredTimeframe;
+  }
+  if (allow("signalTimeframes")) {
+    const requested = tfArray(src.signalTimeframes, d.signalTimeframes);
+    const active = requested.filter(isActiveSignalTimeframe);
+    if (active.length !== requested.length) rejected.push("M15 and other research timeframes are not production signal timeframes; use research opt-in instead");
+    patch.signalTimeframes = active.length ? active : [...d.signalTimeframes];
+  }
   if (allow("emaPeriod")) patch.emaPeriod = Math.round(num(src.emaPeriod, 10, 500, d.emaPeriod));
   if (allow("atrPeriod")) patch.atrPeriod = Math.round(num(src.atrPeriod, 2, 100, d.atrPeriod));
   if (allow("minScore")) patch.minScore = Math.round(num(src.minScore, 0, 100, d.minScore));
@@ -86,6 +95,33 @@ export function sanitizeSettingsPatch(input: unknown): { patch: SettingsPatch; r
   if (allow("feeRatePct")) patch.feeRatePct = num(src.feeRatePct, 0, 1, d.feeRatePct);
   if (allow("slippagePct")) patch.slippagePct = num(src.slippagePct, 0, 1, d.slippagePct);
   if (allow("fundingReservePct")) patch.fundingReservePct = num(src.fundingReservePct, 0, 1, d.fundingReservePct);
+  if (allow("execution") && typeof src.execution === "object" && src.execution !== null) {
+    const e = src.execution as Record<string, unknown>;
+    const b = d.execution;
+    const fees: Record<string, { makerPct: number; takerPct: number }> = {};
+    if (e.feesByExchange && typeof e.feesByExchange === "object" && !Array.isArray(e.feesByExchange)) {
+      for (const [exchange, value] of Object.entries(e.feesByExchange as Record<string, unknown>)) {
+        if (!/^[A-Z0-9_-]{1,40}$/.test(exchange) || typeof value !== "object" || value === null) continue;
+        const fee = value as Record<string, unknown>;
+        fees[exchange] = {
+          makerPct: num(fee.makerPct, 0, 5, b.defaultMakerFeePct),
+          takerPct: num(fee.takerPct, 0, 5, b.defaultTakerFeePct),
+        };
+      }
+    }
+    patch.execution = {
+      feesByExchange: fees,
+      defaultMakerFeePct: num(e.defaultMakerFeePct, 0, 5, b.defaultMakerFeePct),
+      defaultTakerFeePct: num(e.defaultTakerFeePct, 0, 5, b.defaultTakerFeePct),
+      slippageVolatilityMultiplier: num(e.slippageVolatilityMultiplier, 0, 20, b.slippageVolatilityMultiplier),
+      slippageSpreadMultiplier: num(e.slippageSpreadMultiplier, 0, 20, b.slippageSpreadMultiplier),
+      slippageReferenceVolatilityPct: num(e.slippageReferenceVolatilityPct, 0.001, 100, b.slippageReferenceVolatilityPct),
+      slippageReferenceSpreadPct: num(e.slippageReferenceSpreadPct, 0.0001, 10, b.slippageReferenceSpreadPct),
+      limitSlippageFactor: num(e.limitSlippageFactor, 0, 10, b.limitSlippageFactor),
+      fundingMode: (["HYBRID", "HISTORICAL", "ESTIMATED"].includes(String(e.fundingMode)) ? String(e.fundingMode) : b.fundingMode) as AppSettings["execution"]["fundingMode"],
+      missingFundingWindowPct: num(e.missingFundingWindowPct, 0, 5, b.missingFundingWindowPct),
+    };
+  }
   if (allow("confluence") && typeof src.confluence === "object" && src.confluence !== null) {
     const c = src.confluence as Record<string, unknown>;
     const b = d.confluence;
@@ -98,7 +134,11 @@ export function sanitizeSettingsPatch(input: unknown): { patch: SettingsPatch; r
     };
   }
   if (allow("backtestPeriodDays")) patch.backtestPeriodDays = Math.round(num(src.backtestPeriodDays, 7, 365, d.backtestPeriodDays));
-  if (allow("backtestEntryTf")) patch.backtestEntryTf = tf(src.backtestEntryTf, d.backtestEntryTf);
+  if (allow("backtestEntryTf")) {
+    const requested = tf(src.backtestEntryTf, d.backtestEntryTf);
+    if (!isActiveSignalTimeframe(requested)) rejected.push("The default backtest timeframe must be H1 or H4; start M15 only as explicit research");
+    patch.backtestEntryTf = isActiveSignalTimeframe(requested) ? requested : d.backtestEntryTf;
+  }
   if (allow("backtestConcurrency")) patch.backtestConcurrency = Math.round(num(src.backtestConcurrency, 1, 8, d.backtestConcurrency));
 
   if (allow("scoreWeights") && typeof src.scoreWeights === "object" && src.scoreWeights !== null) {
@@ -156,6 +196,13 @@ export function sanitizeSettingsPatch(input: unknown): { patch: SettingsPatch; r
       maxTotalRiskPct: num(r.maxTotalRiskPct, 0.5, 20, b.maxTotalRiskPct),
       maxLeverage: num(r.maxLeverage, 1, 50, b.maxLeverage),
       minDepthUsd: num(r.minDepthUsd, 0, 1e8, b.minDepthUsd),
+      btcCorrelation: {
+        enabled: bool(r.btcCorrelation && typeof r.btcCorrelation === "object" ? (r.btcCorrelation as Record<string, unknown>).enabled : undefined, b.btcCorrelation.enabled),
+        lookbackBars: Math.round(num(r.btcCorrelation && typeof r.btcCorrelation === "object" ? (r.btcCorrelation as Record<string, unknown>).lookbackBars : undefined, 10, 1000, b.btcCorrelation.lookbackBars)),
+        minSamples: Math.round(num(r.btcCorrelation && typeof r.btcCorrelation === "object" ? (r.btcCorrelation as Record<string, unknown>).minSamples : undefined, 5, 1000, b.btcCorrelation.minSamples)),
+        minCorrelation: num(r.btcCorrelation && typeof r.btcCorrelation === "object" ? (r.btcCorrelation as Record<string, unknown>).minCorrelation : undefined, -1, 1, b.btcCorrelation.minCorrelation),
+        maxCorrelatedExposurePct: num(r.btcCorrelation && typeof r.btcCorrelation === "object" ? (r.btcCorrelation as Record<string, unknown>).maxCorrelatedExposurePct : undefined, 1, 100, b.btcCorrelation.maxCorrelatedExposurePct),
+      },
     };
   }
   if (allow("trader") && typeof src.trader === "object" && src.trader !== null) {
@@ -201,6 +248,7 @@ export function sanitizeSettingsPatch(input: unknown): { patch: SettingsPatch; r
     const b = d.research;
     patch.research = {
       enabled: bool(r.enabled, b.enabled),
+      allowM15: bool(r.allowM15, b.allowM15),
       pairs: Math.round(num(r.pairs, 5, 100, b.pairs)),
       unitSeconds: Math.round(num(r.unitSeconds, 15, 3600, b.unitSeconds)),
       unitsPerDay: Math.round(num(r.unitsPerDay, 10, 5000, b.unitsPerDay)),
@@ -214,7 +262,8 @@ export function sanitizeSettingsPatch(input: unknown): { patch: SettingsPatch; r
     patch.learning = {
       minTradesForProposal: Math.round(num(l.minTradesForProposal, 10, 1000, b.minTradesForProposal)),
       minOosTrades: Math.round(num(l.minOosTrades, 10, 1000, b.minOosTrades)),
-      minForwardTrades: Math.round(num(l.minForwardTrades, 10, 1000, b.minForwardTrades)),
+      // Kept only so older clients can send the field; it cannot weaken the locked gate.
+      minForwardTrades: FORWARD_GATE_TRADES,
     };
   }
 
@@ -276,7 +325,7 @@ export function sanitizeSettingsPatch(input: unknown): { patch: SettingsPatch; r
     "universeSize", "minTurnover24hUsd", "scanIntervalSeconds", "maxPairsPerScan",
     "scanConcurrency", "universeRefreshSeconds", "tickIntervalSeconds", "preferredTimeframe", "signalTimeframes",
     "emaPeriod", "atrPeriod", "minScore", "minRiskReward", "slAtrBuffer", "tpR", "maxAtrPctOfPrice", "minAtrPctOfPrice",
-    "maxStopAtrMultiple", "minStopAtrMultiple", "maxHoldBars", "feeRatePct", "slippagePct", "fundingReservePct", "confluence", "backtestPeriodDays", "backtestEntryTf", "backtestConcurrency",
+    "maxStopAtrMultiple", "minStopAtrMultiple", "maxHoldBars", "feeRatePct", "slippagePct", "fundingReservePct", "execution", "confluence", "backtestPeriodDays", "backtestEntryTf", "backtestConcurrency",
     "scoreWeights", "opportunities", "maxSpreadPct", "risk", "trader", "agents", "learning", "research", "operations", "asi", "macd", "smc", "alerts", "markets", "maxMove24hPct", "minListingDays", "trailAtr", "maxOpenPerSide",
   ]);
   for (const k of Object.keys(src)) {

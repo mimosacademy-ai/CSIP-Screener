@@ -39,10 +39,16 @@ export const OPEN_SIGNAL_STATUSES: string[] = [
 
 export const ENTRY_TIMEFRAMES: Timeframe[] = ["5m", "15m", "1h", "4h"];
 
-/** The timeframes that find signals, side by side and each by its own preset. What a page shows never changes what is scanned. */
+/** Complete signal/research vocabulary, retained for historical records and the research UI. */
 export const SIGNAL_TIMEFRAMES = ["15m", "1h", "4h"] as const;
+/** Only these timeframes may start production signals. M15 is research-only unless explicitly enabled there. */
+export const PRODUCTION_SIGNAL_TIMEFRAMES = ["1h", "4h"] as const;
+/** Presets and research may address every entry in the complete vocabulary. */
+export const PRESET_TIMEFRAMES = SIGNAL_TIMEFRAMES;
 export type SignalTimeframe = (typeof SIGNAL_TIMEFRAMES)[number];
+export type ActiveSignalTimeframe = (typeof PRODUCTION_SIGNAL_TIMEFRAMES)[number];
 export const isSignalTimeframe = (v: unknown): v is SignalTimeframe => (SIGNAL_TIMEFRAMES as readonly unknown[]).includes(v);
+export const isActiveSignalTimeframe = (v: unknown): v is ActiveSignalTimeframe => (PRODUCTION_SIGNAL_TIMEFRAMES as readonly unknown[]).includes(v);
 
 export type Direction = "LONG" | "SHORT";
 /** What can start an opportunity. The rules are in engine/opportunity.ts. */
@@ -51,12 +57,16 @@ export type OpportunityStrategy = (typeof OPPORTUNITY_STRATEGIES)[number];
 /** Known to the research lab only. They start nothing until a configuration that uses them is approved. */
 export const LAB_ONLY: readonly OpportunityStrategy[] = ["RETEST", "RANGE_FADE", "RSI_DIVERGENCE", "FVG_RETURN"];
 /** Raise to give stored settings the new defaults listed in settings.ts, once. */
-export const SETTINGS_REVISION = 4;
+export const SETTINGS_REVISION = 5;
+/** Locked promotion policy: replay and the lab's shorter shadow defaults do not qualify. */
+export const FORWARD_GATE_DAYS = 60;
+export const FORWARD_GATE_TRADES = 100;
 
 /** Where market data comes from, first choice first. The app moves between them by itself; see providers/registry.ts. */
 export const EXCHANGES = ["BINANCE", "BYBIT", "OKX", "BITGET", "GATE", "PIONEX"] as const;
 
 export const DEFAULT_SETTINGS = {
+  revision: SETTINGS_REVISION,
   /** The most traded pairs that are followed and analysed. */
   universeSize: 150,
   minTurnover24hUsd: 1_000_000,
@@ -87,10 +97,10 @@ export const DEFAULT_SETTINGS = {
   maxCandleApiBars: 1000,
 
   /** Preferred timeframe & timeframes used for the MTF matrix */
-  preferredTimeframe: "15m" as Timeframe,
+  preferredTimeframe: "1h" as Timeframe,
   /** 5M is an optional precision-entry view; it is not required for signal detection. */
   mtfTimeframes: ["1d", "4h", "1h", "15m"] as Timeframe[],
-  recommendedTfCandidates: ["5m", "15m", "1h", "4h"] as Timeframe[],
+  recommendedTfCandidates: ["1h", "4h"] as Timeframe[],
 
   /** EMA 200 */
   emaPeriod: 200,
@@ -236,6 +246,14 @@ export const DEFAULT_SETTINGS = {
     maxLeverage: 10,
     /** USDT resting within 0.25% of the middle on the thinner side. */
     minDepthUsd: 25_000,
+    /** Closed-candle BTC correlation and portfolio-beta guard. */
+    btcCorrelation: {
+      enabled: true,
+      lookbackBars: 100,
+      minSamples: 30,
+      minCorrelation: 0.2,
+      maxCorrelatedExposurePct: 25,
+    },
   },
 
   /**
@@ -273,7 +291,8 @@ export const DEFAULT_SETTINGS = {
     minTradesForProposal: 20,
     /** Out-of-sample trades a candidate needs before it can pass a backtest. */
     minOosTrades: 30,
-    minForwardTrades: 20,
+    /** Legacy field retained for stored settings; the locked gate always uses FORWARD_GATE_TRADES. */
+    minForwardTrades: FORWARD_GATE_TRADES,
   },
 
   /**
@@ -282,6 +301,8 @@ export const DEFAULT_SETTINGS = {
    */
   research: {
     enabled: false,
+    /** Explicit opt-in for M15 research scans. Never enables production M15 signals. */
+    allowM15: false,
     /** Most traded pairs a question is asked on. */
     pairs: 40,
     /** Pause between two pieces of work. One piece is one pair. */
@@ -352,7 +373,7 @@ export const DEFAULT_SETTINGS = {
   /** Tighter structural stops are widened to N * ATR. */
   minStopAtrMultiple: 1,
   /** Timeframes that each independently generate their own signal. */
-  signalTimeframes: [...SIGNAL_TIMEFRAMES] as Timeframe[],
+  signalTimeframes: [...PRODUCTION_SIGNAL_TIMEFRAMES] as Timeframe[],
   /** Macro context timeframes (never produce their own signal). */
   contextTimeframes: ["1d"] as Timeframe[],
   strategyVersion: STRATEGY_VERSION as string,
@@ -361,11 +382,31 @@ export const DEFAULT_SETTINGS = {
   slippagePct: 0.03,
   /** Funding allowance for the whole trade, in percent. */
   fundingReservePct: 0.01,
+  /**
+   * Execution assumptions. The legacy fields above remain the fallback for
+   * old stored settings and for callers that do not provide an exchange.
+   * Percentages are percent of notional; funding rates elsewhere are fractions.
+   */
+  execution: {
+    /** Optional per-exchange maker/limit and taker/market overrides. */
+    feesByExchange: {} as Record<string, { makerPct: number; takerPct: number }>,
+    defaultMakerFeePct: 0.06,
+    defaultTakerFeePct: 0.06,
+    /** Set either multiplier above zero to enable volatility/spread pressure. */
+    slippageVolatilityMultiplier: 0,
+    slippageSpreadMultiplier: 0,
+    slippageReferenceVolatilityPct: 0.5,
+    slippageReferenceSpreadPct: 0.08,
+    limitSlippageFactor: 1,
+    fundingMode: "HYBRID" as "HYBRID" | "HISTORICAL" | "ESTIMATED",
+    /** Estimated cost per missing eight-hour window, in percent. */
+    missingFundingWindowPct: 0.01,
+  },
 
   /** Historical testing */
   /** Pionex keeps about 10,000 candles per interval, so 15m reaches back ~100 days. */
   backtestPeriodDays: 90,
-  backtestEntryTf: "15m" as Timeframe,
+  backtestEntryTf: "1h" as Timeframe,
   backtestMaxBarsPerSymbol: 40000,
   backtestMinDataCoveragePct: 60,
   backtestConcurrency: 2,
@@ -430,7 +471,7 @@ export type PresetConfig = {
   opportunities?: Partial<Pick<AppSettings["opportunities"], "entryToleranceAtr" | "validityCandles" | "cooldownCandles" | "breakoutBars" | "breakoutVolume" | "stopLookback" | "stopBufferAtr" | "minStopAtr" | "maxStopAtr" | "tpR" | "trailAtr" | "maxHoldBars">>;
 };
 
-/** The built-in preset of each timeframe. All three run at once. */
+/** Built-in presets. Production runs H1/H4; Scalper is available only to explicit M15 research. */
 export const PRESET_FOR: Record<SignalTimeframe, PresetId> = { "15m": "scalper", "1h": "intraday", "4h": "swing" };
 
 export const PRESETS: Record<PresetId, PresetConfig> = {

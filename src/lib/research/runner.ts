@@ -7,7 +7,7 @@
 import { and, asc, desc, eq, gte, inArray, isNull, lt, or, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { instruments, researchExperiments, researchUnits } from "@/db/schema";
-import { type AppSettings, STRATEGY_VERSION, type Timeframe, TF_MS } from "@/lib/config";
+import { isActiveSignalTimeframe, type AppSettings, STRATEGY_VERSION, type Timeframe, TF_MS } from "@/lib/config";
 import { getHistoricalCandles } from "@/lib/engine/candles";
 import { mergeDraws, type ChanceDraws } from "@/lib/engine/chance";
 import { HTF_CONTEXT } from "@/lib/engine/confluence";
@@ -57,13 +57,22 @@ function hash(v: unknown): string {
 /** Only what changes a trade. Alerts or the number of pairs do not make it a new question. */
 export const rulesHash = (s: AppSettings) =>
   hash([s.smc, s.vuManChu, s.macd, s.asi, s.emaPeriod, s.atrPeriod, s.confluence, s.scoreWeights, s.minScore, s.minRiskReward, s.slAtrBuffer, s.tpR, s.trailAtr, s.entryToleranceAtr, s.entryExpiryCandles, s.maxHoldBars, s.maxStopAtrMultiple, s.minStopAtrMultiple,
-    s.minAtrPctOfPrice, s.maxAtrPctOfPrice, s.idealAtrMinPct, s.idealAtrMaxPct, s.feeRatePct, s.slippagePct, s.fundingReservePct]);
+    s.minAtrPctOfPrice, s.maxAtrPctOfPrice, s.idealAtrMinPct, s.idealAtrMaxPct, s.feeRatePct, s.slippagePct, s.fundingReservePct, s.execution]);
 
-type Ask = { kind: Kind; tf: Timeframe; by: "SYSTEM" | "USER"; variant?: Variant; source?: number; settings?: AppSettings; now?: number };
+type Ask = {
+  kind: Kind; tf: Timeframe; by: "SYSTEM" | "USER"; variant?: Variant; source?: number;
+  settings?: AppSettings; now?: number; /** Explicit research context; never inferred from a chart URL. */
+  research?: boolean;
+};
 
 /** Stores a question, unless the same one has been asked. */
 export async function enqueue(a: Ask): Promise<{ id: number | null; reason: string | null }> {
-  const s = a.settings ?? (await getEffectiveSettings(a.tf));
+  if (a.tf === "15m" && a.research !== true) throw new Error("M15 research requires an explicit research request");
+  const s = a.settings ?? (await getEffectiveSettings(a.tf, { research: a.tf === "15m" && a.research === true }));
+  // A chart or a preset can address M15 without granting permission to run it.
+  // Both the research context and the persisted opt-in are required here, so
+  // direct callers cannot bypass the route's check.
+  if (a.tf === "15m" && s.research.allowM15 !== true) throw new Error("M15 research requires research.allowM15 opt-in");
   const now = a.now ?? Date.now();
   const provider = await getProvider();
   const symbols = (await db.select({ symbol: instruments.symbol }).from(instruments).where(lt(instruments.rank, 9999)).orderBy(asc(instruments.rank)).limit(s.research.pairs)).map((r) => r.symbol);
@@ -116,11 +125,16 @@ export async function plan(s: AppSettings, now = Date.now()): Promise<number | n
   if (open.length) return null;
   const since = new Date(now - s.research.cooldownDays * DAY);
   const recent = await db.select({ kind: researchExperiments.kind, tf: sql<string>`${researchExperiments.spec} ->> 'tf'` }).from(researchExperiments).where(gte(researchExperiments.createdAt, since));
+  const researchTimeframes = [
+    ...s.signalTimeframes.filter(isActiveSignalTimeframe),
+    ...(s.research.allowM15 ? ["15m" as const] : []),
+  ];
   for (const kind of ["ABLATION", "OPTIMIZE"] as const) {
-    for (const tf of s.signalTimeframes) {
+    for (const tf of researchTimeframes) {
       if (recent.some((r) => r.kind === kind && r.tf === tf)) continue;
-      // Asked about the rules that timeframe runs on.
-      const { id } = await enqueue({ kind, tf, by: "SYSTEM", settings: { ...(await getEffectiveSettings(tf)), research: s.research }, now });
+      // M15 is included only by the explicit research opt-in, never by the production scan list.
+      const effective = await getEffectiveSettings(tf, { research: tf === "15m" });
+      const { id } = await enqueue({ kind, tf, by: "SYSTEM", settings: { ...effective, research: s.research }, now, research: tf === "15m" });
       if (id) return id;
     }
   }
@@ -384,7 +398,7 @@ async function ended(e: Experiment, verdict: string): Promise<void> {
   const spec = e.spec as Spec;
   emit("RESEARCH_ENDED", `${e.id}:${e.phase}`, `${e.kind} ${spec.tf}`, { id: e.id, verdict });
   if (verdict !== "CANDIDATE") return;
-  if (e.kind !== "SHADOW") await enqueue({ kind: "SHADOW", tf: spec.tf, by: "SYSTEM", variant: spec.chosen as Variant, source: e.id, settings: spec.settings });
+  if (e.kind !== "SHADOW") await enqueue({ kind: "SHADOW", tf: spec.tf, by: "SYSTEM", variant: spec.chosen as Variant, source: e.id, settings: spec.settings, research: spec.tf === "15m" });
   const proposed = e.kind === "SHADOW" ? null : await proposeCandidate(e).catch((err) => { log("warn", "research-proposal", { id: e.id, error: (err as Error).message }); return null; });
   await tell("RESEARCH_CANDIDATE", e.id, e.kind === "SHADOW" ? "A shadow test needs your decision" : "Research found a candidate", `${spec.chosen?.key} on ${spec.tf} passed every check of experiment ${e.id}.${proposed ? ` It is proposed as ${proposed}.` : ""} Nothing changes until you approve it.`);
 }
@@ -457,7 +471,7 @@ export async function shadowOf(id: number, key: string): Promise<{ id: number | 
   const spec = e.spec as Spec;
   const variant = [...spec.variants, ...(spec.fine ?? [])].find((v) => v.key === key);
   if (!variant) throw new Error("That variant is not part of the experiment");
-  return enqueue({ kind: "SHADOW", tf: spec.tf, by: "USER", variant, source: id });
+  return enqueue({ kind: "SHADOW", tf: spec.tf, by: "USER", variant, source: id, settings: spec.settings, research: spec.tf === "15m" });
 }
 
 export async function experiments(limit = 30) {

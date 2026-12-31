@@ -13,7 +13,7 @@ import {
   agentAssessments, agentDebates, healthEvents, improvementProposals, instruments, lifecycleEvents, marketSnapshots, modelInvocations, paperTrades, riskDecisions, scanJobs, signalCandidates, signals,
   strategyEvents, strategyVersions, tradeReviews, validationRuns,
 } from "@/db/schema";
-import { OPEN_SIGNAL_STATUSES, STRATEGY_VERSION } from "@/lib/config";
+import { FORWARD_GATE_DAYS, FORWARD_GATE_TRADES, OPEN_SIGNAL_STATUSES, STRATEGY_VERSION } from "@/lib/config";
 import { validityOf, type ValidityLabel } from "@/lib/engine/lifecycle";
 import { accountState, OVER_LIMIT } from "@/lib/engine/paper";
 import { activePresetConfig, getEffectiveSettings } from "@/lib/engine/presets";
@@ -306,7 +306,7 @@ export async function learning() {
     proposals: proposals.map((p) => ({ ...p, stage: versions.find((v) => v.id === p.versionId)?.stage ?? "PROPOSED", params: versions.find((v) => v.id === p.versionId)?.params ?? {}, runs: runs.filter((r) => r.versionId === p.versionId) })),
     testing: validating(),
     canOperate: !process.env.APP_PASSWORD && process.env.NODE_ENV === "production" ? "Set APP_PASSWORD on the server to test, approve or roll back versions." : null,
-    note: "A version runs only after every test passes and you approve it. A single losing trade never changes a rule.",
+    note: `A version runs only after historical validation, ${FORWARD_GATE_DAYS} days and ${FORWARD_GATE_TRADES} closed post-proposal paper trades with explicit costs, a better positive paper result, and operator approval. Replay and lab shadow results do not count as paper evidence. A single losing trade never changes a rule.`,
   };
 }
 

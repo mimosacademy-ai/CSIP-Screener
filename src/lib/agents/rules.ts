@@ -5,6 +5,7 @@
  */
 import type { AppSettings } from "@/lib/config";
 import { regimeSide, type Regime } from "@/lib/engine/regime";
+import { canonicalRegime } from "@/lib/regimes";
 import { at, viewFor } from "./roles";
 import type { AnalystId, Assessment, Evidence, Snapshot, Stance } from "./types";
 
@@ -78,9 +79,12 @@ function market(view: Record<string, unknown>): Assessment {
   const rank = t.num("frames.1h.features.atrRank");
   const volatility = rank === null ? "UNKNOWN" : rank >= 0.8 ? "EXPANDING" : rank <= 0.2 ? "CONTRACTING" : "NORMAL";
   if (volatility === "EXPANDING") t.concerns.push("Volatility on H1 is near the top of its recent range");
-  const wild = [t.text("market.btc.regime1h"), t.text("frames.1h.regime")].every((r) => r === "VOLATILE");
+  const pairRegime = canonicalRegime(t.text("frames.1h.regime"));
+  // A single disorderly market vetoes every setup. If the reading is absent,
+  // fail closed too: an unnamed regime is not a safe market.
+  const wild = pairRegime === "HIGH_VOLATILITY_ANOMALY" || pairRegime === "UNKNOWN";
   return t.result("MARKET", { regime: t.text("frames.1h.regime") ?? "UNKNOWN", volatility }, ["Bitcoin closing on the other side of EMA200 on H4", "A change of regime on H1"],
-    wild ? "Bitcoin and this pair are both in disorderly volatility." : undefined);
+    wild ? pairRegime === "UNKNOWN" ? "The pair's H1 regime is unavailable, so volatility cannot be judged." : "The pair is in disorderly volatility; do not take a setup." : undefined);
 }
 
 function technical(view: Record<string, unknown>): Assessment {

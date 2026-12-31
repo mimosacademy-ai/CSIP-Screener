@@ -13,6 +13,7 @@ import { replay, type ReplayTrade } from "@/lib/engine/replay";
 import { log } from "@/lib/health";
 import type { Candle } from "@/lib/providers/types";
 import { seeded } from "./patterns";
+import { forwardGateChecks, loadForwardGateEvidence, type ForwardGateEvidence } from "./forwardGate";
 import { checkParams, promote, readParam, TUNABLE, type Params, type TunableKey, withVersion } from "./versions";
 
 export type Stats = { trades: number; avgR: number; profitFactor: number | null; maxDrawdownR: number; winRate: number | null };
@@ -94,16 +95,25 @@ export function judgeHistory(runs: { baseline: ReplayTrade[]; candidate: ReplayT
   return { baseline, candidate, better, walkForward, neighbours, stressed, checks };
 }
 
-export type ForwardResult = { sinceMs: number; baseline: Stats; candidate: Stats; checks: Check[] };
-export function judgeForward(baseline: ReplayTrade[], candidate: ReplayTrade[], sinceMs: number, minTrades: number): ForwardResult {
-  const [b, c] = [statsOf(baseline), statsOf(candidate)];
+export type ForwardResult = {
+  sinceMs: number;
+  baseline: { trades: number; averageR: number | null };
+  candidate: { trades: number; averageR: number | null; incompleteCosts: number };
+  checks: Check[];
+};
+const paperStats = (rows: ForwardGateEvidence["candidate"]) => {
+  const complete = rows.filter((row) => row.costComplete);
   return {
-    sinceMs, baseline: b, candidate: c,
-    checks: [
-      { name: "Enough paper trades", pass: c.trades >= minTrades, detail: `${c.trades} since the proposal, ${minTrades} needed` },
-      { name: "Result", pass: c.avgR > 0 && c.avgR > b.avgR, detail: `${f(c.avgR)} per trade against ${f(b.avgR)}; it must also be above zero` },
-    ],
+    trades: complete.length,
+    averageR: complete.length ? complete.reduce((sum, row) => sum + row.r, 0) / complete.length : null,
+    incompleteCosts: rows.length - complete.length,
   };
+};
+/** Forward validation reads stored paper trades; it never replays candles into evidence. */
+export function judgeForward(evidence: ForwardGateEvidence): ForwardResult {
+  const baseline = paperStats(evidence.baseline);
+  const candidate = paperStats(evidence.candidate);
+  return { sinceMs: evidence.sinceMs, baseline, candidate, checks: forwardGateChecks(evidence) };
 }
 
 /** The parameter values one step away from the candidate's own changes. */
@@ -153,6 +163,46 @@ async function versionSettings(id: string): Promise<{ settings: AppSettings; par
   return { settings: withVersion(plain, id, params), params, createdAt: row.createdAt, stage: row.stage };
 }
 
+/** A forward run reads paper evidence only. It cannot manufacture evidence by replay. */
+async function startForwardValidation(
+  versionId: string,
+  proposal: typeof improvementProposals.$inferSelect,
+  candidate: { params: Params },
+): Promise<{ runId: number; done: Promise<void> }> {
+  if (g.__validating) throw new Error(`${g.__validating} is being tested. Wait for it to finish.`);
+  const toMs = Date.now();
+  g.__validating = versionId;
+  let run: { id: number };
+  try {
+    [run] = await db.insert(validationRuns).values({
+      versionId, baselineId: proposal.baselineId, kind: "FORWARD", status: "RUNNING",
+      params: { fromMs: proposal.createdAt.getTime(), toMs, candidate: candidate.params },
+    }).returning({ id: validationRuns.id });
+  } catch (err) {
+    g.__validating = null;
+    throw err;
+  }
+  const work = async () => {
+    try {
+      const evidence = await loadForwardGateEvidence(versionId, proposal.baselineId, Date.now());
+      const result = judgeForward(evidence);
+      const passed = result.checks.every((check) => check.pass);
+      await db.update(validationRuns).set({
+        status: "COMPLETE", progress: 100,
+        result: { ...result, elapsedDays: evidence.elapsedDays },
+        passed, finishedAt: new Date(),
+      }).where(eq(validationRuns.id, run.id));
+      if (passed) await promote(versionId, "PAPER_VALIDATED", "SYSTEM", `Passed the locked forward paper gate in run ${run.id}`);
+    } catch (err) {
+      log("error", "validation-failed", { versionId, error: (err as Error).message });
+      await db.update(validationRuns).set({ status: "FAILED", error: (err as Error).message.slice(0, 500), finishedAt: new Date() }).where(eq(validationRuns.id, run.id));
+    } finally {
+      g.__validating = null;
+    }
+  };
+  return { runId: run.id, done: work() };
+}
+
 /** Starts the tests in the background. Only one runs at a time. */
 export async function startValidation(versionId: string, kind: "HISTORY" | "FORWARD"): Promise<{ runId: number; done: Promise<void> }> {
   if (g.__validating) throw new Error(`${g.__validating} is being tested. Wait for it to finish.`);
@@ -161,32 +211,37 @@ export async function startValidation(versionId: string, kind: "HISTORY" | "FORW
   const candidate = await versionSettings(versionId);
   const need = kind === "HISTORY" ? "PROPOSED" : "BACKTESTED";
   if (candidate.stage !== need) throw new Error(`This test is for versions in ${need}; ${versionId} is ${candidate.stage}`);
+  if (kind === "FORWARD") return startForwardValidation(versionId, proposal, candidate);
+
   const running = await getEffectiveSettings();
   const base = await versionSettings(running.strategyVersion);
   // A version is tested on a timeframe that gives signals.
   const tf = running.signalTimeframes.includes(running.preferredTimeframe) ? running.preferredTimeframe : running.signalTimeframes[0];
   const toMs = Date.now();
-  const fromMs = kind === "HISTORY" ? toMs - DAYS[tf] * TF_MS["1d"] : candidate.createdAt.getTime();
+  const fromMs = toMs - DAYS[tf] * TF_MS["1d"];
   const symbols = (await db.select({ symbol: instruments.symbol }).from(instruments).where(lt(instruments.rank, 9999)).orderBy(asc(instruments.rank)).limit(PAIRS)).map((r) => r.symbol);
   if (!symbols.length) throw new Error("No pairs yet. Wait for the first scan.");
   g.__validating = versionId;
   let run: { id: number };
   try {
-    [run] = await db.insert(validationRuns).values({ versionId, baselineId: base.settings.strategyVersion, kind, status: "RUNNING", params: { symbols, tf, fromMs, toMs, candidate: candidate.params, baseline: base.params } }).returning({ id: validationRuns.id });
+    [run] = await db.insert(validationRuns).values({
+      versionId, baselineId: base.settings.strategyVersion, kind, status: "RUNNING",
+      params: { symbols, tf, fromMs, toMs, candidate: candidate.params, baseline: base.params },
+    }).returning({ id: validationRuns.id });
   } catch (err) {
     g.__validating = null;
     throw err;
   }
 
   const work = async () => {
-    const near = kind === "HISTORY" ? neighbourParams(candidate.params, base.settings) : [];
+    const near = neighbourParams(candidate.params, base.settings);
     const variants: Array<{ key: string; settings: AppSettings }> = [
       { key: "baseline", settings: base.settings },
       { key: "candidate", settings: candidate.settings },
       ...near.map((n) => ({ key: n.label, settings: withVersion(base.settings, versionId, { ...base.params, ...n.params }) })),
-      ...(kind === "HISTORY" ? [{ key: "stressed", settings: { ...candidate.settings, feeRatePct: candidate.settings.feeRatePct * 1.5, slippagePct: candidate.settings.slippagePct * 1.5, fundingReservePct: candidate.settings.fundingReservePct * 1.5 } }] : []),
+      { key: "stressed", settings: { ...candidate.settings, feeRatePct: candidate.settings.feeRatePct * 1.5, slippagePct: candidate.settings.slippagePct * 1.5, fundingReservePct: candidate.settings.fundingReservePct * 1.5 } },
     ];
-    const total = symbols.length * (1 + variants.length);
+    const total = symbols.length * variants.length;
     let step = 0;
     const tick = async () => {
       step++;
@@ -204,12 +259,14 @@ export async function startValidation(versionId: string, kind: "HISTORY" | "FORW
         }
       }
       const of = (k: string) => trades.get(k)!;
-      const result = kind === "HISTORY"
-        ? judgeHistory({ baseline: of("baseline"), candidate: of("candidate"), neighbours: near.map((n) => ({ label: n.label, trades: of(n.label) })), stressed: of("stressed") }, fromMs, toMs, running.learning.minOosTrades)
-        : judgeForward(of("baseline"), of("candidate"), fromMs, running.learning.minForwardTrades);
+      const result = judgeHistory({
+        baseline: of("baseline"), candidate: of("candidate"),
+        neighbours: near.map((n) => ({ label: n.label, trades: of(n.label) })),
+        stressed: of("stressed"),
+      }, fromMs, toMs, running.learning.minOosTrades);
       const passed = result.checks.every((c) => c.pass);
       await db.update(validationRuns).set({ status: "COMPLETE", progress: 100, result: { ...result, pairs: data.map((d) => d.symbol) }, passed, finishedAt: new Date() }).where(eq(validationRuns.id, run.id));
-      if (passed) await promote(versionId, kind === "HISTORY" ? "BACKTESTED" : "PAPER_VALIDATED", "SYSTEM", `Passed every ${kind === "HISTORY" ? "historical" : "paper"} check in run ${run.id}`);
+      if (passed) await promote(versionId, "BACKTESTED", "SYSTEM", `Passed every historical check in run ${run.id}`);
     } catch (err) {
       log("error", "validation-failed", { versionId, error: (err as Error).message });
       await db.update(validationRuns).set({ status: "FAILED", error: (err as Error).message.slice(0, 500), finishedAt: new Date() }).where(eq(validationRuns.id, run.id));

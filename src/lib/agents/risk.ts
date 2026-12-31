@@ -1,6 +1,7 @@
 /** Agent 6. Pure arithmetic and limits; a failed check is a veto that nothing downstream can lift. */
 import type { AppSettings } from "@/lib/config";
 import { positionSize, roundTripCostPct, type PositionSize } from "@/lib/engine/trade";
+import { quoteFromSnapshot } from "@/lib/engine/liveCosting";
 import type { Snapshot } from "./types";
 
 /** The directive's floor and ceiling. Settings can be stricter, never looser. */
@@ -36,10 +37,18 @@ export function decideRisk(snap: Snapshot, account: AccountState, s: AppSettings
   const check = (name: string, pass: boolean, detail: string) => checks.push({ name, pass, detail });
   const { setup, flow, price } = snap;
   const sign = snap.direction === "LONG" ? 1 : -1;
-  const cost = roundTripCostPct(s);
+  let cost = roundTripCostPct(s);
+  let costProblem: string | null = null;
+  try {
+    cost = quoteFromSnapshot(s, snap).quote.totalPct;
+  } catch (err) {
+    // Never size a position when its original execution basis is unavailable.
+    costProblem = (err as Error).message;
+  }
   const riskPct = Math.min(MAX_RISK_PCT, s.risk.riskPerTradePct);
 
   check("Data is fresh and complete", snap.problems.length === 0, snap.problems.length ? snap.problems.join("; ") : "All frames end on their newest closed candle");
+  if (costProblem) check("Cost basis", false, costProblem);
 
   const ordered = setup.stop !== null && sign * (setup.entry - setup.stop) > 0 && sign * (setup.tp1 - setup.entry) > 0 && sign * (setup.tp2 - setup.tp1) > 0;
   check("Stop, entry and targets are in order", ordered, setup.stop === null ? "There is no structural stop" : `Stop ${setup.stop}, entry ${setup.entry}, TP1 ${setup.tp1}`);
@@ -59,7 +68,7 @@ export function decideRisk(snap: Snapshot, account: AccountState, s: AppSettings
 
   // Sized for the worst fill the entry zone allows, so a fill there still risks no more than planned.
   const worst = sign > 0 ? setup.zoneHigh : setup.zoneLow;
-  const size = setup.stop === null ? null : positionSize(account.equity, riskPct, worst, setup.stop, cost);
+  const size = setup.stop === null || costProblem ? null : positionSize(account.equity, riskPct, worst, setup.stop, cost);
   check("Position size", size !== null && size.leverage <= s.risk.maxLeverage, size === null ? "Cannot be sized" : `${size.leverage.toFixed(1)}x of equity, at most ${s.risk.maxLeverage}x`);
 
   const lossPct = account.dayStartEquity > 0 ? (-account.dayPnl / account.dayStartEquity) * 100 : 100;

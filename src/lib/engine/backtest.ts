@@ -4,7 +4,9 @@ import { db } from "@/db";
 import { backtestJobs, backtestResults } from "@/db/schema";
 import { type AppSettings, type Direction, type Timeframe, TF_MS } from "@/lib/config";
 import { pooledMap } from "@/lib/providers/http";
+import { getProvider } from "@/lib/providers/registry";
 import type { Candle } from "@/lib/providers/types";
+import { loadFundingHistory, type FundingHistoryResult } from "./fundingHistory";
 import { getHistoricalCandles } from "./candles";
 import { HTF_CONTEXT } from "./confluence";
 import { getEffectiveSettings, presetForTimeframe } from "./presets";
@@ -22,6 +24,8 @@ export type BacktestBundle = {
   dataToMs: number;
   bars: number;
   expectedBars: number;
+  /** Funding provenance is returned separately from performance metrics. */
+  funding: FundingHistoryResult;
   metrics: BacktestMetrics;
   run: ReplayResult;
 };
@@ -42,6 +46,7 @@ export async function runBacktestForSymbol(
   const htfs = HTF_CONTEXT[tf];
   const [candles, ...higher] = await Promise.all([load(tf), ...htfs.map(load)]);
   const htf: Partial<Record<Timeframe, Candle[]>> = Object.fromEntries(htfs.map((t, k) => [t, higher[k]]));
+  const provider = await getProvider();
 
   const expectedBars = Math.round((endMs - startMs) / TF_MS[tf]);
   const inWindow = candles.filter((c) => c.openTimeMs >= startMs).length;
@@ -49,9 +54,15 @@ export async function runBacktestForSymbol(
     candles.length > settings.confluence.emaWarmupBars && inWindow >= expectedBars * (settings.backtestMinDataCoveragePct / 100);
   const fromMs = Math.max(startMs, candles[0]?.openTimeMs ?? startMs);
   const toMs = candles[candles.length - 1]?.closeTimeMs ?? endMs;
+  const funding = await loadFundingHistory(provider, symbol, fromMs, toMs);
+  const fundingProvenance = { complete: funding.complete, ...(funding.warning ? { warning: funding.warning } : {}) };
   const run: ReplayResult = sufficientData
-    ? replay({ symbol, tf, candles, htf, settings, fromMs })
-    : { trades: [], signals: 0, unfilled: 0, openAtEnd: 0, setups: [], funnel: [], chance: null };
+    ? replay({ symbol, tf, candles, htf, settings, fromMs, exchange: provider.id, execution: { exchange: provider.id }, funding: funding.events, fundingProvenance })
+    : {
+        trades: [], signals: 0, unfilled: 0, openAtEnd: 0, setups: [], funnel: [], chance: null,
+        fundingComplete: funding.complete,
+        ...(funding.warning ? { fundingWarning: funding.warning } : {}),
+      };
   const metrics = summarize(run, settings, fromMs, toMs);
 
   if (opts.persist !== false) {
@@ -84,7 +95,7 @@ export async function runBacktestForSymbol(
     }
   }
 
-  return { symbol, entryTf: tf, periodDays, sufficientData, dataFromMs: fromMs, dataToMs: toMs, bars: candles.length, expectedBars, metrics, run };
+  return { symbol, entryTf: tf, periodDays, sufficientData, dataFromMs: fromMs, dataToMs: toMs, bars: candles.length, expectedBars, funding, metrics, run };
 }
 
 export type JobParams = { symbols: string[]; periodDays?: number; entryTf?: Timeframe; concurrency?: number };

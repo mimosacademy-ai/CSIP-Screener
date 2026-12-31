@@ -3,7 +3,7 @@ import { and, desc, eq } from "drizzle-orm";
 import { db } from "@/db";
 import { backtestResults, instruments, signals } from "@/db/schema";
 import { getEffectiveSettings, rulesByTimeframe } from "@/lib/engine/presets";
-import { TF_MS, type Timeframe } from "@/lib/config";
+import { ALL_TIMEFRAMES, TF_MS, type Timeframe } from "@/lib/config";
 import { getCandles } from "@/lib/engine/candles";
 import { analyzeMultiTimeframe } from "@/lib/engine/mtf";
 import { decideSignal } from "@/lib/engine/signal";
@@ -18,7 +18,11 @@ export async function GET(req: Request, ctx: { params: Promise<{ symbol: string 
   const symbol = decodeURIComponent(rawSymbol).toUpperCase();
   const url = new URL(req.url);
   const settings = await getEffectiveSettings();
-  const entryTf = (url.searchParams.get("tf") ?? settings.preferredTimeframe) as Timeframe;
+  const requestedTf = url.searchParams.get("tf");
+  if (requestedTf !== null && !(ALL_TIMEFRAMES as readonly string[]).includes(requestedTf)) {
+    return NextResponse.json({ error: `Unsupported timeframe: ${requestedTf}` }, { status: 400 });
+  }
+  const entryTf = (requestedTf ?? settings.preferredTimeframe) as Timeframe;
 
   const inst = await db.select().from(instruments).where(eq(instruments.symbol, symbol)).limit(1);
   if (!inst.length) {
@@ -26,12 +30,13 @@ export async function GET(req: Request, ctx: { params: Promise<{ symbol: string 
   }
 
   const mtf = await analyzeMultiTimeframe(symbol, settings, {});
+  const rules = await rulesByTimeframe();
   const decision = decideSignal(
     symbol,
     mtf,
     settings,
     { symbol, tickSize: inst[0].tickSize, pricePrecision: inst[0].pricePrecision },
-    await rulesByTimeframe(),
+    rules,
   );
 
   // ---- chart payload for the recommended entry timeframe ----
@@ -50,23 +55,28 @@ export async function GET(req: Request, ctx: { params: Promise<{ symbol: string 
   const recentEvents = smc.events.slice(-60);
   const recentZones = smc.zones.slice(-40);
 
-  // ---- historical performance for this configuration ----
-  const periodDays = settings.backtestPeriodDays;
+  // ---- historical performance for the recommended setup's own configuration ----
+  // The chart timeframe is only a view. Do not attach a backtest from another
+  // preset, strategy version, or an unrequested research timeframe to it.
   const rec = decision.recommended;
-  const btRows = rec
+  const backtestRules = rec ? rules[rec.tf] : undefined;
+  const btRows = rec && backtestRules
     ? await db
         .select()
         .from(backtestResults)
         .where(
           and(
             eq(backtestResults.symbol, symbol),
-            eq(backtestResults.entryTf, chartTf),
-            eq(backtestResults.periodDays, periodDays),
+            eq(backtestResults.entryTf, rec.tf),
+            eq(backtestResults.periodDays, backtestRules.settings.backtestPeriodDays),
+            eq(backtestResults.presetId, backtestRules.presetId),
+            eq(backtestResults.strategyVersion, backtestRules.settings.strategyVersion),
+            eq(backtestResults.direction, "BOTH"),
           ),
         )
-        .limit(3)
+        .limit(1)
     : [];
-  const btForDirection = btRows.find((r) => r.direction === "BOTH") ?? null;
+  const btForDirection = btRows[0] ?? null;
 
   const liveSignals = await db
     .select()

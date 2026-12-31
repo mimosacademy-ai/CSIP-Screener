@@ -1,18 +1,15 @@
 /**
- * Trade plan and lifecycle. The live monitor and the backtest both advance a trade
- * through `stepTrade`, so a live result and a replayed result mean the same thing.
+ * Trade plan and lifecycle shared by live monitoring and historical replay.
  *
- *  pending -> price trades inside the entry zone               -> open
- *          -> the stop level trades first                      -> INVALIDATED
- *          -> TP1 trades first                                 -> MISSED_ENTRY
- *          -> the entry window runs out                        -> EXPIRED
- *  open    -> 50% off at TP1, stop moves to the fill price, 25% at TP2, 25% at TP3
- *             With a trailing stop the second half has no target: after TP1 its stop
- *             follows the best price at a fixed distance and never falls below the fill.
- *
- * When one candle touches both the stop and a target, the stop counts first.
+ * The default intrabar assumption is deliberately conservative: if one candle
+ * touches both the stop and the next target, the stop is evaluated first. The
+ * dual-scenario helper also returns the target-first outcome for uncertainty
+ * analysis; OHLC data cannot tell us which occurred first.
  */
 import type { AppSettings, Direction, EntryStatus } from "@/lib/config";
+import type { ExecutionCostQuote } from "./execution";
+
+export { roundTripCostPct } from "./execution";
 
 export const EXIT_FRACTIONS = [0.5, 0.25, 0.25] as const;
 
@@ -33,6 +30,13 @@ export type TradePlan = {
   trail?: number | null;
 };
 
+/** A numeric cost is the legacy model; a quote retains its cost components. */
+export type TradeCostQuote = Partial<ExecutionCostQuote> & Pick<ExecutionCostQuote, "totalPct">;
+export type TradeCost =
+  | number
+  | TradeCostQuote
+  | ((bar: PriceBar, state: TradeState) => number | TradeCostQuote);
+
 export type TradeState = {
   phase: "PENDING" | "OPEN" | "CLOSED";
   status: EntryStatus;
@@ -48,14 +52,14 @@ export type TradeState = {
   r: number | null;
   /** A candle touched both the stop and the next target. */
   ambiguous: boolean;
+  /** Cost quote used for the closed result, when the caller supplied one. */
+  cost?: TradeCostQuote;
+  costPct?: number;
+  fundingPct?: number | null;
 };
 
 export type PriceBar = { openMs: number; closeMs: number; open: number; high: number; low: number; close: number };
-
-/** Round-trip cost in percent of the entry price: two fees, two slippages, a funding reserve. */
-export function roundTripCostPct(s: AppSettings): number {
-  return 2 * (s.feeRatePct + s.slippagePct) + s.fundingReservePct;
-}
+export type IntrabarOrdering = "STOP_FIRST" | "TARGET_FIRST";
 
 /** Reward to risk of one target after costs. */
 export function netRiskReward(entry: number, stop: number, target: number, costPct: number): number {
@@ -65,16 +69,17 @@ export function netRiskReward(entry: number, stop: number, target: number, costP
 }
 
 /** Reward to risk of a target before costs. */
-export const grossRiskReward = (entry: number, stop: number, target: number): number | null => (entry !== stop ? Math.abs(target - entry) / Math.abs(entry - stop) : null);
+export const grossRiskReward = (entry: number, stop: number, target: number): number | null =>
+  entry !== stop ? Math.abs(target - entry) / Math.abs(entry - stop) : null;
 
-/** What is wrong with a set of levels, or null. A stop on the wrong side would make every later number wrong too. */
+/** What is wrong with a set of levels, or null. */
 export function levelProblem(direction: Direction, entry: number, stop: number | null, targets: number[]): string | null {
   const sign = direction === "LONG" ? 1 : -1;
   if (stop === null || ![entry, stop, ...targets].every((v) => Number.isFinite(v) && v > 0)) return "a price level is missing";
   if (sign * (entry - stop) <= 0) return `the stop of a ${direction.toLowerCase()} is on the wrong side of the entry`;
   let last = entry;
   for (const t of targets) {
-    if (sign * (t - entry) <= 0 || sign * (t - last) < 0) return `the targets of a ${direction.toLowerCase()} are not in order beyond the entry`;
+    if (sign * (t - entry) <= 0 || sign * (t - last) < 0) return "the targets of a " + direction.toLowerCase() + " are not in order beyond the entry";
     last = t;
   }
   return null;
@@ -102,7 +107,7 @@ export function blendedR(plan: TradePlan, fill: number, tpHit: number, exit: num
   return r + left * rAt(exit) - (fill * costPct) / 100 / risk;
 }
 
-/** Where the stop stands: the original one, entry after TP1, or the trailing stop beyond that. */
+/** Where the stop stands: original, breakeven after TP1, or trailing. */
 export function stopNow(plan: TradePlan, st: TradeState): number {
   if (st.fill === null || st.tpHit === 0) return plan.stop;
   if (!plan.trail) return st.fill;
@@ -121,13 +126,22 @@ export function positionSize(equity: number, riskPct: number, entry: number, sto
   return { quantity, notional: quantity * entry, leverage: (quantity * entry) / equity, lossAtStop };
 }
 
-/** Advances a trade by one bar. A live tick is a bar with open = high = low = close. */
-export function stepTrade(plan: TradePlan, prev: TradeState, bar: PriceBar, costPct: number): TradeState {
+function quoteOf(cost: TradeCost, bar: PriceBar, state: TradeState): TradeCostQuote {
+  const value = typeof cost === "function" ? cost(bar, state) : cost;
+  return typeof value === "number" ? { totalPct: value } : value;
+}
+
+function stepTradeInternal(
+  plan: TradePlan,
+  prev: TradeState,
+  bar: PriceBar,
+  cost: TradeCost,
+  ordering: IntrabarOrdering,
+): TradeState {
   if (prev.phase === "CLOSED") return prev;
   const st: TradeState = { ...prev };
   const long = plan.direction === "LONG";
   const sign = long ? 1 : -1;
-  // `worst` and `best` are the candle extremes against and in favour of the trade.
   const worst = long ? bar.low : bar.high;
   const best = long ? bar.high : bar.low;
   const beyond = (px: number, level: number) => sign * (px - level) >= 0;
@@ -137,7 +151,13 @@ export function stepTrade(plan: TradePlan, prev: TradeState, bar: PriceBar, cost
     st.status = status;
     st.exit = exit;
     st.closedMs = ms;
-    if (st.fill !== null && exit !== null) st.r = blendedR(plan, st.fill, st.tpHit, exit, costPct);
+    if (st.fill !== null && exit !== null) {
+      const quote = quoteOf(cost, bar, st);
+      st.cost = quote;
+      st.costPct = quote.totalPct;
+      st.fundingPct = quote.fundingPct ?? null;
+      st.r = blendedR(plan, st.fill, st.tpHit, exit, quote.totalPct);
+    }
     return st;
   };
 
@@ -157,8 +177,7 @@ export function stepTrade(plan: TradePlan, prev: TradeState, bar: PriceBar, cost
     st.status = "ACTIVE";
     st.fill = inside ? bar.open : bar.open > plan.zoneHigh ? plan.zoneHigh : plan.zoneLow;
     st.filledMs = inside ? bar.openMs : bar.closeMs;
-    // Filled part-way through the candle: its high may predate the fill, so targets
-    // wait for the next candle while the stop still counts.
+    // A target touched before a later fill cannot be known from the candle.
     targetsCount = inside;
   } else if (bar.openMs - (st.filledMs ?? plan.confirmedMs) >= plan.maxHoldMs) {
     return close("CLOSED_TIME", bar.open, bar.openMs);
@@ -167,24 +186,73 @@ export function stepTrade(plan: TradePlan, prev: TradeState, bar: PriceBar, cost
   const fill = st.fill as number;
   const risk = Math.abs(fill - plan.stop) || Number.EPSILON;
   const trail = Boolean(plan.trail);
-  // The best price of earlier bars only: within a bar the order of high and low is unknown.
   const stop = stopNow(plan, st);
   st.mae = Math.min(st.mae, (sign * (worst - fill)) / risk);
-  if (through(worst, stop)) {
-    if (targetsCount && !(trail && st.tpHit > 0) && beyond(best, plan.tp[st.tpHit as 0 | 1 | 2])) st.ambiguous = true;
-    // A gap through the stop fills at the open, not at the stop price.
-    const exit = through(bar.open, stop) ? bar.open : stop;
-    return close(st.tpHit === 0 ? "STOP_LOSS_HIT" : trail && stop !== fill ? "CLOSED_TRAIL" : "CLOSED_BE", exit, bar.closeMs);
+  const stopHit = through(worst, stop);
+  const nextTarget: number | null = st.tpHit < (trail ? 1 : 3)
+    ? plan.tp[st.tpHit as 0 | 1 | 2] ?? null
+    : null;
+  const targetHit = targetsCount && nextTarget !== null && beyond(best, nextTarget);
+  if (stopHit && targetHit) st.ambiguous = true;
+
+  const applyTargets = (): TradeState | null => {
+    if (!targetsCount) return null;
+    st.mfe = Math.max(st.mfe, (sign * (best - fill)) / risk);
+    const before = st.tpHit;
+    while (st.tpHit < (trail ? 1 : 3)) {
+      const target = plan.tp[st.tpHit as 0 | 1 | 2];
+      if (target === undefined || !beyond(best, target)) break;
+      st.tpHit = (st.tpHit + 1) as TradeState["tpHit"];
+    }
+    if (st.tpHit === 3) return close("TP3_HIT", plan.tp[2], bar.closeMs);
+    if (st.tpHit > before) {
+      st.status = st.tpHit === 2 ? "TP2_HIT" : "TP1_HIT";
+      if (through(bar.close, fill)) return close("CLOSED_BE", fill, bar.closeMs);
+    }
+    return null;
+  };
+
+  // In the alternative ordering, take the target before re-evaluating the stop.
+  // This is an uncertainty bound, not a claim about the unknowable tick order.
+  if (ordering === "TARGET_FIRST" && stopHit && targetHit && !(trail && st.tpHit > 0)) {
+    const targetResult = applyTargets();
+    if (targetResult) return targetResult;
+  }
+
+  if (through(worst, stopNow(plan, st))) {
+    const currentStop = stopNow(plan, st);
+    const exit = through(bar.open, currentStop) ? bar.open : currentStop;
+    return close(st.tpHit === 0 ? "STOP_LOSS_HIT" : trail && currentStop !== fill ? "CLOSED_TRAIL" : "CLOSED_BE", exit, bar.closeMs);
   }
   if (!targetsCount) return st;
-  st.mfe = Math.max(st.mfe, (sign * (best - fill)) / risk);
-  const before = st.tpHit;
-  while (st.tpHit < (trail ? 1 : 3) && beyond(best, plan.tp[st.tpHit as 0 | 1 | 2])) st.tpHit = (st.tpHit + 1) as TradeState["tpHit"];
-  if (st.tpHit === 3) return close("TP3_HIT", plan.tp[2], bar.closeMs);
-  if (st.tpHit > before) {
-    st.status = st.tpHit === 2 ? "TP2_HIT" : "TP1_HIT";
-    // Closing back through the fill means the breakeven stop traded after TP1.
-    if (through(bar.close, fill)) return close("CLOSED_BE", fill, bar.closeMs);
-  }
-  return st;
+  return applyTargets() ?? st;
+}
+
+/** Advances a trade by one bar, using the conservative stop-first ordering. */
+export function stepTrade(plan: TradePlan, prev: TradeState, bar: PriceBar, cost: TradeCost): TradeState {
+  return stepTradeInternal(plan, prev, bar, cost, "STOP_FIRST");
+}
+
+/** Advance with an explicit ordering; useful for dual-scenario replay. */
+export function stepTradeWithOrdering(
+  plan: TradePlan,
+  prev: TradeState,
+  bar: PriceBar,
+  cost: TradeCost,
+  ordering: IntrabarOrdering,
+): TradeState {
+  return stepTradeInternal(plan, prev, bar, cost, ordering);
+}
+
+/** Both possible outcomes when a candle touches stop and target. */
+export function stepTradeDual(
+  plan: TradePlan,
+  prev: TradeState,
+  bar: PriceBar,
+  cost: TradeCost,
+): { conservative: TradeState; targetFirst: TradeState } {
+  return {
+    conservative: stepTradeInternal(plan, prev, bar, cost, "STOP_FIRST"),
+    targetFirst: stepTradeInternal(plan, prev, bar, cost, "TARGET_FIRST"),
+  };
 }

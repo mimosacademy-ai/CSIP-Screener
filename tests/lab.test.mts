@@ -56,7 +56,9 @@ console.log("2. Configurations");
 {
   for (const tf of SIGNAL_TIMEFRAMES) {
     const id = { "15m": "scalper", "1h": "intraday", "4h": "swing" }[tf] as keyof typeof PRESETS;
-    const live = applyPresetToSettings(PRESETS[id], DEFAULT_SETTINGS), lab = S.baseSettings(tf);
+    // The lab baseline is research even for M15; production callers use the
+    // default H1/H4 context instead.
+    const live = applyPresetToSettings(PRESETS[id], DEFAULT_SETTINGS, { research: tf === "15m" }), lab = S.baseSettings(tf);
     check(`${tf}: the lab starts from what the server runs`, JSON.stringify(live.opportunities) === JSON.stringify(lab.opportunities) && live.minAtrPctOfPrice === lab.minAtrPctOfPrice && live.maxAtrPctOfPrice === lab.maxAtrPctOfPrice && live.preferredTimeframe === lab.preferredTimeframe);
     check(`${tf}: every value in use is one of its choices`, S.AXIS_KEYS.every((k) => S.axisOf(k).values.includes(S.axisOf(k).read(lab))), S.AXIS_KEYS.filter((k) => !S.axisOf(k).values.includes(S.axisOf(k).read(lab))));
   }

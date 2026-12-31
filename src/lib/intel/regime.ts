@@ -5,6 +5,9 @@
  */
 import type { StrategySeries } from "@/lib/engine/confluence";
 import { readFeatures, type FeatureReading } from "@/lib/indicators/features";
+import { canonicalRegime, canonicalRegimeSide, regimePolicy } from "@/lib/regimes";
+
+export { canonicalRegime, canonicalRegimeSide, regimePolicy };
 
 export const REGIMES = ["STRONG_BULL", "WEAK_BULL", "STRONG_BEAR", "WEAK_BEAR", "RANGING", "HIGH_VOLATILITY", "LOW_VOLATILITY", "UNCERTAIN"] as const;
 export type MarketRegime = (typeof REGIMES)[number];
@@ -39,8 +42,11 @@ export function rawRegime(f: FeatureReading, held: MarketRegime = "UNCERTAIN"): 
     if (stacked && slope >= L.strongSlope) return names[0];
     if (leaning && slope >= (inForce ? L.keepSlope : L.startSlope)) return names[1];
   }
-  if (f.atrRank !== null && f.atrRank >= L.highVolatility) return "HIGH_VOLATILITY";
-  if (f.atrRank !== null && f.atrRank <= L.lowVolatility) return "LOW_VOLATILITY";
+  // A confirmed trend has direct evidence. Without one, missing volatility
+  // evidence is uncertain, never a reason to classify the market as ranging.
+  if (f.atrRank === null) return "UNCERTAIN";
+  if (f.atrRank >= L.highVolatility) return "HIGH_VOLATILITY";
+  if (f.atrRank <= L.lowVolatility) return "LOW_VOLATILITY";
   return "RANGING";
 }
 
@@ -119,4 +125,7 @@ function evidenceOf(f: FeatureReading): string[] {
 }
 
 /** Bull, bear or neither: a coarse side for grouping results. */
-export const regimeGroup = (r: MarketRegime) => (r.endsWith("BULL") ? "BULL" : r.endsWith("BEAR") ? "BEAR" : r);
+export const regimeGroup = (r: MarketRegime) => {
+  const canonical = canonicalRegime(r);
+  return canonical === "TRENDING_BULL" ? "BULL" : canonical === "TRENDING_BEAR" ? "BEAR" : canonical;
+};
