@@ -1,0 +1,1 @@
+{"rule":"{\"id\":\"FLOW.1\",\"pairs\":50,\"lookbackHours\":168,\"minCandles\":0.8,\"side\":10,\"delayHours\":1,\"holdHours\":168,\"costPct\":0.18,\"startDay\":\"2026-12-31\",\"judgeDays\":364,\"confidence\":0.95,\"blockDays\":28}","updatedAt":"2026-12-31T07:42:01.658Z","baskets":[]}
