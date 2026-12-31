@@ -185,7 +185,7 @@ Perubahan utama:
 - Bacaan indikator digunakan semula hanya jika setiap nilai candle, exchange dan tetapan sama. Ujian membuktikan bacaan yang digunakan semula sama tepat dengan kiraan baharu pada 62 candle berturut-turut, dan perubahan sekecil 1 per bilion pada mana-mana nilai dikesan. **Logik strategi dan syarat isyarat tidak diubah.**
 - Harga dihantar apabila berubah. Pair yang datanya terputus ditandakan lapuk serta-merta dan tidak boleh disegarkan oleh mesej lain.
 - Satu bacaan DB untuk semua pelawat, dibuang serta-merta apabila scan tamat atau dagangan berubah.
-- Halaman **System** baharu: liputan scan 24 jam, masa scan, latency isyarat, kegagalan permintaan, sambungan semula, umur harga, exchange yang digunakan, DB dan sejarah status. Data sama tersedia melalui MCP `get_system_health`.
+- Halaman **System** baharu: liputan scan 24 jam, masa scan, latency isyarat, kegagalan permintaan, sambungan semula, umur harga, exchange yang digunakan, DB dan sejarah status. Data sama tersedia melalui MCP `get_system_health`, bersama hasil tugas terakhir 12 ejen berjadual (`scheduled`).
 
 Ujian: 393 unit, 60 hujung ke hujung, 146 scanner dan 21 integrasi langsung, semuanya lulus. 35 ujian baharu.
 

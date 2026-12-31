@@ -30,6 +30,7 @@ import { signals as signalsTable, instruments, signalIndicatorSnapshots } from "
 import { and, desc, eq, sql, inArray } from "drizzle-orm";
 import { getSettings } from "@/lib/settings";
 import { withSide } from "@/lib/indicators/side";
+import { crewReport } from "@/lib/ops/view";
 import { agentCentre, dossier, freshness, learning, overview, performance, rankedSignals, systemHealth } from "@/lib/queries";
 
 /** Older records stored a count of votes as the direction; the values beside it give the side the strategy used. */
@@ -226,7 +227,7 @@ export const MCP_TOOLS: McpToolSchema[] = [
   { name: "get_signal_performance", title: "Signal performance", description: "allSignals: win rate, average result and profit factor of every signal the system gave on M15, H1 and H4, traded or not. The rest are results of closed paper trades: win rate with its range, expectancy, profit factor, drawdown and duration, by pair, regime, rating and strategy version. There are no live trades.", readOnlyHint: true, destructiveHint: false, idempotentHint: true, inputSchema: { type: "object", properties: {} } },
   { name: "get_strategy_versions", title: "Strategy versions", description: "The running strategy version, all others with their stage, and the history of changes.", readOnlyHint: true, destructiveHint: false, idempotentHint: true, inputSchema: { type: "object", properties: {} } },
   { name: "get_learning_reports", title: "Learning reports", description: "Post-trade reviews, recurring failure patterns, improvement proposals and their validation results.", readOnlyHint: true, destructiveHint: false, idempotentHint: true, inputSchema: { type: "object", properties: {} } },
-  { name: "get_system_health", title: "System health", description: "Exchange connection, price stream, scanner, database, agents and recent health events.", readOnlyHint: true, destructiveHint: false, idempotentHint: true, inputSchema: { type: "object", properties: {} } },
+  { name: "get_system_health", title: "System health", description: "Exchange connection, price stream, scanner, database, agents and recent health events. scheduled: the twelve scheduled agents, each with how its last tasks ended and what they found.", readOnlyHint: true, destructiveHint: false, idempotentHint: true, inputSchema: { type: "object", properties: {} } },
 ];
 
 export function toolNames(): string[] {
@@ -279,7 +280,7 @@ const impls: Record<string, (args: Record<string, unknown>) => Promise<unknown>>
     return { sample, patterns, reviews, proposals, note };
   },
   async get_system_health() {
-    return { ...(await systemHealth()), agents: (await agentCentre()).agents.map((a) => ({ id: a.id, health: a.health, lastRunAt: a.lastRunAt, lastError: a.lastError })) };
+    return { ...(await systemHealth()), agents: (await agentCentre()).agents.map((a) => ({ id: a.id, health: a.health, lastRunAt: a.lastRunAt, lastError: a.lastError })), scheduled: await crewReport() };
   },
   async get_market_overview() {
     const [preset, schedule, reg, universe] = await Promise.all([
