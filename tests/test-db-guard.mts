@@ -3,7 +3,7 @@
  *
  * Ordinary databases must end in "_test". Supabase projects use the internal
  * database name "postgres", so they require BOTH an explicit opt-in and an
- * exact project-ref match against the direct database hostname.
+ * exact project-ref match against either the direct DB host or pooler username.
  */
 export function assertTestDatabase(): void {
   const raw = process.env.APP_DATABASE_URL?.trim() || process.env.DATABASE_URL?.trim();
@@ -21,10 +21,13 @@ export function assertTestDatabase(): void {
   const databaseName = decodeURIComponent(url.pathname.startsWith("/") ? url.pathname.slice(1) : url.pathname);
   const isSupabaseHost = url.hostname.endsWith(".supabase.co") || url.hostname.endsWith(".supabase.com");
   if (isSupabaseHost) {
-    const suffix = ".supabase.co";
-    const hostRef = url.hostname.startsWith("db.") && url.hostname.endsWith(suffix)
-      ? url.hostname.slice(3, -suffix.length)
+    const directHostRef = url.hostname.startsWith("db.") && url.hostname.endsWith(".supabase.co")
+      ? url.hostname.slice(3, -".supabase.co".length)
       : undefined;
+    const poolerRef = url.hostname.endsWith(".pooler.supabase.com")
+      ? decodeURIComponent(url.username).match(/^postgres\.([a-z0-9]{20})$/)?.[1]
+      : undefined;
+    const hostRef = directHostRef ?? poolerRef;
     const configuredRef = process.env.SUPABASE_TEST_PROJECT_REF?.trim();
     const explicitlyAllowed =
       process.env.ALLOW_TEST_DB_NAME === "1" &&
@@ -32,7 +35,7 @@ export function assertTestDatabase(): void {
       hostRef === configuredRef;
 
     if (!explicitlyAllowed) {
-      throw new Error("Refusing Supabase database-writing test: set ALLOW_TEST_DB_NAME=1 and SUPABASE_TEST_PROJECT_REF to the exact project ref matching db.<ref>.supabase.co.");
+      throw new Error("Refusing Supabase database-writing test: explicit opt-in and exact test project ref must match the direct DB hostname or Session Pooler username.");
     }
     console.log(`Test database guard: explicit Supabase test project ${hostRef} accepted.`);
     return;
