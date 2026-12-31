@@ -14,12 +14,13 @@ if (!name.endsWith("_test")) {
   process.exit(1);
 }
 const { db } = await import("../src/db");
-const { signalLedger, signals } = await import("../src/db/schema");
+const { paperTrades, signalLedger, signals } = await import("../src/db/schema");
 const { DEFAULT_SETTINGS } = await import("../src/lib/config");
 const { forgetAnswers } = await import("../src/lib/answers");
 const { follow, ledgerId, recordFound } = await import("../src/lib/engine/ledger");
 const { deepestFall, readFilter, signalResults, statsOf } = await import("../src/lib/engine/signalResults");
-const { newTrade, stepTrade } = await import("../src/lib/engine/trade");
+const { newTrade, roundTripCostPct, stepTrade } = await import("../src/lib/engine/trade");
+const { AllSignals } = await import("../src/components/AllSignalsView");
 const { Performance } = await import("../src/components/PerformanceView");
 type Found = import("../src/lib/engine/ledger").Found;
 type TradeState = import("../src/lib/engine/trade").TradeState;
@@ -83,6 +84,35 @@ console.log("Pairs that left the list");
   check("candles already counted are not counted again, and a hole is refused", follow(plan, st, start + 4 * Q, [bar(5, 98, 100)], 0.2) === null && follow(plan, st, start + 4 * Q, [bar(3, 90, 110)], 0.2)?.state.phase === "OPEN");
 }
 
+console.log("After a change of exchange");
+{
+  const { followElsewhere } = await import("../src/lib/engine/ledger");
+  const { providerById } = await import("../src/lib/providers/registry");
+  const okx = providerById("OKX")!, bybit = providerById("BYBIT")!, asked: string[] = [];
+  const real = [okx.getKlines, bybit.getKlines];
+  okx.getKlines = async (a) => { asked.push(`${a.symbol}:${a.tf}`); return [bar(4, 99.95, 100.05), bar(5, 99.9, 100.4), bar(6, 98.5, 100.2), bar(7, 100, 100), { ...bar(8, 50, 150), closeTimeMs: now + Q }] as never; };
+  bybit.getKlines = async () => { asked.push("BYBIT"); throw new Error("banned"); };
+  const st = { ...newTrade(), phase: "OPEN", status: "ACTIVE", fill: 100, filledMs: start } as TradeState;
+  const moved = f("MOVEUSDT", st, { exchange: "OKX" });
+  await recordFound([moved], { ...ctx, exchange: "OKX" });
+  const stuck = ["K1USDT", "K2USDT", "K3USDT"].map((x) => f(x, st, { exchange: "BYBIT" }));
+  await recordFound(stuck, { ...ctx, exchange: "BYBIT" });
+  const row = await get(moved), first = [...asked];
+  asked.length = 0; memory();
+  await recordFound([f("DDDUSDT", ended(1))], ctx);
+  check("an open signal is followed to its end on the exchange it came from", row.status === "STOP_LOSS_HIT" && row.r !== null && row.r < -1 && first.includes("MOVEUSDT:15m"), [row.status, row.r, first]);
+  check("one that does not answer is asked twice, then left alone", asked.filter((x) => x === "BYBIT").length === 2 && (await get(stuck[0])).closedAt === null, asked);
+  asked.length = 0;
+  const tried = new Map(await Promise.all(stuck.map(async (x) => [ledgerId(x), now] as const)));
+  await followElsewhere("TEST", tried, now + 60_000);
+  check("nor is the same chart asked again within the hour", !asked.includes("BYBIT"), asked);
+  [okx.getKlines, bybit.getKlines] = real;
+  const still = f("STILLUSDT", st);
+  await recordFound([still], ctx);
+  await recordFound([{ ...still, readTo: still.readTo + 4 * 3_600_000 }], ctx);
+  check("one that stands still is written again after some hours", (await get(still)).readTo === still.readTo + 4 * 3_600_000);
+}
+
 console.log("Figures");
 {
   await db.execute(sql`truncate signals, signal_ledger`);
@@ -113,6 +143,30 @@ console.log("Figures");
   check("the deepest fall is from the peak", deepestFall([2, -1, -2, 4]) === 3 && deepestFall([]) === 0);
   check("unknown filters mean everything", JSON.stringify(readFilter(new URLSearchParams("tf=5m&days=3"))) === '{"tf":null,"days":0}' && readFilter(new URLSearchParams("tf=4h&days=30")).days === 30);
   check("nothing recorded gives no numbers", statsOf([]).winRate === null && statsOf([]).profitFactor === null && statsOf([]).breakEven === null);
+
+  console.log("The paper account that takes every signal");
+  const { allSignalsAccount, openMoney, RISK_USD, START_EQUITY } = await import("../src/lib/engine/allSignals");
+  const running = { ...newTrade(), phase: "OPEN", status: "ACTIVE", fill: 100, filledMs: start } as TradeState;
+  await recordFound([f("P8USDT", running), f("P9USDT", { ...running, filledMs: now - 40 * 86_400_000 }, { plan: { ...plan, confirmedMs: now - 40 * 86_400_000, entryExpiresMs: now - 39 * 86_400_000 } })], ctx);
+  forgetAnswers();
+  const paper = await allSignalsAccount({ tf: null, days: 0 });
+  // Entry 100, stop 99 and costs of 0.2%: a stop costs 1.2 a coin, so 10 USD buys 10 / 1.2 coins, and 1R is that many dollars.
+  const near = (x: number, y: number) => Math.abs(x - y) < 1e-6;
+  const strictUnit = RISK_USD / (1 + roundTripCostPct(DEFAULT_SETTINGS)), unit = RISK_USD / 1.2;
+  const ledgerR = t.sumR + 2.4;
+  check("every ended trade counts once, in dollars", paper.settled.trades === t.ended && near(paper.settled.net, ledgerR * unit - 2.4 * strictUnit), [paper.settled, ledgerR, unit]);
+  check("the balance is the start plus that", near(paper.balance, START_EQUITY + paper.settled.net));
+  check("the curve and the groups end at the same total", near(paper.curve.reduce((a, c) => a + c.net, 0), paper.settled.net) && Object.values(paper.parts).every((l) => near(l.reduce((a, x) => a + x.net, 0), paper.settled.net) && l.reduce((a, x) => a + x.trades, 0) === t.ended));
+  check("one that never entered is not a trade, one whose end is unknown is not open", paper.open.count === 1 && paper.openTrades[0].symbol === "P8USDT", paper.open);
+  check("without a live price an open trade has no value", paper.open.priced === 0 && paper.open.net === 0 && paper.equity === paper.balance);
+  check("trades open at the same time are added up", paper.peakOpen === 6 && near(paper.peakLeverage, paper.peakNotional / START_EQUITY), paper.peakOpen);
+  check("a stop, costs included, loses exactly the risk", near(openMoney(plan, running, 0.2, 99, now) as number, -RISK_USD));
+  check("an open trade is worth its price less costs", near(openMoney(plan, running, 0.2, 100.5, now) as number, 0.3 * unit), openMoney(plan, running, 0.2, 100.5, now));
+  check("half sold at TP1 stays earned", near(openMoney({ ...plan, trail: 3 }, { ...running, tpHit: 1, status: "TP1_HIT", mfe: 1 }, 0.2, 100.5, now) as number, (0.5 + 0.25 - 0.2) * unit));
+  check("a filter narrows it", (await allSignalsAccount({ tf: "4h", days: 7 })).settled.trades === (await signalResults({ tf: "4h", days: 7 })).total.ended);
+  const account = (lang: "ms" | "en", data: unknown) => renderToStaticMarkup(createElement(AllSignals, { data: data as never, error: null, lang, tf: "", days: 0, onTf: () => {}, onDays: () => {} }));
+  check("the page says what was lost and that it is a simulation", account("ms", paper).includes(`Rugi $${Math.round(-paper.settled.net)} daripada 5 dagangan simulasi`) && account("en", paper).includes("no real orders"));
+  check("asking for it writes nothing", (await db.$count(paperTrades)) === 0);
 
   const show = (lang: "ms" | "en", data: unknown) => renderToStaticMarkup(createElement(Performance, { data: data as never, error: null, lang, tf: "", days: 0, onTf: () => {}, onDays: () => {} }));
   const ms = show("ms", JSON.parse(JSON.stringify(all))), en = show("en", JSON.parse(JSON.stringify(all)));

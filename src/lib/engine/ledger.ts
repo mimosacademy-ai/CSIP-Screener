@@ -4,13 +4,14 @@
  *
  * Written after every closed candle. A row that has ended is never changed again.
  */
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, eq, isNull, ne, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { signalLedger } from "@/db/schema";
 import { type Direction, TF_MS, type Timeframe } from "@/lib/config";
 import { log } from "@/lib/health";
 import type { CandleLike } from "@/lib/indicators/core";
-import { getCandles } from "./candles";
+import { providerById } from "@/lib/providers/registry";
+import { countGaps, getCandles } from "./candles";
 import { type FollowedOpportunity, type Grade, sideOf } from "./opportunity";
 import { stepTrade, type TradePlan, type TradeState } from "./trade";
 
@@ -32,6 +33,12 @@ const BATCH = 200;
 /** Signals of pairs that left the list, followed to their end this many at a time. */
 const LEFT_PER_ROUND = 20;
 const RETRY_MS = 6 * 3_600_000;
+/** After a change of exchange the open signals of the one before are followed there: this many charts at a time, each once an hour. */
+const ELSEWHERE_PER_ROUND = 40;
+const ELSEWHERE_RETRY_MS = 3_600_000;
+const MOST_BARS = 1000;
+/** A signal that stands still is still written this often, so that the time it was read to stays true. */
+const TOUCH_MS = 3 * 3_600_000;
 
 const g = globalThis as typeof globalThis & { __ledger?: { done: Set<string>; tried: Map<string, number> } };
 const memory = () => (g.__ledger ??= { done: new Set(), tried: new Map() });
@@ -63,6 +70,46 @@ async function write(rows: Row[]) {
   }
 }
 
+async function moveOn(r: typeof signalLedger.$inferSelect, candles: CandleLike[]): Promise<void> {
+  const next = follow(r.plan as TradePlan, r.state as TradeState, r.readTo, candles, r.costPct);
+  if (!next) return;
+  await db.update(signalLedger).set({ ...outcome(next.state), readTo: next.readTo }).where(and(eq(signalLedger.id, r.id), isNull(signalLedger.closedAt)));
+}
+
+/**
+ * Follows the open signals of exchanges that are not in use now, each with the candles of its own exchange. Without this
+ * a change of exchange left them open for good. Returns the ids that are still open there.
+ */
+export async function followElsewhere(active: string, tried: Map<string, number>, now: number): Promise<Set<string>> {
+  const rows = await db.select().from(signalLedger).where(and(isNull(signalLedger.closedAt), ne(signalLedger.exchange, active)));
+  const charts = new Map<string, typeof rows>();
+  for (const r of rows) {
+    if (r.readTo + TF_MS[r.tf as Timeframe] > now || now - (tried.get(r.id) ?? 0) <= ELSEWHERE_RETRY_MS) continue;
+    const key = `${r.exchange}:${r.symbol}:${r.tf}`;
+    charts.set(key, [...(charts.get(key) ?? []), r]);
+  }
+  const from = (l: typeof rows) => Math.min(...l.map((r) => r.readTo));
+  const failures = new Map<string, number>();
+  for (const list of [...charts.values()].sort((a, b) => from(a) - from(b)).slice(0, ELSEWHERE_PER_ROUND)) {
+    const { exchange, symbol } = list[0], tf = list[0].tf as Timeframe;
+    const provider = providerById(exchange);
+    // One that does not answer is left alone until the next round.
+    if (!provider || (failures.get(exchange) ?? 0) >= 2) continue;
+    for (const r of list) tried.set(r.id, now);
+    try {
+      const startMs = from(list);
+      const limit = Math.min(MOST_BARS, Math.ceil((now - startMs) / TF_MS[tf]) + 1);
+      const candles = (await provider.getKlines({ symbol, tf, startMs, limit })).filter((c) => c.closeTimeMs <= now);
+      failures.delete(exchange);
+      if (countGaps(candles, tf) > 0) continue;
+      for (const r of list) await moveOn(r, candles);
+    } catch {
+      failures.set(exchange, (failures.get(exchange) ?? 0) + 1);
+    }
+  }
+  return new Set(rows.map((r) => r.id));
+}
+
 /** Stores what the scan found. A fault here is logged and costs the board nothing: the next candle writes it again. */
 export async function recordFound(found: Found[], ctx: Context): Promise<void> {
   if (!found.length) return;
@@ -76,7 +123,7 @@ export async function recordFound(found: Found[], ctx: Context): Promise<void> {
       if (seen.has(id)) continue;
       seen.add(id);
       const known = open.get(id);
-      if (done.has(id) || (!known && !f.inWindow) || (known && same(known.state as TradeState, f.state))) continue;
+      if (done.has(id) || (!known && !f.inWindow) || (known && same(known.state as TradeState, f.state) && f.readTo - known.readTo < Math.max(TOUCH_MS, TF_MS[f.tf]))) continue;
       rows.push({
         id, exchange: f.exchange, symbol: f.symbol, tf: f.tf, direction: f.direction, grade: f.grade, score: Math.round(f.score), strategy: f.strategy, strategyVersion: ctx.version,
         confirmedAt: new Date(f.plan.confirmedMs), plan: f.plan, readTo: f.readTo, costPct: ctx.costPct, regime: f.regime ?? null, configId: f.configId ?? null, context: f.context ?? null, late: ctx.now - f.plan.confirmedMs > TF_MS[f.tf], ...outcome(f.state),
@@ -93,11 +140,10 @@ export async function recordFound(found: Found[], ctx: Context): Promise<void> {
       tried.set(r.id, ctx.now);
       const c = await getCandles(r.symbol, tf, ctx.limits[tf]).catch(() => null);
       if (!c || c.provider !== r.exchange || c.gaps > 0) continue;
-      const next = follow(r.plan as TradePlan, r.state as TradeState, r.readTo, c.candles, r.costPct);
-      if (!next) continue;
-      await db.update(signalLedger).set({ ...outcome(next.state), readTo: next.readTo }).where(and(eq(signalLedger.id, r.id), isNull(signalLedger.closedAt)));
+      await moveOn(r, c.candles);
     }
-    for (const id of tried.keys()) if (!open.has(id)) tried.delete(id);
+    const elsewhere = await followElsewhere(ctx.exchange, tried, ctx.now);
+    for (const id of tried.keys()) if (!open.has(id) && !elsewhere.has(id)) tried.delete(id);
   } catch (err) {
     log("warn", "signal-ledger", { error: (err as Error).message });
   }
