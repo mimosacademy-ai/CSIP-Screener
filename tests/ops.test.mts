@@ -144,7 +144,7 @@ if (!new URL(process.env.DATABASE_URL).pathname.endsWith("_test")) {
   const Q = await import("../src/lib/ops/queue");
   const { remember } = await import("../src/lib/ops/memory");
   const { forgetClock, plan, workOnce } = await import("../src/lib/ops/clock");
-  const { operations, knowledge } = await import("../src/lib/ops/view");
+  const { crewReport, operations, knowledge } = await import("../src/lib/ops/view");
   const { researchNow } = await import("../src/lib/ops/research");
   const { signalRecords, readRecordFilter, PAGE } = await import("../src/lib/engine/signalRecords");
   const { forgetAnswers } = await import("../src/lib/answers");
@@ -262,12 +262,16 @@ if (!new URL(process.env.DATABASE_URL).pathname.endsWith("_test")) {
     const o = JSON.parse(JSON.stringify(await operations()));
     const seen = (id: string) => o.agents.find((a: { id: string }) => a.id === id);
     check("twelve agents, and those with stored work have a last success", o.agents.length === 12 && ["CHIEF", "DATA", "REGIME", "SIGNALS", "PERFORMANCE", "INVESTIGATOR", "EVOLUTION", "VALIDATOR", "RELIABILITY", "RESEARCHER", "TECHNICAL"].every((id) => seen(id).lastSuccessAt !== null), o.agents.map((a: { id: string; state: string }) => [a.id, a.state]));
+    const told = JSON.parse(JSON.stringify(await crewReport())), job = (r: typeof told, id: string) => r.agents.flatMap((a: { jobs: unknown[] }) => a.jobs).find((j: { job: string }) => j.job === id);
+    check("the health report has all twelve and every job, with its result", told.error === null && told.agents.length === 12 && Object.keys(JOBS).every((id) => job(told, id)) && job(told, "CHECK").lastStatus === "DONE" && Array.isArray(job(told, "CHECK").result.problems) && Number.isFinite(Date.parse(job(told, "CHECK").lastFinishedAt)), told);
     const html = renderToStaticMarkup(createElement(Centre, { data: o, error: null }));
     check("the page shows evidence and no fault", html.includes("agents have done their work") && html.includes("Platform Reliability Engineer") && !html.includes("Last task failed"), html.slice(0, 300));
     await db.insert(agentTasks).values({ key: "X", agent: "DATA", job: "DATA", objective: "Broken", periodAt: new Date(now + 2 * DAY), priority: 1, nextAt: new Date(now), strategyVersion: "v6", status: "FAILED", error: "The exchange did not answer", finishedAt: new Date(now + 3 * DAY) });
     forgetAnswers();
     const bad = JSON.parse(JSON.stringify(await operations()));
     check("a failed task is shown with its reason", bad.agents.find((a: { id: string }) => a.id === "DATA").state === "ERROR" && renderToStaticMarkup(createElement(Centre, { data: bad, error: null })).includes("The exchange did not answer"));
+    const broken = await crewReport();
+    check("the health report names a failed job and its reason", broken.agents.find((a) => a.id === "DATA")?.state === "ERROR" && job(broken, "DATA").lastStatus === "FAILED" && job(broken, "DATA").error === "The exchange did not answer", broken.agents.find((a) => a.id === "DATA"));
     await db.execute(sql`truncate agent_tasks, agent_events, scan_jobs restart identity cascade`);
     await db.execute(sql`truncate signal_ledger`);
     forgetAnswers();

@@ -5,6 +5,7 @@ import { agentEvents, agentMemory, agentTasks, researchExperiments, riskDecision
 import { agentActivity } from "@/lib/agents/panel";
 import { spentToday } from "@/lib/agents/claude";
 import { sharedAnswer } from "@/lib/answers";
+import { log } from "@/lib/health";
 import { CREW, type CrewId, crewOf, orchestra, ROUTES, serverLoad } from "@/lib/intel/orchestrator";
 import { getSettings } from "@/lib/settings";
 import { nextPeriod } from "./clock";
@@ -67,6 +68,24 @@ async function read() {
 }
 export type Operations = Awaited<ReturnType<typeof read>>;
 export const operations = (): Promise<Operations> => sharedAnswer("operations", read);
+
+const iso = (ms: number | null) => (ms === null ? null : new Date(ms).toISOString());
+/** The scheduled work for the read-only health tool: how the last run of every job ended and what it found. Unreadable work must not hide the rest of the health report. */
+export async function crewReport() {
+  try {
+    const o = await operations();
+    return {
+      error: null, enabled: o.enabled, last24h: { done: o.totals.done, failed: o.totals.failed, missed: o.totals.missed }, waiting: o.queue.length,
+      agents: o.agents.map((a) => ({
+        id: a.id, state: a.state, lastSuccessAt: iso(a.lastSuccessAt), error: a.error,
+        jobs: a.jobs.map((j) => ({ job: j.job, every: j.every, nextAt: iso(j.nextAt), lastStatus: j.last?.status ?? null, lastFinishedAt: iso(j.last?.at ?? null), durationMs: j.last?.durationMs ?? null, error: j.last?.error ?? null, result: j.last?.result ?? null })),
+      })),
+    };
+  } catch (err) {
+    log("warn", "crew-report", { error: (err as Error).message.slice(0, 300) });
+    return { error: "The scheduled work could not be read", enabled: null, last24h: null, waiting: null, agents: [] };
+  }
+}
 
 /** What the agents know, newest first, the four kinds apart. */
 export async function knowledge() {
