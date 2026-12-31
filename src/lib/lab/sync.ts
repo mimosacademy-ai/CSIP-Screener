@@ -1,6 +1,6 @@
 /**
- * The server's side of the lab: reads what the scheduled research wrote, keeps it, follows the running configuration,
- * and once a day explains the signals this server recorded itself. Light work: the searching happens elsewhere.
+ * The server's side of the lab: reads what the scheduled research wrote, keeps it, and follows the running configuration.
+ * It can also explain the signals this server recorded itself, which an agent asks for once a day (lib/ops).
  */
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { db } from "@/db";
@@ -12,6 +12,7 @@ import { type Diagnosis, diagnose, type Trade } from "./diagnose";
 import { activateConfig, compareForward, promotionProblem, rollBack, rollbackReason, runningConfigs, takeIn } from "./registry";
 import { FRAME_NAME, LAB_RULES, type LabRun, type LabState, stateSchema } from "./report";
 import seed from "./seed.json";
+import { withOwnTrials } from "./trials";
 
 /** Written by .github/workflows/lab.yml. Public, like the repository, so the server needs no key to read it. */
 export const STATE_URL = process.env.LAB_STATE_URL ?? "https://raw.githubusercontent.com/mimosacademy-ai/csip-screener/lab/lab/state.json";
@@ -19,9 +20,9 @@ const EVERY_MS = 3 * 3_600_000;
 const DAY = 86_400_000;
 const MAX_BYTES = 4_000_000;
 
-type Mind = { state: LabState | null; readAt: number; triedAt: number; error: string | null; busy: boolean; ledgerDay: number };
+type Mind = { state: LabState | null; readAt: number; triedAt: number; error: string | null; busy: boolean };
 const g = globalThis as typeof globalThis & { __lab?: Mind };
-const mind = (): Mind => (g.__lab ??= { state: null, readAt: 0, triedAt: 0, error: null, busy: false, ledgerDay: 0 });
+const mind = (): Mind => (g.__lab ??= { state: null, readAt: 0, triedAt: 0, error: null, busy: false });
 export const forgetLab = () => { g.__lab = undefined; };
 
 /** When the report that came with the code was made. Only a newer one can be the work of the scheduled job. */
@@ -34,7 +35,7 @@ export async function labState(): Promise<LabState> {
   const [row] = await db.select().from(labReports).where(eq(labReports.kind, "STATE")).orderBy(desc(labReports.at)).limit(1);
   const [stored, own] = [stateSchema.safeParse(row?.body), stateSchema.parse(seed)];
   // After an update of the rules the stored report may be about older ones.
-  m.state = stored.success && stored.data.rules === LAB_RULES && (own.rules !== LAB_RULES || stored.data.updatedAt >= own.updatedAt) ? stored.data : own;
+  m.state = withOwnTrials(stored.success && stored.data.rules === LAB_RULES && (own.rules !== LAB_RULES || stored.data.updatedAt >= own.updatedAt) ? stored.data : own);
   return m.state;
 }
 
@@ -51,7 +52,7 @@ export async function accept(raw: unknown, watchNew = true): Promise<{ added: st
   const now = await labState();
   if (state.updatedAt < now.updatedAt) return { added: [], dropped: [] };
   await keep(state);
-  mind().state = state;
+  mind().state = withOwnTrials(state);
   return takeIn(watchNew ? state.configs : state.configs.filter((c) => c.status !== "SHADOW"));
 }
 
@@ -86,10 +87,6 @@ export async function labRound(s: AppSettings, load: () => Promise<unknown> = fe
       log("warn", "lab-sync", { error: m.error });
     }
     await watch(s);
-  }
-  if (Math.floor(now / DAY) !== m.ledgerDay) {
-    await explainLedger(now);
-    m.ledgerDay = Math.floor(now / DAY);
   }
 }
 

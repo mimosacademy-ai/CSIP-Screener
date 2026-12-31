@@ -1,11 +1,12 @@
 "use client";
 
-/** The eight agents as the server last ran them. Nothing here is simulated: no run, no entry. */
+/** The twelve agents and their tasks, and below them the panel that judges each setup. Nothing here is simulated: no run, no entry. */
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import type { agentCentre } from "@/lib/queries";
 import { type Json, useApi } from "@/lib/useApi";
 import { DebateView } from "./Dossier";
+import { OperationsCentre } from "./OperationsCentre";
 import { ago, Side, Stance, utc, words } from "./ui";
 
 type Centre = Json<Awaited<ReturnType<typeof agentCentre>>>;
@@ -17,18 +18,25 @@ export function AgentsView() {
     const t = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(t);
   }, []);
-  if (!data) return <div className="page text-muted">{error ?? "Loading…"}</div>;
-  const { claude } = data;
-  const busy = data.agents.filter((a) => a.task).length;
   return (
     <div className="page space-y-8">
+      <OperationsCentre />
+      {!data ? <p className="text-muted">{error ?? "Loading…"}</p> : <Panel data={data} now={now} />}
+    </div>
+  );
+}
+
+function Panel({ data, now }: { data: Centre; now: number }) {
+  const { claude } = data;
+  return (
+    <div className="space-y-4">
       <div>
-        <h1>{busy ? `${busy} of 8 agents working` : "Agents are waiting for the next setup"}</h1>
+        <h2>The panel that judges a confirmed setup</h2>
         <p className="text-muted max-w-[90ch]">
           {!claude.enabled
-            ? "Claude is switched off in Settings, so every agent decides by fixed rules."
+            ? "Claude is switched off in Settings, so every judge decides by fixed rules."
             : !claude.configured
-              ? "The server has no ANTHROPIC_API_KEY, so every agent decides by fixed rules."
+              ? "The server has no ANTHROPIC_API_KEY, so every judge decides by fixed rules."
               : `Claude reviews setups that pass every condition. ${claude.calls} calls in 24 hours, ${claude.failed} failed. About $${claude.spentTodayUsd.toFixed(2)} of today's $${claude.dailyBudgetUsd} is used.`}{" "}
           {data.note}
         </p>
@@ -38,7 +46,7 @@ export function AgentsView() {
         <table className="grid-table stack-table">
           <thead>
             <tr>
-              <th>Agent</th>
+              <th>Judge</th>
               <th>Doing now</th>
               <th>Last run</th>
               <th className="num">Runs in 24h</th>

@@ -23,7 +23,7 @@ const WEIGHTS: Array<[keyof AppSettings["scoreWeights"], string]> = [
 const OPP_WEIGHTS: Array<[keyof AppSettings["opportunities"]["weights"], string]> = [["htf", "Higher timeframes"], ["structure", "Market structure"], ["momentum", "Momentum"], ["timing", "Entry timing"], ["risk", "Risk and volatility"]];
 const OPP_STRATEGIES: Record<OpportunityStrategy, string> = {
   TREND: "Trend continuation", BREAKOUT: "Momentum breakout", PULLBACK: "Pullback in a trend", EARLY_REVERSAL: "Early reversal", STRUCTURE_SHIFT: "Structure shift",
-  EMA_TREND: "EMA 20 crosses 50", MACD_SHIFT: "MACD shift", RSI_RECOVERY: "RSI recovery", SR_REACTION: "Support or resistance reaction", VOLATILITY: "Volatility expansion", RETEST: "Breakout and retest (untested)", RANGE_FADE: "Back into the range (untested)",
+  EMA_TREND: "EMA 20 crosses 50", MACD_SHIFT: "MACD shift", RSI_RECOVERY: "RSI recovery", SR_REACTION: "Support or resistance reaction", VOLATILITY: "Volatility expansion", RETEST: "Breakout and retest (failed its test)", RANGE_FADE: "Back into the range (failed its test)", RSI_DIVERGENCE: "RSI divergence (failed its test)", FVG_RETURN: "Return to a fair value gap (failed its test)",
 };
 
 const SOURCE: Record<string, { text: string; tone: string }> = {
@@ -285,7 +285,7 @@ export function SettingsView() {
         className="panel p-4 sm:p-6 space-y-5"
         onSubmit={(e) => {
           e.preventDefault();
-          void send("/api/settings", "PUT", { research: settings.research, risk: settings.risk, maxSpreadPct: settings.maxSpreadPct, agents: settings.agents, learning: settings.learning }, "Risk and agent settings saved.");
+          void send("/api/settings", "PUT", { research: settings.research, risk: settings.risk, maxSpreadPct: settings.maxSpreadPct, agents: settings.agents, learning: settings.learning, operations: settings.operations }, "Risk and agent settings saved.");
         }}
       >
         <div>
@@ -306,6 +306,9 @@ export function SettingsView() {
           <Num label="Claude budget per day" unit="USD" min={0} max={100} step={0.5} value={settings.agents.dailyBudgetUsd} onChange={(v) => setA({ dailyBudgetUsd: v })} />
           <Num label="Most debate rounds" min={1} max={3} value={settings.agents.maxDebateRounds} onChange={(v) => setA({ maxDebateRounds: v })} />
           <Num label="Closed trades before a proposal" min={10} max={1000} value={settings.learning.minTradesForProposal} onChange={(v) => setS({ learning: { ...settings.learning, minTradesForProposal: v } })} />
+          <Check label="Let the agents work through their schedule" checked={settings.operations.enabled} onChange={(on) => setS({ operations: { ...settings.operations, enabled: on } })} />
+          <Num label="Agents check the data every" unit="minutes" min={5} max={60} step={5} value={settings.operations.checkMinutes} onChange={(v) => setS({ operations: { ...settings.operations, checkMinutes: v } })} />
+          <Num label="Agents sum up the market and the results every" unit="minutes" min={15} max={720} step={15} value={settings.operations.summaryMinutes} onChange={(v) => setS({ operations: { ...settings.operations, summaryMinutes: v } })} />
           <Check label="Let Claude review setups that pass every condition" checked={settings.agents.useClaude} onChange={(on) => setA({ useClaude: on })} />
         </div>
         <button className="btn btn-primary" disabled={busy}>

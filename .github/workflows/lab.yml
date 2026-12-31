@@ -7,13 +7,14 @@ name: Research lab
 on:
   schedule:
     - cron: "23 6 * * *" # every day, 14:23 in Malaysia: diagnosis and the results of watched configurations
+    - cron: "11 8 * * 0" # every Sunday, 16:11 in Malaysia: new ideas from the last ninety days, tried on the years before
     - cron: "41 7 12 * *" # the 12th of every month, 15:41 in Malaysia: a full study of M15, H1 and H4
   workflow_dispatch:
     inputs:
       job:
         description: What to run
         type: choice
-        options: [shadow, study]
+        options: [shadow, trial, study]
         default: shadow
 permissions:
   contents: read
@@ -27,7 +28,7 @@ jobs:
     permissions:
       contents: write # only to push the branch "lab", in the last step
     env:
-      JOB: ${{ inputs.job || (github.event.schedule == '41 7 12 * *' && 'study') || 'shadow' }}
+      JOB: ${{ inputs.job || (github.event.schedule == '41 7 12 * *' && 'study') || (github.event.schedule == '11 8 * * 0' && 'trial') || 'shadow' }}
     steps:
       - uses: actions/checkout@v7
         with:

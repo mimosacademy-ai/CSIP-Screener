@@ -178,6 +178,11 @@ export function sanitizeSettingsPatch(input: unknown): { patch: SettingsPatch; r
       minShadowDays: Math.round(num(l.minShadowDays, 28, 365, b.minShadowDays)), minShadowTrades: Math.round(num(l.minShadowTrades, 50, 10_000, b.minShadowTrades)), minAhead: num(l.minAhead, 0.7, 0.99, b.minAhead),
     };
   }
+  if (allow("operations") && typeof src.operations === "object" && src.operations !== null) {
+    const o = src.operations as Record<string, unknown>;
+    const b = d.operations;
+    patch.operations = { enabled: bool(o.enabled, b.enabled), checkMinutes: Math.round(num(o.checkMinutes, 5, 60, b.checkMinutes)), summaryMinutes: Math.round(num(o.summaryMinutes, 15, 720, b.summaryMinutes)) };
+  }
   if (allow("research") && typeof src.research === "object" && src.research !== null) {
     const r = src.research as Record<string, unknown>;
     const b = d.research;

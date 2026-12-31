@@ -36,6 +36,13 @@ export type LabConfig = z.infer<typeof configSchema>;
 const run = z.object({ id: z.string().max(60), tf: frame, at: time, minutes: num, pairs: num, rules: z.string().max(40), costPct: num, verdict: z.string().max(20), result: z.custom<StudyResult>((v) => typeof v === "object" && v !== null && "folds" in v && "diagnosis" in v && "cells" in v) });
 export type LabRun = z.infer<typeof run>;
 
+export const TRIAL_VERDICTS = ["BETTER", "NO_BETTER", "TOO_FEW"] as const;
+export const trialSchema = z.object({
+  tf: frame, key: z.string().max(8000), kind: z.enum(["STRATEGY", "HYPOTHESIS"]), patch, cause: z.string().max(40).nullable(), group: z.string().max(200).nullable(), idea: z.string().max(1000), at: time, rules: z.string().max(40), fromMs: num, toMs: num,
+  tried: summary, running: summary, ahead: maybe, verdict: z.enum(TRIAL_VERDICTS), reason: z.string().max(600),
+});
+export type Trial = z.infer<typeof trialSchema>;
+
 export const stateSchema = z.object({
   schema: z.literal(SCHEMA), rules: z.string().max(40), updatedAt: time,
   configs: z.array(configSchema).max(400),
@@ -44,6 +51,8 @@ export const stateSchema = z.object({
   history: z.array(z.object({ id: z.string().max(60), tf: frame, at: time, compared: num, verdict: z.string().max(20), reason: z.string().max(1000), config: z.string().max(20).nullable(), sealFromMs: num, sealToMs: num, opened: z.boolean() })).max(2000),
   /** Weekly results of every followed configuration on the same candles, from the day it was made. */
   shadow: z.object({ at: time, dataToMs: num, by: z.record(z.string(), z.object({ tf: frame, fromMs: num, toMs: num, tally, signals: num })) }).nullable(),
+  /** Ideas from the last ninety days, and every strategy alone, each tried once on the years before the sealed period. */
+  trials: z.array(trialSchema).max(2000).default([]),
   /** The running rules over the last ninety days. */
   pulse: z.array(z.object({ tf: frame, fromMs: num, toMs: num, pairs: num, diagnosis: z.custom<Diagnosis>((v) => typeof v === "object" && v !== null && "findings" in v) })).max(3),
 });
@@ -51,6 +60,6 @@ export type LabState = z.infer<typeof stateSchema>;
 export type ShadowRow = { tf: SignalTimeframe; fromMs: number; toMs: number; tally: Tally; signals: number };
 
 export const emptyState = (at: string): LabState => ({
-  schema: SCHEMA, rules: LAB_RULES, updatedAt: at, runs: [], history: [], shadow: null, pulse: [],
+  schema: SCHEMA, rules: LAB_RULES, updatedAt: at, runs: [], history: [], trials: [], shadow: null, pulse: [],
   configs: SIGNAL_TIMEFRAMES.map((tf) => ({ id: baselineId(tf), tf, parent: "", patch: {}, hash: "", rules: LAB_RULES, status: "BASELINE", verdict: "BASELINE", reason: "The rules in the code", createdAt: at, run: null, evidence: null })),
 });

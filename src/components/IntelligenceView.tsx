@@ -1,9 +1,10 @@
 "use client";
 
-/** The market, the open signals, the nine roles, research, results and the server on one page. Every number has a source on the server; what is not known says so. */
+/** Research: what was learned about the signals, the strategies, the market, and the tests of the strict rules. Every number has a source on the server; what is not known says so. */
 import Link from "next/link";
 import { useState } from "react";
 import { ControlCenter } from "./ControlCenter";
+import { ResearchView } from "./ResearchView";
 import type { Intelligence } from "@/lib/intel/dashboard";
 import type { Breadth } from "@/lib/intel/market";
 import { type Json, send, useApi } from "@/lib/useApi";
@@ -11,7 +12,7 @@ import { ago, Figure, Side, signed, tone, utc, Validity, words } from "./ui";
 
 type Data = Json<Intelligence>;
 type Act = (body: Record<string, unknown>, done: string) => Promise<void>;
-const SECTIONS = [["control", "Control center"], ["market", "Market"], ["signals", "Signals"], ["agents", "Agents"], ["lab", "Strategy lab"], ["results", "Results"], ["system", "System"]] as const;
+const SECTIONS = [["control", "Control center"], ["strategies", "Strategies"], ["learned", "What was learned"], ["market", "Market"], ["signals", "Confirmed signals"], ["lab", "Strict strategy"], ["results", "Paper results"]] as const;
 const LEVEL: Record<string, string> = { GOOD: "bull", FAIR: "pending", POOR: "bear", UNKNOWN: "neutral" };
 const pct = (v: number | null | undefined) => (v == null ? "–" : `${Math.round(v * 100)}%`);
 const r3 = (v: number | null | undefined) => signed(v, 3, "R");
@@ -35,13 +36,12 @@ export function IntelligenceView() {
         </nav>
       </div>
       <ControlCenter />
+      <ResearchView />
       <Market m={data.market} />
       <Signals s={data.signals} />
-      <Agents a={data.agents} at={Date.parse(data.at)} />
       {message && <p role="status" className={message.ok ? "bull" : "bear"}>{message.text}</p>}
       <Lab lab={data.lab} act={act} />
       <Results p={data.performance} />
-      <System s={data.system} f={data.market.freshness} exchange={data.market.exchange} />
     </div>
   );
 }
@@ -147,38 +147,6 @@ function Signals({ s }: { s: Data["signals"] }) {
   );
 }
 
-const STATUS: Record<string, [string, string]> = { ERROR: ["bear", "Failed"], WORKING: ["bull", "Working"], READY: ["neutral", "Ready"], NOT_RUN: ["neutral", "Not run yet"] };
-function Agents({ a, at }: { a: Data["agents"]; at: number }) {
-  return (
-    <section id="agents" className="space-y-3">
-      <h2>Agents</h2>
-      <p className="text-muted max-w-[90ch]">
-        Nine roles share one server and wake on events. {a.load.overloaded ? <span className="pending">The server is busy, so research waits.</span> : `The server answers ${a.load.lagMs} ms late on average and uses ${a.load.memoryMb} MB.`}{" "}
-        <Link className="link" href="/agents">Their judgements of each setup</Link>
-      </p>
-      <div className="panel overflow-x-auto" tabIndex={0}>
-        <table className="grid-table stack-table">
-          <thead><tr><th>Role</th><th>Status</th><th>Last run</th><th>Latest finding</th></tr></thead>
-          <tbody>
-            {a.crew.map((c) => (
-              <tr key={c.id} className="align-top">
-                <td className="wrap"><span className="font-semibold">{c.name}</span><span className="block text-muted text-note max-w-[52ch]">{c.mission}</span></td>
-                <td className="wrap"><span className={`badge badge-${STATUS[c.status][0]}`}>{STATUS[c.status][1]}</span>{(c.task ?? c.error) && <span className="block text-note text-muted">{c.task ?? c.error}</span>}</td>
-                <td>{c.lastAt ? `${ago(at - Date.parse(c.lastAt))} ago` : "–"}{c.averageMs !== null && <span className="block text-note text-muted">{c.averageMs} ms each</span>}</td>
-                <td className="wrap">{c.last ? <>{words(c.last.type)}{c.last.subject ? `: ${c.last.subject}` : ""}<span className="block text-note text-muted">{utc(c.last.at)} UTC</span></> : <span className="text-muted">None recorded</span>}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-      <details>
-        <summary className="cursor-pointer text-[var(--accent)]">Last {a.events.length} events</summary>
-        <ul className="mt-2 space-y-1">{a.events.map((e) => <li key={e.id}><span className="text-muted">{utc(e.at)}</span> {words(e.type)}{e.subject ? `: ${e.subject}` : ""}</li>)}</ul>
-      </details>
-    </section>
-  );
-}
-
 const VERDICT: Record<string, string> = { CANDIDATE: "bull", REJECTED: "bear", INSUFFICIENT: "pending", WATCHING: "neutral" };
 const KIND: Record<string, string> = { ABLATION: "Which indicators earn their place", OPTIMIZE: "Better parameter values", SHADOW: "Shadow test on new candles" };
 function Lab({ lab, act }: { lab: Data["lab"]; act: Act }) {
@@ -274,27 +242,6 @@ function Results({ p }: { p: Data["performance"] }) {
         </div>
       )}
       <p className="max-w-[90ch]">{c.note}{c.brier !== null && ` Brier score ${c.brier.toFixed(3)} against ${c.baseBrier?.toFixed(3)} for the overall win rate, calibration error ${((c.error ?? 0) * 100).toFixed(1)} points.`}</p>
-    </section>
-  );
-}
-
-function System({ s, f, exchange }: { s: Data["system"]; f: Data["market"]["freshness"]; exchange: string }) {
-  const p = s.process;
-  const read = p.analysesComputed + p.analysesReused;
-  const bad = (Object.entries(s.components) as Array<[string, { status: string; detail: string }]>).filter(([, c]) => c.status !== "OK");
-  return (
-    <section id="system" className="space-y-3">
-      <h2>System</h2>
-      <dl className="panel p-4 grid grid-cols-2 md:grid-cols-4 gap-x-8 gap-y-4">
-        <Figure k="Exchange" v={words(exchange)} note={`${s.prices.stale} of ${s.prices.symbols} prices old`} />
-        <Figure k="Last good scan" v={f.scanAgeSeconds === null ? "–" : `${ago(f.scanAgeSeconds * 1000)} ago`} note={`${s.coverage.finished} of ${s.coverage.expected} since waking`} />
-        <Figure k="Requests" v={p.requests.toLocaleString("en-US")} note={`${p.requestFailures} failed, ${p.rateLimited} refused`} />
-        <Figure k="Database" v={`${p.databaseMs} ms`} note={`${p.dbQueries.toLocaleString("en-US")} queries since waking`} />
-        <Figure k="Chart readings reused" v={read ? pct(p.analysesReused / read) : "–"} note={p.analysesComputed ? `${(p.analysisMs / p.analysesComputed).toFixed(1)} ms for each new one` : undefined} />
-        <Figure k="Memory" v={`${p.memoryMb} MB`} note="a free server has 512" />
-      </dl>
-      {bad.map(([name, c]) => <p key={name} className={c.status === "DOWN" ? "bear" : "pending"}>{words(name)}: {c.detail}</p>)}
-      <Link className="link" href="/system">Full system page</Link>
     </section>
   );
 }
