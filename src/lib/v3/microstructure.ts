@@ -426,8 +426,11 @@ export function computeLiquidationFeature(
     : null;
   const vol = opts.realizedVolatility ?? null;
   const priced = windowRows.filter((r) => finite(r.price) && r.price! > 0);
-  const displacement = priced.length > 1 && vol !== null && vol > 0
-    ? Math.abs(priced.at(-1)!.price! - priced[0].price!) / priced[0].price! / vol
+  const priorPriced = clean.filter((r) => r.timestampMs < endMs - rollingWindowMs && finite(r.price) && r.price! > 0).at(-1);
+  const anchorPrice = priced.length > 1 ? priced[0].price! : priorPriced?.price;
+  const currentPrice = priced.at(-1)?.price;
+  const displacement = anchorPrice !== undefined && anchorPrice > 0 && currentPrice !== undefined && vol !== null && vol > 0
+    ? Math.abs(currentPrice - anchorPrice) / anchorPrice / vol
     : null;
   const cascadeState = percentile === null ? "NORMAL"
     : percentile >= cascadePercentile && displacement !== null && displacement >= 1 ? "CASCADE"
@@ -483,17 +486,19 @@ export function microstructureVetoes(
   thresholds = DEFAULT_FRESHNESS,
 ): string[] {
   const vetoes: string[] = [];
-  const check = (name: string, obs: Observation<unknown> | undefined) => {
+  const check = (name: string, obs: Observation<unknown> | undefined, applySkew = true) => {
     if (!obs || obs.missing) return;
     if (obs.status === "INCONSISTENT" || obs.status === "INVALID") vetoes.push(`${name}: ${obs.status}${obs.reason ? ` (${obs.reason})` : ""}`);
     else if (obs.stale || obs.status === "STALE") vetoes.push(`${name}: stale by ${obs.ageMs}ms`);
-    if (obs.ageMs !== null && obs.ageMs > thresholds.crossSourceSkewMs) vetoes.push(`${name}: cross-source age ${obs.ageMs}ms exceeds ${thresholds.crossSourceSkewMs}ms`);
+    if (applySkew && obs.ageMs !== null && obs.ageMs > thresholds.crossSourceSkewMs) vetoes.push(`${name}: cross-source age ${obs.ageMs}ms exceeds ${thresholds.crossSourceSkewMs}ms`);
   };
   check("openInterest", features.openInterest?.observation);
   check("takerFlow", features.takerFlow?.observation);
   check("cvd", features.cvd?.observation);
   check("basis", features.basis?.observation);
-  check("funding", features.funding?.observation);
+  // Funding settlements are 8h apart by design; freshness uses fundingMs,
+  // not the synchronous cross-source skew limit.
+  check("funding", features.funding?.observation, false);
   check("liquidationStress", features.liquidations?.observation);
   return vetoes;
 }

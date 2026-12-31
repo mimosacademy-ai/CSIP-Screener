@@ -435,10 +435,11 @@ export function stressPortfolio(
       total += cashImpact;
       contributions.push({ symbol: p.symbol, cashImpact: Number(cashImpact.toFixed(4)) });
     }
-    const pct = equity > 0 ? (-total / equity) * 100 : 100;
+    const lossCash = -total; // positive = loss, negative = gain
+    const pct = equity > 0 ? (lossCash / equity) * 100 : 100;
     return {
       scenario: sc,
-      projectedLossCash: Number(total.toFixed(4)),
+      projectedLossCash: Number(lossCash.toFixed(4)),
       projectedLossPctOfEquity: Number(pct.toFixed(4)),
       breachesLimit: pct > limitPct,
       contributions,

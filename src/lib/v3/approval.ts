@@ -77,7 +77,11 @@ export async function evaluateApproval(input: ApprovalInput): Promise<ApprovalRe
     freshness: DEFAULT_FRESHNESS,
     missingFamilies: input.microstructure?.quality.missingFamilies,
   });
-  for (const alarm of venueAlarms) vetoes.push({ gate: "VENUE", reason: alarm });
+  // MISSING_MICROSTRUCTURE is an operational alarm and is already penalised in
+  // the score's measured-weight/veto logic; other alarms are hard venue vetoes.
+  for (const alarm of venueAlarms) {
+    if (alarm !== "MISSING_MICROSTRUCTURE") vetoes.push({ gate: "VENUE", reason: alarm });
+  }
 
   const regime = classifyRegime(input.atMs, input.regimeEvidence, {
     microstructure: input.microstructure, previous: input.previousRegime,

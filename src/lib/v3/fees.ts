@@ -113,11 +113,13 @@ export function feeFor(
   if (args.tierId && !schedule.tiers?.[args.tierId] && args.rejectUnknown) {
     return { ...base, ratePct: Number.NaN, feeCurrency: "UNKNOWN", tierId: args.tierId, effectiveDateMs: null, source: tier.source, provenance: "REJECTED", reason: "Requested fee tier is not in the venue schedule" };
   }
-  const ownRate = override ?? (instrument
-    ? isTakerOrder(args.classification) ? instrument.takerPct : instrument.makerPct
-    : isTakerOrder(args.classification) ? tier.takerPct : tier.makerPct);
-  const ratePct = finite(ownRate) && ownRate! >= 0 ? ownRate! : Math.max(tier.takerPct, 0.1);
   const conservative = args.tierId ? !schedule.tiers?.[args.tierId] : false;
+  const ownRate = override ?? (conservative
+    ? Math.max(tier.takerPct, instrument?.takerPct ?? 0)
+    : instrument
+      ? isTakerOrder(args.classification) ? instrument.takerPct : instrument.makerPct
+      : isTakerOrder(args.classification) ? tier.takerPct : tier.makerPct);
+  const ratePct = finite(ownRate) && ownRate! >= 0 ? ownRate! : Math.max(tier.takerPct, 0.1);
   return {
     ...base,
     ratePct,

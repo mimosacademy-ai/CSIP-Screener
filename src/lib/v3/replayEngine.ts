@@ -71,6 +71,8 @@ export type ReplayCandidate = {
   quantity: number;
   /** Closed bars strictly after `atMs`, in chronological order. */
   forwardBars: readonly ReplayBar[];
+  /** Expected holding duration for funding projection (not max hold). */
+  expectedHoldingMs?: number;
   /** Cost percentage applied to the simulated closed trade. */
   costPct: number;
   regime: string;
@@ -137,6 +139,8 @@ export type PortfolioReplayInput = {
   initialEquity: number;
   mode: "PRODUCTION" | "RESEARCH";
   minBlendedNetRR: number;
+  /** Per-trade risk as a percent of initial equity; default 0.5%. */
+  riskPerTradePct?: number;
   killSwitchStore?: KillSwitchStore;
   /** End of the replay window for daily mark-to-market snapshots. */
   endMs: number;
@@ -166,12 +170,18 @@ export async function runPortfolioReplay(input: PortfolioReplayInput): Promise<R
   const equityCurve: ReplayReport["equityCurve"] = [];
 
   const sortedCandidates = [...input.candidates].sort((a, b) => a.atMs - b.atMs || a.id.localeCompare(b.id));
+  const riskPct = input.riskPerTradePct ?? 0.5;
+  const riskCashPerTrade = (input.initialEquity * riskPct) / 100;
   for (const cand of sortedCandidates) {
+    const riskPerUnit = Math.abs(cand.plan.entry - cand.plan.stop);
+    const sizedQuantity = riskPerUnit > 0 ? riskCashPerTrade / riskPerUnit : 0;
+    const sizedNotional = cand.plan.entry * sizedQuantity;
     // Only history available at cand.atMs is passed into the approval gates.
     const approvalInput: ApprovalInput = {
       ...cand.approval,
+      blended: { ...cand.approval.blended, quantity: sizedQuantity },
       atMs: cand.atMs,
-      funding: { ...cand.approval.funding, expectedExitMs: cand.atMs + cand.plan.maxHoldMs },
+      funding: { ...cand.approval.funding, expectedExitMs: cand.atMs + (cand.expectedHoldingMs ?? 4 * 3_600_000) },
       risk: {
         config: {
           equity: cash,
@@ -180,8 +190,8 @@ export async function runPortfolioReplay(input: PortfolioReplayInput): Promise<R
         },
         candidate: {
           id: cand.id, symbol: cand.pin.symbol, direction: cand.plan.direction,
-          riskCash: Math.abs(cand.plan.entry - cand.plan.stop) * cand.quantity,
-          notional: cand.plan.entry * cand.quantity, kind: "RESERVATION", pin: cand.pin,
+          riskCash: riskCashPerTrade,
+          notional: sizedNotional, kind: "RESERVATION", pin: cand.pin,
         },
         positions,
         reservations,
@@ -226,11 +236,11 @@ export async function runPortfolioReplay(input: PortfolioReplayInput): Promise<R
     const entry = st.fill;
     const exit = st.exit;
     const netR = st.r ?? 0;
-    const notional = entry !== null ? entry * cand.quantity : 0;
+    const notional = entry !== null ? entry * sizedQuantity : 0;
     const fundingCash = notional * ((st.fundingPct ?? result.funding.costPct) / 100);
     const feesCash = notional * ((result.entryExecution.fee.ratePct + result.exitExecution.fee.ratePct) / 100);
     const slippageCash = notional * ((result.entryExecution.slippagePct + result.exitExecution.slippagePct) / 100);
-    const netPnl = netR * Math.abs(cand.plan.entry - cand.plan.stop) * cand.quantity;
+    const netPnl = netR * Math.abs(cand.plan.entry - cand.plan.stop) * sizedQuantity;
     if (entry !== null && exit !== null) {
       cash += netPnl;
       const dayUtc = Math.floor((st.closedMs ?? cand.atMs) / 86_400_000) * 86_400_000;
@@ -257,7 +267,9 @@ export async function runPortfolioReplay(input: PortfolioReplayInput): Promise<R
   const orderedEvents = sortEvents(events);
 
   // Daily mark-to-market equity curve.
-  const dayStart = Math.floor((sortedCandidates[0]?.atMs ?? 0) / 86_400_000) * 86_400_000;
+  const dayStart = sortedCandidates.length
+    ? Math.floor(sortedCandidates[0].atMs / 86_400_000) * 86_400_000
+    : Math.floor(input.endMs / 86_400_000) * 86_400_000;
   for (let day = dayStart; day <= input.endMs; day += 86_400_000) {
     const mtm = markToMarket({
       dayStartEquity, realisedPnlUtcDay: realisedDayPnl, positions,

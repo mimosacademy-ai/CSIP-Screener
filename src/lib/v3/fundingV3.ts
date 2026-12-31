@@ -149,7 +149,8 @@ export function projectFunding(input: FundingProjectionInput): FundingProjection
     stressCost += sign * stressRate * 100;
     breakdown.push({ settlementMs: at, rate, kind, costPct: Number(legCost.toFixed(6)) });
   }
-  const kind: FundingKind = fallback > 0 ? "FALLBACK" : predicted > 0 ? "ESTIMATED" : observed > 0 ? "ACTUAL" : "FALLBACK";
+  const kind: FundingKind = windows.length === 0 ? "ACTUAL"
+    : fallback > 0 ? "FALLBACK" : predicted > 0 ? "ESTIMATED" : "ACTUAL";
   const confidence = windows.length === 0 ? 1
     : clamp((observed + 0.6 * predicted) / windows.length, 0, 1);
   const rejectReasons: string[] = [];
