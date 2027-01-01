@@ -58,6 +58,25 @@ async function acquireLease(): Promise<void> {
   const g = globalThis as typeof globalThis & { __v3WorkerLeaseRole?: string };
   if (g.__v3WorkerLeaseRole) throw new Error(`Duplicate worker in process: lease already held by ${g.__v3WorkerLeaseRole}`);
   if (!process.env.DATABASE_URL) throw new Error("DATABASE_URL is required for worker startup");
+  // Database/user names are not a reliable project identity on Supabase (often
+  // both are simply "postgres"). Pin the exact hostname before opening a socket.
+  const expectedHost = process.env.V3_DATABASE_HOST?.trim().toLowerCase();
+  if (!expectedHost) throw new Error("V3_DATABASE_HOST is required; refusing unpinned database startup");
+  let configuredHost: string;
+  let configuredUser = "";
+  try {
+    const configuredUrl = new URL(process.env.DATABASE_URL);
+    configuredHost = configuredUrl.hostname.toLowerCase();
+    configuredUser = decodeURIComponent(configuredUrl.username).toLowerCase();
+  } catch {
+    throw new Error("DATABASE_URL is invalid; refusing database startup");
+  }
+  if (configuredHost !== expectedHost) {
+    throw new Error("DATABASE_URL hostname does not match V3_DATABASE_HOST; refusing database startup");
+  }
+  if (PROTECTED_DB_MARKERS.some((m) => configuredHost.includes(m) || configuredUser.includes(m))) {
+    throw new Error("Refusing protected database project");
+  }
   const { pool } = await import("../src/db/index");
   const client = await pool.connect();
   try {
