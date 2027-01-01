@@ -139,3 +139,38 @@ SELECT 'function', p.proname,
        AND NOT EXISTS (SELECT FROM roles r WHERE pg_catalog.has_function_privilege(r.oid, p.oid, 'EXECUTE'))
 FROM trigger_functions p
 ORDER BY object_type, object_name;
+
+-- Access to objects that do not exist yet: no way into the schema, no role that
+-- acts as the owner, and no default grant on what this owner creates next.
+WITH RECURSIVE api_roles(role_name) AS (VALUES
+  ('anon'), ('authenticated'), ('service_role'), ('authenticator')
+), roles AS (
+  SELECT role_name, pg_catalog.to_regrole(role_name)::oid AS oid FROM api_roles
+), reachable(oid) AS (
+  SELECT oid FROM roles
+  UNION
+  SELECT m.roleid FROM pg_catalog.pg_auth_members m JOIN reachable r ON m.member = r.oid
+), owner AS (
+  SELECT (current_user::regrole)::oid AS oid
+), own_defaults AS (
+  SELECT d.defaclobjtype, d.defaclnamespace, d.defaclacl FROM pg_catalog.pg_default_acl d
+  WHERE d.defaclrole = (SELECT oid FROM owner)
+    AND (d.defaclnamespace = 0 OR d.defaclnamespace = 'public'::regnamespace)
+)
+SELECT 'schema' AS object_type, role_name AS object_name,
+       COALESCE(NOT pg_catalog.has_schema_privilege(oid, 'public'::regnamespace::oid, 'USAGE, CREATE'), false) AS private_access_ready
+FROM roles
+UNION ALL
+SELECT 'owner_membership', role_name,
+       COALESCE(NOT pg_catalog.pg_has_role(oid, (SELECT oid FROM owner), 'MEMBER'), false)
+FROM roles
+UNION ALL
+SELECT 'default_grants', kind.label, NOT EXISTS (
+  SELECT FROM own_defaults d, LATERAL pg_catalog.aclexplode(d.defaclacl) a
+  WHERE d.defaclobjtype = kind.code AND (a.grantee = 0 OR a.grantee IN (SELECT oid FROM reachable))
+) AND (kind.code <> 'f' OR EXISTS (
+  -- No row here means the built-in default, which lets PUBLIC execute.
+  SELECT FROM own_defaults d WHERE d.defaclobjtype = 'f' AND d.defaclnamespace = 0
+))
+FROM (VALUES ('tables', 'r'::"char"), ('sequences', 'S'::"char"), ('functions', 'f'::"char")) AS kind(label, code)
+ORDER BY object_type, object_name;

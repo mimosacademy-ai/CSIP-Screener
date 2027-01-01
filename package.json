@@ -35,6 +35,7 @@
     "test:e2e": "tsx tests/e2e.test.mts",
     "test:e2e:race": "tsx tests/e2e-pg-race.test.mts",
     "test:e2e:guard": "tsx --test tests/e2e-pg-race.test.mts",
+    "test:e2e:worker-recovery": "tsx --test tests/v3-32-worker-recovery-pg.test.mts",
     "test:openai": "tsx tests/openai.test.mts",
     "test:scanner": "tsx tests/v3.test.mts",
     "test:integration": "tsx tests/integration.test.mts",

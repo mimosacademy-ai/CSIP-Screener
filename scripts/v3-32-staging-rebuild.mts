@@ -100,7 +100,7 @@ export async function rebuildStaging(run: RunSql): Promise<void> {
     await run(venues);
     await run(access);
     const results = await run(verify);
-    if (!Array.isArray(results) || results.length !== 7) throw new RebuildRefusal("Unexpected rebuild check results");
+    if (!Array.isArray(results) || results.length !== 8) throw new RebuildRefusal("Unexpected rebuild check results");
     expectRows(results[1].rows, 42, "ordinary_table_present");
     expectRows(results[2].rows, 4, "trigger_ready");
     expectRows(results[3].rows, 10, "check_constraint_ready");
@@ -110,6 +110,11 @@ export async function rebuildStaging(run: RunSql): Promise<void> {
     expectRows(rights, 78, "private_access_ready");
     for (const [kind, count] of [["table", 42], ["sequence", 30], ["function", 2], ["role", 4]] as const) {
       expectRows(rights.filter((entry) => entry.object_type === kind), count, "private_access_ready");
+    }
+    const future = results[7].rows;
+    expectRows(future, 11, "private_access_ready");
+    for (const [kind, count] of [["schema", 4], ["owner_membership", 4], ["default_grants", 3]] as const) {
+      expectRows(future.filter((entry) => entry.object_type === kind), count, "private_access_ready");
     }
     await run("COMMIT");
   } catch (err) {

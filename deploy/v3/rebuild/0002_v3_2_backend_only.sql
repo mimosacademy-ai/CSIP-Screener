@@ -39,6 +39,22 @@ $access$;
 
 REVOKE ALL PRIVILEGES ON FUNCTION public.v3_immutable_venue_pin(), public.v3_kill_switch_touch()
   FROM PUBLIC, anon, authenticated, service_role, authenticator;
+
+-- Without USAGE the API roles cannot reach any object in public, including one
+-- that a later migration creates, whoever creates it and whatever it grants.
+REVOKE ALL PRIVILEGES ON SCHEMA public FROM PUBLIC, anon, authenticated, service_role, authenticator;
+
+-- Second layer: new objects of this owner no longer grant anything to them.
+-- Default privileges belong to the role that creates the object. Those of other
+-- roles (a hosted platform's own administrator, for example) cannot be changed
+-- from here; the missing schema USAGE above is what covers their objects.
+ALTER DEFAULT PRIVILEGES IN SCHEMA public
+  REVOKE ALL PRIVILEGES ON TABLES FROM PUBLIC, anon, authenticated, service_role, authenticator;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public
+  REVOKE ALL PRIVILEGES ON SEQUENCES FROM PUBLIC, anon, authenticated, service_role, authenticator;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public
+  REVOKE ALL PRIVILEGES ON FUNCTIONS FROM PUBLIC, anon, authenticated, service_role, authenticator;
+-- PostgreSQL's built-in EXECUTE for PUBLIC can only be removed without IN SCHEMA.
+ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
 -- Intentionally no API policies or new grants. The trusted table owner retains
--- direct SQL access. This does not change schema-wide grants or default ACLs:
--- future application objects need their own reviewed access-control migrations.
+-- direct SQL access.
