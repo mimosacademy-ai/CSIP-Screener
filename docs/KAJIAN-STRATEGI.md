@@ -403,3 +403,4 @@ Soalan dan syarat ditulis sebelum keputusan dilihat. Data: 1 Januari 2023 hingga
 - **`smc.minBodyATR` tidak memberi kesan pada isyarat bergred.** Lima nilai memberi hasil yang sama tepat; ia hanya digunakan oleh strategi strict.
 - Skala skor: lantai 80 mengurangkan kerugian (H1 −0.048R, H4 −0.021R) tetapi tidak lulus 95%. Skor bukan peluang menang.
 - M15 dan arah long/short tidak diuji.
+- **Susulan:** stop minimum 4 ATR dipantau pada candle baharu sejak 31 Disember 2026 sebagai H1.101 dan H4.101 (`lab/trials.ts`). Ini untuk mengumpul bukti sahaja: isyarat tidak berubah, dan semakan kelulusan menolaknya walaupun hasilnya baik. Hasil 28 hari cukup sekitar awal Februari 2027 untuk H1 dan pertengahan Februari untuk H4, kerana trade perlu tamat dahulu.

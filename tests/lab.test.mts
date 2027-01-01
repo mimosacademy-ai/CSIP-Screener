@@ -295,7 +295,7 @@ if (!new URL(process.env.DATABASE_URL ?? "postgresql://x/none").pathname.endsWit
   check("going back takes one step", (await R.runningConfigs())["15m"].id === "M15.0" && (await stageOf("M15.1")) === "RETIRED");
   check("there is nothing behind the rules in the code", (await fails(() => act({ action: "rollback", tf: "15m" }, ""))) !== null);
   const log = await db.select().from(signalConfigEvents);
-  check("every step was written down with who made it", log.filter((e) => e.actor === "USER").length === 4 && log.filter((e) => e.actor === "LAB").length === 2, log.map((e) => `${e.actor} ${e.configId} ${e.toStage}`));
+  check("every step was written down with who made it", log.filter((e) => e.actor === "USER").length === 4 && log.filter((e) => e.actor === "LAB").length === 4, log.map((e) => `${e.actor} ${e.configId} ${e.toStage}`));
 
   console.log("8. By itself");
   state.configs.push(make("M15.3", { set: { minStop: 4 } }));

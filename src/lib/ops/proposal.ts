@@ -15,6 +15,7 @@ import { type Control, control } from "@/lib/lab/control";
 import type { Forward, Guards } from "@/lib/lab/registry";
 import { LAB_RULES, type Trial } from "@/lib/lab/report";
 import { applyPatch, AXIS_KEYS, axisOf, type AxisKey, baseSettings, type Patch } from "@/lib/lab/space";
+import { WATCH_ONLY } from "@/lib/lab/trials";
 import { labState } from "@/lib/lab/sync";
 import { ENOUGH } from "./digest";
 import type { JobId } from "./jobs";
@@ -56,8 +57,8 @@ export function settingsOf(tf: SignalTimeframe, now: AppSettings, proposed: AppS
 }
 const running = (s: AppSettings): OpportunityStrategy[] => OPPORTUNITY_STRATEGIES.filter((k) => s.opportunities.strategies[k]);
 
-/** Ready ones first, then the one that has proved most. Only one question is asked at a time. */
-const pick = (list: Candidate[]) => [...list].sort((a, b) => Number(a.problem !== null) - Number(b.problem !== null) || (b.forward?.average ?? -9) - (a.forward?.average ?? -9) || (b.forward?.trades ?? 0) - (a.forward?.trades ?? 0))[0] ?? null;
+/** Ready ones first, then those that passed a study, then the one that has proved most. Only one question is asked at a time. */
+const pick = (list: Candidate[]) => [...list].sort((a, b) => Number(a.problem !== null) - Number(b.problem !== null) || Number(a.verdict === WATCH_ONLY) - Number(b.verdict === WATCH_ONLY) || (b.forward?.average ?? -9) - (a.forward?.average ?? -9) || (b.forward?.trades ?? 0) - (a.forward?.trades ?? 0))[0] ?? null;
 
 type Jobs = Partial<Record<JobId, Found>>;
 /** What a job found, unless it failed or is too old to speak for the present. */
@@ -114,7 +115,7 @@ function opinions(f: FrameInput, c: Candidate | null, jobs: Jobs, guard: Guards,
 
   const judged = f.trials.filter((t) => t.verdict !== "TOO_FEW").length;
   const best = f.trials.filter((t) => t.verdict === "BETTER" && t.tried.expectancy !== null).sort((a, b) => (b.tried.expectancy as number) - (a.tried.expectancy as number))[0];
-  if (c) say("EVOLUTION", "FOR", `Mencadangkan ${c.id} sebagai pengganti ${f.runningId}.`);
+  if (c) say("EVOLUTION", c.verdict === WATCH_ONLY ? "NOTE" : "FOR", c.verdict === WATCH_ONLY ? `${c.id} dipantau di sebelah ${f.runningId} untuk mengumpul bukti.` : `Mencadangkan ${c.id} sebagai pengganti ${f.runningId}.`);
   else if (!judged) silent("EVOLUTION");
   else if (!best) say("EVOLUTION", "AGAINST", `${judged} perubahan diuji berasingan, tiada yang lebih baik daripada peraturan dalam kod.`);
   else say("EVOLUTION", "NOTE", `Terbaik daripada ${judged} perubahan yang diuji berasingan: ${best.kind === "STRATEGY" ? `hanya ${best.group}` : IDEA_MS[best.idea] ?? best.idea}, ${r3(best.tried.expectancy as number)} berbanding ${r3(best.running.expectancy ?? 0)} bagi peraturan dalam kod.${(best.tried.expectancy as number) < 0 ? " Masih rugi." : ""}`);
@@ -133,9 +134,11 @@ function opinions(f: FrameInput, c: Candidate | null, jobs: Jobs, guard: Guards,
 /** What a watched candidate has still to prove, in the order in which it is checked. */
 export function provingMs(c: Pick<Candidate, "forward" | "verdict">, guard: Guards): string {
   const f = c.forward;
+  const ahead = f && `${Math.floor(f.days)} daripada ${guard.minShadowDays} hari, ${num(f.trades)} daripada ${guard.minShadowTrades} trade, mendahului dalam ${Math.round((f.ahead ?? 0) * 100)}% minggu (perlu ${Math.round(guard.minAhead * 100)}%).`;
+  // An idea that is only followed shows its numbers, but they are not enough for approval.
+  if (c.verdict === WATCH_ONLY) return `untuk mengumpul bukti sahaja, belum lulus kajian pada data yang dirahsiakan. ${ahead ? `Setakat ini ${ahead}` : "Belum ada hasil pada candle baharu."}`;
   if (!PASSED.includes(c.verdict)) return "kajiannya tidak menganggapnya cukup baik.";
-  if (!f) return "belum ada hasil pada candle baharu.";
-  return `${Math.floor(f.days)} daripada ${guard.minShadowDays} hari, ${num(f.trades)} daripada ${guard.minShadowTrades} trade, mendahului dalam ${Math.round((f.ahead ?? 0) * 100)}% minggu (perlu ${Math.round(guard.minAhead * 100)}%).`;
+  return ahead ?? "belum ada hasil pada candle baharu.";
 }
 
 export function buildProposal(frames: FrameInput[], jobs: Jobs, guard: Guards, now: number) {
