@@ -85,7 +85,15 @@ DO $$ BEGIN
     CHECK ("v3_venue_pin" IS NULL OR ("v3_exchange" IS NOT NULL AND "v3_instrument_id" IS NOT NULL));
 EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 
-DO $$ BEGIN
+DO $ BEGIN
+  ALTER TABLE "signal_candidates" ADD CONSTRAINT "signal_candidates_v3_venue_pin_matches_json"
+    CHECK ("v3_venue_pin" IS NULL OR (
+      "v3_venue_pin"->>'exchange' = "v3_exchange"
+      AND "v3_venue_pin"->>'instrumentId' = "v3_instrument_id"
+    ));
+EXCEPTION WHEN duplicate_object THEN NULL; END $;
+
+DO $ BEGIN
   ALTER TABLE "signals" ADD CONSTRAINT "signals_v3_venue_pin_matches_json"
     CHECK ("v3_venue_pin" IS NULL OR (
       "v3_venue_pin"->>'exchange' = "v3_exchange"
