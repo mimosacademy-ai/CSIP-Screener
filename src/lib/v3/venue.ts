@@ -150,6 +150,20 @@ export function checkVenueConsistency(
   return [...alarms].sort();
 }
 
+/** Reject absent, non-finite, non-positive or crossed top-of-book quotes. */
+export function isValidTopOfBook(bid: unknown, ask: unknown): bid is number {
+  return finite(bid) && finite(ask) && bid > 0 && ask > 0 && ask >= bid;
+}
+
+/** Invalid spread configuration must fail readiness, never disable the spread guard. */
+export function parseMonitorMaxSpreadPct(raw: string | undefined): number {
+  const value = raw === undefined || raw.trim() === "" ? 1 : Number(raw);
+  if (!finite(value) || value <= 0 || value > 25) {
+    throw new Error("V3_MONITOR_MAX_SPREAD_PCT must be a finite value greater than 0 and no more than 25");
+  }
+  return value;
+}
+
 /** A monitor is ready only while its latest market snapshot is healthy and recent. */
 export function isVenueSnapshotReady(
   snapshot: Pick<VenueHealthSnapshot, "status" | "atMs"> | null | undefined,
