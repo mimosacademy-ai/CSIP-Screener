@@ -12,6 +12,7 @@ On c53748a (merged as PR 27), with disposable loopback PostgreSQL 16:
 
 - `npm run test:e2e` exit 0, 78 of 78; `npm run test:e2e:race` exit 0, 7 of 7; `npm run test:e2e:worker-recovery` exit 0, 7 of 7.
 - All 32 commands of `npm test` pass; typecheck, lint and build exit 0.
+- Weekly report of the agents (phase 1 of agent reports to presets, approved by the user 2027-01-01): `src/lib/ops/digest.ts`, `/api/weekly`, Research page. `npm run test:ops` 91 of 91 on loopback PostgreSQL. First stored report: Monday 2027-01-04 once deployed. Phase 2, feeding live ideas to the lab, not started.
 - Rebuild SQL also run by a non-superuser owner on real PostgreSQL: committed, and later tables stay closed to API roles.
 
 ## Verified facts

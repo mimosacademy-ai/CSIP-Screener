@@ -17,6 +17,7 @@ Ejen ialah kod bernama dengan satu tugas dan had tetap, bukan proses berasingan 
 
 - **Giliran (`ops/queue.ts`).** Tugas disimpan dalam `agent_tasks`. Satu tempoh dirancang sekali. Tugas yang gagal dicuba tiga kali. Tugas yang pelayannya mati diambil semula selepas lima minit.
 - **Jadual (`ops/clock.ts`).** Semakan setiap 15 minit, ringkasan setiap jam, siasatan setiap hari, perbandingan setiap minggu. Satu tugas pada satu masa, hanya di antara scan. Ubah atau matikan dalam Settings.
+- **Laporan mingguan (`ops/digest.ts`).** Ditulis setiap Isnin dan dipaparkan di halaman Research: hasil setiap timeframe, strategi paling lemah dan paling kuat di sebelah hasil sejarahnya, idea terbaik yang diuji, dan keputusan yang menunggu operator. Amaran dihantar sekali. Laporan hanya membaca; ia tidak mengubah tetapan. M15 tidak pernah meminta kelulusan.
 - **Ingatan (`ops/memory.ts`).** Pemerhatian, hipotesis, keputusan ujian dan keputusan rasmi disimpan berasingan dalam `agent_memory`. Keputusan ujian tidak pernah ditulis semula.
 - **Strategi (`engine/strategies.ts`).** 14 strategi, masing-masing dengan versi, andaian, entry, exit, regime dan julat parameter. Sepuluh berjalan. Empat hanya dalam makmal.
 
