@@ -19,7 +19,7 @@
 import { db } from "@/db";
 import { aiMessages, aiToolAudit } from "@/db/schema";
 import { desc, eq, sql } from "drizzle-orm";
-import { callTool, openAiToolDefinitions, toolNames } from "./mcp";
+import { callTool, openAiToolDefinitions, toolNames } from "./mcp";\nimport { aiProviderConfig, type AiProvider } from "./config";
 
 const globalForAi = globalThis as typeof globalThis & { __aiCalls?: { n: number; hour: number; tokensIn: number; tokensOut: number } };
 
@@ -64,7 +64,7 @@ export function aiStatus() {
   const u = usage();
   return {
     enabled: cfg.enabled,
-    configured: (process.env.OPENAI_API_KEY ?? "") !== "",
+    configured: cfg.apiKey !== "",\n    provider: cfg.provider,\n    baseUrl: cfg.baseUrl,
     disabledByEnv: process.env.AI_ANALYST_DISABLED === "1",
     model: cfg.model,
     tools: toolNames(),
@@ -114,7 +114,7 @@ async function callOpenAi(cfg: AiConfig, messages: ChatMessage[], mayUseTools: b
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), cfg.timeoutMs);
   try {
-    const res = await fetch("https://api.openai.com/v1/chat/completions", {
+    const res = await fetch(`${cfg.baseUrl}/chat/completions`, {
       method: "POST",
       headers: { "content-type": "application/json", authorization: `Bearer ${key}` },
       body: JSON.stringify({
@@ -222,7 +222,7 @@ export async function aiChat(opts: {
     } catch (err) {
       return {
         ok: false,
-        answer: `OpenAI request failed: ${(err as Error).message}. The deterministic engine is unaffected — all scanner data remains available in the dashboard.`,
+        answer: `LLM request failed: ${(err as Error).message}. The deterministic engine is unaffected — all scanner data remains available in the dashboard.`,
         model: cfg.model,
         toolCalls,
         usage: { promptTokens, completionTokens },
