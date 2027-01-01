@@ -87,6 +87,16 @@ t.check("venue health emits stale/clock/spread/missing alarms", health.status ==
   && health.alarms.includes("STALE_CANDLE") && health.alarms.includes("CLOCK_SKEW")
   && health.alarms.includes("ABNORMAL_SPREAD") && health.alarms.includes("MISSING_MICROSTRUCTURE"), health.alarms);
 t.check("healthy venue has no alarms", evaluateVenueHealth("BINANCE", 1_000_000, { lastCandleMs: 999_000, lastBookMs: 999_990, lastFundingMs: 900_000 }).status === "HEALTHY");
+const missingBook = evaluateVenueHealth("BINANCE", 1_000_000, {
+  lastBookMs: null, missingFamilies: ["TIMESTAMPED_ORDER_BOOK", "FRESH_AGGRESSOR_FLOW"],
+});
+t.check("missing timestamped book and fresh flow are explicitly degraded", missingBook.status === "DEGRADED"
+  && missingBook.alarms.includes("MISSING_MICROSTRUCTURE") && missingBook.lastBookMs === null);
+const staleBook = evaluateVenueHealth("BYBIT", 1_000_000, {
+  lastBookMs: 1_000_000 - 45_000, missingFamilies: ["FRESH_AGGRESSOR_FLOW"],
+});
+t.check("stale order book and stale flow evidence cannot report healthy", staleBook.status === "DEGRADED"
+  && staleBook.alarms.includes("STALE_ORDER_BOOK") && staleBook.alarms.includes("MISSING_MICROSTRUCTURE"));
 
 // Timeframe policy
 t.check("production allows H1 and H4", productionSignalTimeframes().join() === "1h,4h");
