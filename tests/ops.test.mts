@@ -16,10 +16,12 @@ const { buildSeries } = await import("../src/lib/engine/confluence");
 const { REGIMES } = await import("../src/lib/intel/regime");
 const { CREW } = await import("../src/lib/intel/orchestrator");
 const { JOBS, ideaKey, verdictOn } = await import("../src/lib/ops/jobs");
+const { buildDigest, digestAlert } = await import("../src/lib/ops/digest");
+const { Report } = await import("../src/components/WeeklyReport");
 const { nextPeriod, periodOf } = await import("../src/lib/ops/clock");
 const { sanitizeSettingsPatch } = await import("../src/lib/settings-validator");
 const { tryIdeas } = await import("../src/lib/lab/cli");
-const { emptyState, stateSchema } = await import("../src/lib/lab/report");
+const { emptyState, LAB_RULES, stateSchema } = await import("../src/lib/lab/report");
 const { study } = await import("../src/lib/lab/study");
 const { baseSettings, patchKey } = await import("../src/lib/lab/space");
 const { WEEK } = await import("../src/lib/lab/tally");
@@ -44,6 +46,28 @@ console.log("1. The register of strategies");
   check("suited and unsuited markets are real and do not overlap", list.every((x) => [...x.suits, ...x.avoids].every((r) => REGIMES.includes(r)) && !x.suits.some((r) => x.avoids.includes(r))));
   check("the ones of the lab are not running", list.filter((x) => x.status === "LAB_ONLY").map((x) => x.id).sort().join() === [...LAB_ONLY].sort().join());
   check("a signal can name the version of its rule", strategyLabel("TREND") === "TREND/1" && strategyLabel("STRICT") === "STRICT");
+}
+
+console.log("1b. The weekly report (made-up numbers)");
+{
+  const sum = (trades: number, expectancy: number, half: number) => ({ trades, expectancy, winRate: 0.5, profitFactor: 1, perWeek: 9, low: expectancy - half, high: expectancy + half, costs50: null, gross: null });
+  const trial = (tf: string, kind: string, group: string, tried: ReturnType<typeof sum>, verdict = "NO_BETTER", rules = LAB_RULES) => ({ tf, kind, group, key: group, patch: {}, cause: null, idea: `try ${group}`, at: "2026-12-30", rules, fromMs: 0, toMs: 1, tried, running: sum(9000, -0.06, 0.01), ahead: null, verdict, reason: "" });
+  const row = (tf: string, strategy: string, n: number, average: number) => ({ tf, strategy, n, wins: Math.round(n * 0.45), r: n * average, sq: n * (1 + average * average), weekN: 10, weekR: 1 });
+  const trials = [trial("1h", "STRATEGY", "SR_REACTION", sum(20000, -0.05, 0.02)), trial("15m", "STRATEGY", "MACD_SHIFT", sum(90000, -0.08, 0.01)), trial("1h", "STRATEGY", "TREND", sum(20000, 0.01, 0.03)), trial("1h", "HYPOTHESIS", "stop", sum(50000, -0.048, 0.01), "BETTER"), trial("4h", "HYPOTHESIS", "old", sum(50000, 0.2, 0.01), "BETTER", "v1/1")] as never;
+  const live = [row("1h", "SR_REACTION", 400, -0.4), row("1h", "TREND", 400, 0.3), row("1h", "PULLBACK", 99, -2), row("15m", "MACD_SHIFT", 400, 0.3), row("4h", "TREND", 40, -0.5)];
+  const ready = (id: string, tf: "15m" | "1h" | "4h", problem: string | null) => ({ id, tf, against: "X.0", forward: { days: 30, trades: 150, average: 0.02, running: -0.05, ahead: 0.9 }, problem });
+  const d = buildDigest(live, { trials }, []), [m15, h1, h4] = d;
+  check("the weakest and strongest stand beside their history", h1.weakest?.id === "SR_REACTION" && h1.weakest.history === "AGREES" && h1.strongest?.id === "TREND" && h1.strongest.history === "UNCLEAR", h1);
+  check("a live winner that lost on history is marked as contradicted", m15.strongest?.history === "OPPOSITE" && m15.weakest === null, m15);
+  check("under a hundred signals nothing is judged", h4.verdict === "TOO_FEW" && h4.weakest === null && h1.weakest?.id !== "PULLBACK");
+  check("an idea that loses less is not called profitable, and older rules do not count", h1.idea?.profitable === false && h1.idea.average < 0 && h4.idea === null, [h1.idea, h4.idea]);
+  check("the total holds every signal, also of small strategies", h1.trades === 899 && Math.abs((h1.average as number) - (400 * -0.4 + 400 * 0.3 + 99 * -2) / 899) < 1e-9);
+  const waiting = buildDigest(live, { trials }, [ready("H1.1", "1h", null), ready("H4.1", "4h", "Watched for 3 of 28 days"), ready("M15.1", "15m", null)]);
+  check("only a proven H1 or H4 configuration asks for a decision", waiting.flatMap((f) => f.ready.map((c) => c.id)).join() === "H1.1" && waiting[2].watched === 1);
+  check("the alert says whether a decision is needed", digestAlert(d).title.includes("tiada keputusan") && digestAlert(waiting).message.includes("H1.1") && !digestAlert(waiting).message.includes("M15.1"));
+  const html = (x: typeof d) => renderToStaticMarkup(createElement(Report, { data: { stored: true, from: 0, to: 7 * DAY, digest: x } as never }));
+  check("the page warns of a contradiction and asks only when something waits", html(d).includes("Sejarah bercanggah") && html(d).includes("Tiada keputusan diperlukan") && html(waiting).includes("1 preset menunggu") && html(waiting).includes("#control"));
+  check("without any signal it still reads", buildDigest([], { trials: [] }, []).every((f) => f.average === null && f.verdict === "TOO_FEW") && !html(buildDigest([], { trials: [] }, [])).includes("NaN"));
 }
 
 console.log("2. Where a signal stands");
@@ -140,10 +164,11 @@ if (!new URL(process.env.DATABASE_URL).pathname.endsWith("_test")) {
 } else {
   const { eq, sql } = await import("drizzle-orm");
   const { db } = await import("../src/db");
-  const { agentMemory, agentTasks, labReports, scanJobs, signalLedger } = await import("../src/db/schema");
+  const { agentMemory, agentTasks, alerts, labReports, scanJobs, signalLedger } = await import("../src/db/schema");
   const Q = await import("../src/lib/ops/queue");
   const { remember } = await import("../src/lib/ops/memory");
   const { forgetClock, plan, workOnce } = await import("../src/lib/ops/clock");
+  const { digestNow } = await import("../src/lib/ops/digest");
   const { crewReport, operations, knowledge } = await import("../src/lib/ops/view");
   const { researchNow } = await import("../src/lib/ops/research");
   const { signalRecords, readRecordFilter, PAGE } = await import("../src/lib/engine/signalRecords");
@@ -151,7 +176,7 @@ if (!new URL(process.env.DATABASE_URL).pathname.endsWith("_test")) {
   const { forgetLab, accept } = await import("../src/lib/lab/sync");
   const { Centre } = await import("../src/components/OperationsCentre");
   const { Register } = await import("../src/components/ResearchView");
-  await db.execute(sql`truncate agent_tasks, agent_memory, agent_events, signal_ledger, scan_jobs, lab_reports, signal_configs, signal_config_events, signals, app_settings restart identity cascade`);
+  await db.execute(sql`truncate agent_tasks, agent_memory, agent_events, alerts, signal_ledger, scan_jobs, lab_reports, signal_configs, signal_config_events, signals, app_settings restart identity cascade`);
   const g = globalThis as unknown as Record<string, unknown>;
   g.__registryState = { active: { id: "TEST", exchange: "TEST" }, activeStatus: "CONNECTED", primary: { id: "TEST" }, reports: [], failover: false, primaryUpSince: null, drops: [], checkedAt: Date.now() + HOUR };
   const now = Date.UTC(2026, 11, 31, 10, 33), task = (job: string, periodMs: number, priority = 5) => ({ agent: "CHIEF" as const, job, objective: `Test ${job}`, periodMs, priority, strategyVersion: "v6" });
@@ -239,6 +264,24 @@ if (!new URL(process.env.DATABASE_URL).pathname.endsWith("_test")) {
     check("a strategy that clearly loses was noticed", memory.some((x) => x.key === "LOSING:1h:MACD_SHIFT"));
     check("the study and its decision are two records", memory.some((x) => x.key.startsWith("STUDY:H1-x") && x.kind === "RESULT") && memory.some((x) => x.key.startsWith("VERDICT:H1-x") && x.kind === "DECISION" && x.decision === "KEEP"));
     check("every record says what it is based on", memory.every((x) => x.dataset.length > 5 && x.strategyVersion.length > 1 && x.agent in CREW));
+
+    const weeks = memory.filter((x) => x.key.startsWith("WEEK:")), told1 = await db.select().from(alerts).where(eq(alerts.type, "WEEKLY_REPORT"));
+    const frame = (weeks[0]?.results as { digest: ReturnType<typeof buildDigest> } | undefined)?.digest.find((f) => f.tf === "1h");
+    const ended = rows.filter((x) => (x.closedAt as Date).getTime() < (weeks[0]?.periodTo?.getTime() ?? 0));
+    check("the week holds the report, with the signals that ended before it", weeks.length === 1 && frame?.trades === ended.length && frame.weakest?.id === "MACD_SHIFT" && frame.strongest?.id === "TREND", [frame?.trades, ended.length]);
+    check("and was told once", told1.length === 1 && told1[0].title.startsWith("Laporan mingguan"), told1);
+    forgetAnswers();
+    const shown = await digestNow();
+    check("the page reads the stored report", shown.stored && shown.to === weeks[0].periodTo?.getTime() && JSON.stringify(shown.digest) === JSON.stringify((weeks[0].results as { digest: unknown }).digest));
+    const old = weeks[0].results as { digest: ReturnType<typeof buildDigest> };
+    await db.update(agentMemory).set({ results: { ...old, digest: old.digest.map((f) => (f.tf === "1h" ? { ...f, watched: 1, ready: [{ id: "H1.1", against: "H1.0", forward: null }] } : f)) } }).where(eq(agentMemory.key, weeks[0].key));
+    forgetAnswers();
+    check("a decision that was made since is no longer asked for", (await digestNow()).digest.every((f) => f.ready.length === 0 && f.watched === 0));
+    await db.delete(agentMemory).where(eq(agentMemory.key, weeks[0].key));
+    forgetAnswers();
+    const early = await digestNow();
+    check("before the first report it shows the last seven days and says so", !early.stored && early.digest.length === 3 && early.to - early.from === 7 * DAY);
+    await db.insert(agentMemory).values(weeks);
 
     forgetClock();
     check("a restart in the same period does nothing twice", (await plan(s, now + MIN)) === 0 && (await workOnce(s, now + MIN)) === null);

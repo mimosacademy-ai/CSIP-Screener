@@ -4,7 +4,7 @@
  */
 import { and, desc, eq, gte, inArray, isNull, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { agentMemory, agentTasks, scanJobs, signalConfigs, signalLedger } from "@/db/schema";
+import { agentMemory, agentTasks, scanJobs, signalLedger } from "@/db/schema";
 import { type AppSettings, OPPORTUNITY_STRATEGIES, SIGNAL_TIMEFRAMES, type SignalTimeframe } from "@/lib/config";
 import { accountState } from "@/lib/engine/paper";
 import { strategyRegister } from "@/lib/engine/strategies";
@@ -12,13 +12,14 @@ import { roundTripCostPct } from "@/lib/engine/trade";
 import { healthNow } from "@/lib/health";
 import { marketNow } from "@/lib/intel/market";
 import type { CrewId } from "@/lib/intel/orchestrator";
-import { compareForward, promotionProblem, runningConfigs } from "@/lib/lab/registry";
+import { runningConfigs } from "@/lib/lab/registry";
 import { FRAME_NAME, LAB_RULES, type LabState } from "@/lib/lab/report";
 import { baseSettings, patchKey } from "@/lib/lab/space";
 import { explainLedger, labState, latestLedger } from "@/lib/lab/sync";
 import { counters, coverage } from "@/lib/metrics";
 import { priceHubStats } from "@/lib/stream/priceHub";
 import { getRegistry } from "@/lib/providers/registry";
+import { challengersNow, digestAlert, makeDigest, rangeOf } from "./digest";
 import { type NewMemory, remember, settleIdea } from "./memory";
 import { prune, type Task } from "./queue";
 
@@ -87,8 +88,6 @@ async function regime({ task, settings: s, now }: Context) {
 }
 
 type Sum = { tf: string; strategy: string; n: number; wins: number; r: number; sq: number; dayN: number; dayR: number; daySq: number };
-/** Average with its 95% range. Trades of one hour share a market, so the true range is wider; it is used to flag, not to conclude. */
-const rangeOf = (n: number, r: number, sq: number) => { const m = r / n; const half = n > 1 ? 1.96 * Math.sqrt(Math.max(0, sq / n - m * m) / (n - 1)) : Infinity; return { average: m, low: m - half, high: m + half }; };
 /** Losing signals in a row that a win rate of 40% gives about once in 150 signals. */
 const STREAK = 10;
 
@@ -232,9 +231,7 @@ async function strategies({ task, settings: s, now }: Context) {
 /* ------------------------------ every week ------------------------------ */
 
 async function challenge({ task, settings: s, now }: Context) {
-  const [state, running, watched] = await Promise.all([labState(), runningConfigs(), db.select().from(signalConfigs).where(eq(signalConfigs.stage, "SHADOW"))]);
-  const by = state.shadow?.by ?? {}, week = utcDay(task.periodAt.getTime());
-  const rows = watched.map((c) => { const tf = c.tf as SignalTimeframe, f = compareForward(by, c.id, running[tf].id); return { id: c.id, tf, against: running[tf].id, forward: f, problem: promotionProblem(c, f, s.lab, "USER") }; });
+  const [running, rows] = await Promise.all([runningConfigs(), challengersNow(s)]), week = utcDay(task.periodAt.getTime());
   await remember(rows.map((x): NewMemory => ({ key: `CHALLENGE:${x.id}:${week}`, kind: "DECISION", agent: "VALIDATOR", taskId: task.id, tf: x.tf, strategyVersion: LAB_RULES, subject: `${x.id} against ${x.against}`, text: x.problem ? `${x.id} stays a challenger. ${x.problem}` : `${x.id} has shown enough on new candles. It waits for the operator`, dataset: "public Binance archive, candles from after it was found", results: x.forward, decision: x.problem ? "KEEP_WATCHING" : "READY_FOR_APPROVAL" })), now);
   return { champions: Object.fromEntries(SIGNAL_TIMEFRAMES.map((tf) => [name(tf), running[tf].id])), challengers: rows.map((x) => ({ id: x.id, ready: !x.problem, reason: x.problem })), costPct: roundTripCostPct(baseSettings("1h")) };
 }
@@ -242,10 +239,11 @@ async function challenge({ task, settings: s, now }: Context) {
 async function weekly({ task, settings: s, now }: Context) {
   const from = task.periodAt.getTime() - 7 * DAY, to = task.periodAt.getTime();
   const between = (col: typeof agentMemory.createdAt | typeof agentTasks.finishedAt) => and(gte(col, new Date(from)), sql`${col} < ${new Date(to).toISOString()}::timestamptz`);
-  const [memory, tasks, results] = await Promise.all([
+  const [memory, tasks, results, digest] = await Promise.all([
     db.select({ kind: agentMemory.kind, n: sql<number>`count(*)::int` }).from(agentMemory).where(between(agentMemory.createdAt)).groupBy(agentMemory.kind),
     db.select({ status: agentTasks.status, n: sql<number>`count(*)::int` }).from(agentTasks).where(between(agentTasks.finishedAt)).groupBy(agentTasks.status),
     db.execute(sql`select tf, count(*)::int as n, sum(r)::float8 as r from signal_ledger where r is not null and closed_at >= ${new Date(from).toISOString()}::timestamptz and closed_at < ${new Date(to).toISOString()}::timestamptz group by tf order by tf`),
+    makeDigest(s, from, to),
   ]);
   const m = Object.fromEntries(memory.map((x) => [x.kind, x.n])), t = Object.fromEntries(tasks.map((x) => [x.status, x.n]));
   const frames = results.rows as Array<{ tf: string; n: number; r: number }>;
@@ -253,7 +251,13 @@ async function weekly({ task, settings: s, now }: Context) {
     frames.length ? `Signals that ended: ${frames.map((f) => `${name(f.tf)} ${f.n} at ${r3(f.r / f.n)}`).join(", ")}` : "No signal ended",
     `${m.HYPOTHESIS ?? 0} new ideas, ${m.RESULT ?? 0} test results and ${m.DECISION ?? 0} decisions`, `${t.DONE ?? 0} tasks done, ${t.FAILED ?? 0} failed, ${t.REPLACED ?? 0} missed while the server slept`,
   ].join(". ");
-  await remember([{ key: `WEEK:${utcDay(from)}`, kind: "RESULT", agent: "CHIEF", taskId: task.id, strategyVersion: s.strategyVersion, subject: `Week of ${utcDay(from)}`, text, dataset: "signals and tasks recorded by this server", period: [from, to], results: { frames, memory: m, tasks: t } }], now);
+  const added = await remember([{ key: `WEEK:${utcDay(from)}`, kind: "RESULT", agent: "CHIEF", taskId: task.id, strategyVersion: s.strategyVersion, subject: `Week of ${utcDay(from)}`, text, dataset: "signals and tasks recorded by this server", period: [from, to], results: { frames, memory: m, tasks: t, digest } }], now);
+  // Told once: a task that is done again after a crash finds the week already written.
+  if (added.length && s.alerts.enabled) {
+    const { createAlert } = await import("@/lib/engine/alerts");
+    const ready = digest.some((f) => f.ready.length > 0);
+    await createAlert({ type: "WEEKLY_REPORT", symbol: utcDay(from), ...digestAlert(digest), severity: ready ? "warning" : "info" }).catch(() => undefined);
+  }
   await prune(now);
   return { week: utcDay(from), text };
 }
