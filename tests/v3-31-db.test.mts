@@ -32,7 +32,7 @@ t.check("migration created kill-switch table and venue columns", await exec.quer
 // Idempotent additive migration
 const migrationSql = (await import("node:fs")).readFileSync("drizzle/0001_v3_venue_pin_and_kill_switch.sql", "utf8");
 await exec.query(migrationSql);
-t.check("additive migration is idempotent", await exec.query("SELECT count(*)::int AS n FROM v3_kill_switch_state").then((r) => r.rows[0].n === 0));
+t.check("additive migration is idempotent", await exec.query("SELECT count(*)::int AS n FROM v3_kill_switch_state").then((r) => r.rows[0].n === 1));
 
 // P0-D distributed transactional kill switch
 {
@@ -52,6 +52,8 @@ t.check("additive migration is idempotent", await exec.query("SELECT count(*)::i
   let secondReset = false;
   try { await store.reset({ expectedActivationToken: firstToken, authorisedBy: "ops", reason: "replay", resetAtMs: at + 2000 }); } catch { secondReset = true; }
   t.check("second CAS reset rejected", secondReset);
+  const reactivated = await store.activate({ reason: "Second daily loss", activatedAtMs: at + 3000, triggeringEquity: { equity: 7900, dayLossPct: 4 } });
+  t.check("kill switch can reactivate after an authorised reset", reactivated.activated && (await store.loadStrict()).active);
   // Fail-closed on state unknown
   await exec.query("DROP TABLE v3_kill_switch_state");
   let failClosed = false;
