@@ -105,15 +105,17 @@ export function feeFor(
       reason: "No venue fee schedule; conservative 0.10% taker assumption",
     };
   }
-  const tier = (args.tierId ? schedule.tiers?.[args.tierId] : undefined)
-    ?? (schedule.accountTierId ? schedule.tiers?.[schedule.accountTierId] : undefined)
-    ?? schedule.defaultTier;
+  const resolvedTierId = args.tierId ?? schedule.accountTierId;
+  const resolvedTier = resolvedTierId ? schedule.tiers?.[resolvedTierId] : undefined;
+  const tier = resolvedTier ?? schedule.defaultTier;
   const instrument = tier.byInstrument?.[args.instrumentId];
   const override = schedule.accountOverrides?.[args.classification];
   if (args.tierId && !schedule.tiers?.[args.tierId] && args.rejectUnknown) {
     return { ...base, ratePct: Number.NaN, feeCurrency: "UNKNOWN", tierId: args.tierId, effectiveDateMs: null, source: tier.source, provenance: "REJECTED", reason: "Requested fee tier is not in the venue schedule" };
   }
-  const conservative = args.tierId ? !schedule.tiers?.[args.tierId] : false;
+  // A public/default schedule is not proof of the user's account tier. Use
+  // the taker rate for every classification until an explicit tier resolves.
+  const conservative = !resolvedTier;
   const ownRate = override ?? (conservative
     ? Math.max(tier.takerPct, instrument?.takerPct ?? 0)
     : instrument
