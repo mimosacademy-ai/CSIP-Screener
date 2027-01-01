@@ -116,26 +116,26 @@ DO $$ BEGIN
 EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 
 
-DO $ BEGIN
+DO $$ BEGIN
   ALTER TABLE "signal_candidates" ADD CONSTRAINT "signal_candidates_v3_pin_matches_row"
     CHECK ("v3_venue_pin" IS NULL OR (
       "v3_venue_pin"->>'symbol' IS NOT DISTINCT FROM "symbol"
       AND "v3_exchange" IS NOT DISTINCT FROM "exchange"
     ));
-EXCEPTION WHEN duplicate_object THEN NULL; END $;
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 
-DO $ BEGIN
+DO $$ BEGIN
   ALTER TABLE "signals" ADD CONSTRAINT "signals_v3_pin_matches_row"
     CHECK ("v3_venue_pin" IS NULL OR (
       "v3_venue_pin"->>'symbol' IS NOT DISTINCT FROM "symbol"
       AND "v3_venue_pin"->>'exchange' IS NOT DISTINCT FROM "exchange"
     ));
-EXCEPTION WHEN duplicate_object THEN NULL; END $;
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 
-DO $ BEGIN
+DO $$ BEGIN
   ALTER TABLE "paper_trades" ADD CONSTRAINT "paper_trades_v3_pin_matches_symbol"
     CHECK ("v3_venue_pin" IS NULL OR "v3_venue_pin"->>'symbol' IS NOT DISTINCT FROM "symbol");
-EXCEPTION WHEN duplicate_object THEN NULL; END $;
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 
 -- Once a row has a pin, neither the JSON pin nor its scalar identity columns
 -- may be changed or cleared. This protects direct SQL and non-application writers.
