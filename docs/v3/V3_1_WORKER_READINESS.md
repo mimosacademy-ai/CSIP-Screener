@@ -9,7 +9,7 @@
 | Startup validation | `V3_WORKER_ROLE` ∈ {scanner, maintenance, monitor}; valid `V3_WORKER_PORT`; `DATABASE_URL` and exact `V3_DATABASE_HOST` hostname pin required before opening a DB connection; protected production project markers rejected |
 | Role separation | scanner optionally enables `ensureScheduler()` (unless `DISABLE_SCHEDULER=1`); maintenance runs `workOnce`; monitor evaluates venue health alarms; interleaved ticks are prevented by single-flight |
 | Duplicate-job prevention | Per-role PostgreSQL `pg_try_advisory_lock` on a dedicated client plus in-process lease guard; startup fails (exit 1) if another worker holds the lease |
-| Liveness / readiness | `/health` (200 while alive), `/ready` (200 only after startup validation, lease acquisition, DB connection and first tick), `/diagnostics` (bounded to 30 req/min, secret-free `governorDiagnostics()` + last 25 errors) |
+| Liveness / readiness | `/health` (200 while alive), `/ready` (monitor role additionally requires a recent HEALTHY market snapshot; degraded, missing, stale or future-dated observations return 503), `/diagnostics` (bounded to 30 req/min, secret-free `governorDiagnostics()` + last 25 errors) |
 | Heartbeats | `V3_HEARTBEAT_MS` ≥ 1000 ms (default 15 s); bounded single-flight tick |
 | Bounded memory / requests | Bounded recent-error ring (25), HTTP concurrency cap (32), diagnostics rate cap, no unbounded caches |
 | DB connection management | Existing `pg.Pool` (`max: 5`); advisory client released and `pool.end()` awaited on graceful SIGTERM/SIGINT |
@@ -36,4 +36,11 @@ None of these staging steps were executed here.
 
 ## 4. Review caveat
 
-The monitor worker now polls the configured Binance or Bybit V3 adapter for a timestamped order book and recent aggressor-flow observations. It derives book freshness, flow freshness, cross-source skew, spread, provider availability and the venue circuit state from those results. Missing or stale observations are reported as degraded/missing microstructure; worker heartbeat time is never substituted for market-data time. Candle and funding freshness are not currently claimed by this monitor, and venues other than Binance/Bybit are rejected explicitly. Live public-exchange behaviour remains unverified until a separately approved live probe.
+The monitor worker now polls the configured Binance or Bybit V3 adapter for a timestamped order book and recent aggressor-flow observations. It derives book freshness, flow freshness, future-clock skew, cross-source skew, spread, provider availability and the venue circuit state from those results. Missing, stale or future-dated observations are reported as degraded/unhealthy; worker heartbeat time is never substituted for market-data time. The monitor `/ready` endpoint returns 503 unless the latest market snapshot is HEALTHY and within two heartbeat intervals. Candle and funding freshness are not currently claimed by this monitor, and venues other than Binance/Bybit are rejected explicitly. Live public-exchange behaviour remains unverified until a separately approved live probe.
+
+
+## 5. Kill-switch persistence safeguards
+
+- The migration seeds the singleton inactive row so strict reads can distinguish a known inactive state from a missing table/row.
+- PostgreSQL activation uses an atomic conflict update only when the existing row is inactive, allowing a later breach to reactivate the switch after an authorised CAS reset.
+- PostgreSQL reads fail closed when the row/table is missing or malformed; reset writes require the current activation token and explicit recovery metadata.
