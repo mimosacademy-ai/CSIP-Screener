@@ -17,13 +17,16 @@ const { REGIMES } = await import("../src/lib/intel/regime");
 const { CREW } = await import("../src/lib/intel/orchestrator");
 const { JOBS, ideaKey, verdictOn } = await import("../src/lib/ops/jobs");
 const { buildDigest, digestAlert } = await import("../src/lib/ops/digest");
+const { buildProposal } = await import("../src/lib/ops/proposal");
+const { ProposalView } = await import("../src/components/FinalProposal");
+const { AXIS_MS } = await import("../src/lib/ops/malay");
 const { Report } = await import("../src/components/WeeklyReport");
 const { nextPeriod, periodOf } = await import("../src/lib/ops/clock");
 const { sanitizeSettingsPatch } = await import("../src/lib/settings-validator");
 const { tryIdeas } = await import("../src/lib/lab/cli");
 const { emptyState, LAB_RULES, stateSchema } = await import("../src/lib/lab/report");
 const { study } = await import("../src/lib/lab/study");
-const { baseSettings, patchKey } = await import("../src/lib/lab/space");
+const { applyPatch, AXIS_KEYS, baseSettings, patchKey } = await import("../src/lib/lab/space");
 const { WEEK } = await import("../src/lib/lab/tally");
 const { evidence } = await import("../src/components/OperationsCentre");
 const { statsOf, streaks, stability } = await import("../src/lib/engine/signalResults");
@@ -66,8 +69,41 @@ console.log("1b. The weekly report (made-up numbers)");
   check("only a proven H1 or H4 configuration asks for a decision", waiting.flatMap((f) => f.ready.map((c) => c.id)).join() === "H1.1" && waiting[2].watched === 1);
   check("the alert says whether a decision is needed", digestAlert(d).title.includes("tiada keputusan") && digestAlert(waiting).message.includes("H1.1") && !digestAlert(waiting).message.includes("M15.1"));
   const html = (x: typeof d) => renderToStaticMarkup(createElement(Report, { data: { stored: true, from: 0, to: 7 * DAY, digest: x } as never }));
-  check("the page warns of a contradiction and asks only when something waits", html(d).includes("Sejarah bercanggah") && html(d).includes("Tiada keputusan diperlukan") && html(waiting).includes("1 preset menunggu") && html(waiting).includes("#control"));
+  check("the page warns of a contradiction and asks only when something waits", html(d).includes("Sejarah bercanggah") && html(d).includes("Tiada keputusan diperlukan") && html(waiting).includes("1 preset menunggu") && html(waiting).includes("#cadangan"));
   check("without any signal it still reads", buildDigest([], { trials: [] }, []).every((f) => f.average === null && f.verdict === "TOO_FEW") && !html(buildDigest([], { trials: [] }, [])).includes("NaN"));
+}
+
+console.log("1c. The final proposal (made-up numbers)");
+{
+  const base = baseSettings("4h"), at = Date.now(), guard = s.lab;
+  const jobs = {
+    DATA: { at, status: "DONE", result: { late: false, charts: 150, failedCharts: 0, exchange: "okx" } }, REGIME: { at, status: "DONE", result: { btc: { "4h": "STRONG_BULL" } } },
+    PERFORMANCE: { at, status: "DONE", result: { frames: [{ tf: "4h", ended: 210, winRate: 0.49, average: -0.12, low: -0.24, high: -0.01 }] } }, EXPOSURE: { at, status: "DONE", result: { withinLimits: true, paperPositions: 1, oneSided: false } },
+    INVESTIGATE: { at, status: "DONE", result: { frames: [] } }, CHECK: { at, status: "DONE", result: { problems: [] } },
+  };
+  const frame = (watched: unknown[] = []) => ({ tf: "4h" as const, runningId: "H4.0", now: base, base, trials: [], study: { compared: 110, opened: true, verdict: "REJECTED" }, cause: null, watched }) as never;
+  const one = (id: string, problem: string | null, verdict = "VALIDATED") => ({ id, patch: { set: { minStop: 4, hold: 24 }, skip: ["SR_REACTION|RANGING|*"] }, verdict, problem, forward: { days: 12, trades: 60, average: 0.02, running: -0.05, ahead: 0.75 } });
+  const [keep] = buildProposal([frame()], jobs, guard, at), [watch] = buildProposal([frame([one("H4.1", "Watched for 12 of 28 days")])], jobs, guard, at), [go] = buildProposal([frame([one("H4.1", "Watched for 12 of 28 days"), one("H4.2", null, "LOSES_LESS")])], jobs, guard, at);
+  const say = (f: typeof keep, a: string) => f.opinions.find((o) => o.agent === a);
+  check("each of the twelve agents speaks once", [keep, watch, go].every((f) => f.opinions.map((o) => o.agent).sort().join() === Object.keys(CREW).sort().join()), keep.opinions.map((o) => o.agent));
+  check("without a candidate the running settings stay, and a loss is said", keep.conclusion === "KEEP" && keep.candidate === null && !keep.settings.some((x) => x.changed) && !!say(keep, "CHIEF")?.text.includes("masih rugi"), say(keep, "CHIEF"));
+  check("a candidate that is not proven is shown but cannot be approved", watch.conclusion === "WATCHING" && watch.candidate?.ready === false && !!say(watch, "CHIEF")?.text.includes("12 daripada 28 hari"), say(watch, "CHIEF"));
+  check("the proven one is asked about first, and losing less is not called profit", go.conclusion === "READY" && go.candidate?.id === "H4.2" && go.candidate.others === 1 && !!say(go, "CHIEF")?.text.includes("belum terbukti untung"), go.candidate);
+  check("every setting stands beside what it becomes", go.settings.length === AXIS_KEYS.length && go.settings.filter((x) => x.changed).map((x) => `${x.key} ${x.now}>${x.next}`).join() === "minStop 1.5>4,hold 96>24" && go.exclusions.added.join() === "SR_REACTION|RANGING|*" && go.exclusions.removed.length === 0, go.settings.filter((x) => x.changed));
+  check("every setting has a Malay name and is inside its range", AXIS_KEYS.every((k) => AXIS_MS[k]) && go.settings.every((x) => !x.outside), go.settings.filter((x) => x.outside));
+  const other = { ...(frame([one("H4.2", null)]) as unknown as Record<string, unknown>), now: applyPatch(base, { set: { minStop: 4, hold: 24 }, skip: ["TREND|RANGING|*"] }) } as never, swap = buildProposal([other], jobs, guard, at)[0];
+  check("a swap of exclusions is shown though their number stays", swap.exclusions.added.length === 1 && swap.exclusions.removed.join() === "TREND|RANGING|*" && renderToStaticMarkup(createElement(ProposalView, { data: { at, canOperate: null, frames: [swap] } as never, error: null, message: null, locked: false, act: async () => undefined })).includes("1 ditambah, 1 dibuang"));
+  const decided = buildProposal([{ ...(frame() as unknown as Record<string, unknown>), study: { compared: 110, opened: true, verdict: "VALIDATED" } } as never], jobs, guard, at)[0];
+  check("a study whose candidate was decided is not called a failure", !!say(decided, "VALIDATOR")?.text.includes("sudah diputuskan") && !!say(keep, "VALIDATOR")?.text.includes("tidak lulus"));
+  const old = buildProposal([frame()], { ...jobs, PERFORMANCE: { ...jobs.PERFORMANCE, at: at - 7 * HOUR }, DATA: { ...jobs.DATA, status: "FAILED" } } as never, guard, at)[0];
+  check("an old or failed report is not counted as an opinion", say(old, "PERFORMANCE")?.stance === "NO_DATA" && say(old, "DATA")?.stance === "NO_DATA" && !say(old, "CHIEF")?.text.includes("rugi"));
+  const silent = buildProposal([frame([one("H4.2", null)])], {}, guard, at)[0];
+  check("agents without a report do not hide a proven candidate", silent.conclusion === "READY" && silent.opinions.filter((o) => o.stance === "NO_DATA").length >= 5);
+  const late = buildProposal([frame([one("H4.2", null)])], { ...jobs, DATA: { ...jobs.DATA, result: { late: true } } } as never, guard, at)[0];
+  check("an objection is told to the operator", say(late, "DATA")?.stance === "AGAINST" && !!say(late, "CHIEF")?.text.includes("1 ejen meminta"), say(late, "CHIEF"));
+  const page = (f: typeof keep, locked = false) => renderToStaticMarkup(createElement(ProposalView, { data: { at, canOperate: null, frames: [f] } as never, error: null, message: null, locked, act: async () => undefined }));
+  const button = (html: string) => /<button[^>]*>Luluskan[^<]*/.exec(html)?.[0] ?? "";
+  check("only a proven candidate has a working approve button", button(page(go)) !== "" && !button(page(go)).includes("disabled") && button(page(watch)).includes("disabled") && button(page(go, true)).includes("disabled") && button(page(keep)) === "" && !page(keep).includes("NaN"), [button(page(go)), button(page(watch))]);
 }
 
 console.log("2. Where a signal stands");
@@ -164,11 +200,12 @@ if (!new URL(process.env.DATABASE_URL).pathname.endsWith("_test")) {
 } else {
   const { eq, sql } = await import("drizzle-orm");
   const { db } = await import("../src/db");
-  const { agentMemory, agentTasks, alerts, labReports, scanJobs, signalLedger } = await import("../src/db/schema");
+  const { agentMemory, agentTasks, alerts, labReports, scanJobs, signalConfigs, signalLedger } = await import("../src/db/schema");
   const Q = await import("../src/lib/ops/queue");
   const { remember } = await import("../src/lib/ops/memory");
   const { forgetClock, plan, workOnce } = await import("../src/lib/ops/clock");
   const { digestNow } = await import("../src/lib/ops/digest");
+  const { proposalNow } = await import("../src/lib/ops/proposal");
   const { crewReport, operations, knowledge } = await import("../src/lib/ops/view");
   const { researchNow } = await import("../src/lib/ops/research");
   const { signalRecords, readRecordFilter, PAGE } = await import("../src/lib/engine/signalRecords");
@@ -282,6 +319,17 @@ if (!new URL(process.env.DATABASE_URL).pathname.endsWith("_test")) {
     const early = await digestNow();
     check("before the first report it shows the last seven days and says so", !early.stored && early.digest.length === 3 && early.to - early.from === 7 * DAY);
     await db.insert(agentMemory).values(weeks);
+
+    const final = await proposalNow();
+    check("the final proposal asks about H1 and H4 only, and nothing without a candidate", final.frames.map((f) => `${f.tf} ${f.runningId} ${f.conclusion}`).join() === "1h H1.0 KEEP,4h H4.0 KEEP" && final.frames.every((f) => f.opinions.length === 12), final.frames.map((f) => f.opinions));
+    await db.insert(signalConfigs).values({ id: "H4.99", tf: "4h", patch: { set: { minStop: 4 } }, hash: "test", rules: LAB_RULES, stage: "SHADOW", verdict: "VALIDATED", reason: "made up" });
+    forgetAnswers();
+    const shadowed = (await proposalNow()).frames[1];
+    check("a watched configuration appears with its change, and cannot be approved before its proof", shadowed.conclusion === "WATCHING" && shadowed.candidate?.id === "H4.99" && !shadowed.candidate.ready && shadowed.settings.filter((x) => x.changed).map((x) => x.key).join() === "minStop", shadowed.candidate);
+    const { act } = await import("../src/lib/lab/control");
+    check("the approval itself refuses it too", await act({ action: "activate", id: "H4.99" }, "").then(() => false, (e: Error) => e.message.includes("no results on new candles")));
+    await db.delete(signalConfigs).where(eq(signalConfigs.id, "H4.99"));
+    forgetAnswers();
 
     forgetClock();
     check("a restart in the same period does nothing twice", (await plan(s, now + MIN)) === 0 && (await workOnce(s, now + MIN)) === null);

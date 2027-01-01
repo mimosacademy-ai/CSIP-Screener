@@ -1,6 +1,6 @@
 # Checkpoint
 
-Updated: 2027-01-01 (fourth session, SR_REACTION study)
+Updated: 2027-01-01 (fifth session, settings review and final proposal)
 Reviewed commit: 99b46475582fd6b58d872a474e7d79346351cd4a
 Development branch: `development/v3.2-reliability` (pushed; not merged to `main`, which is production).
 
@@ -13,6 +13,7 @@ On c53748a (merged as PR 27), with disposable loopback PostgreSQL 16:
 - `npm run test:e2e` exit 0, 78 of 78; `npm run test:e2e:race` exit 0, 7 of 7; `npm run test:e2e:worker-recovery` exit 0, 7 of 7.
 - All 32 commands of `npm test` pass; typecheck, lint and build exit 0.
 - Weekly report of the agents (phase 1 of agent reports to presets, approved by the user 2027-01-01): `src/lib/ops/digest.ts`, `/api/weekly`, Research page. `npm run test:ops` 91 of 91 on loopback PostgreSQL. First stored report: Monday 2027-01-04 once deployed. Phase 2, feeding live ideas to the lab, not started.
+- Final proposal section (requested by the user 2027-01-01): `src/lib/ops/proposal.ts`, `/api/proposal`, top of the Research page. One conclusion per H1/H4 from all 12 agents, every setting now against proposed, approval through the existing `/api/lab` guard. `npm run test:ops` 106 of 106 on loopback PostgreSQL. Live agents' ideas still do not reach the lab.
 - Rebuild SQL also run by a non-superuser owner on real PostgreSQL: committed, and later tables stay closed to API roles.
 
 ## Verified facts
@@ -22,6 +23,8 @@ On c53748a (merged as PR 27), with disposable loopback PostgreSQL 16:
 - H4 is charged about 1.76% stress funding for its 72-bar maximum hold, so its own targets need a stop of about 5.6%.
 - A proposed learning version can never collect its 100 paper trades: only the active version writes them.
 - H1 without SR_REACTION on history: −0.059R against −0.063R, still a loss; no setting changed (Kajian 10 in `docs/KAJIAN-STRATEGI.md`).
+- All H1 and H4 settings tried one by one on 2023 to 2026: no value is provably profitable, both best combinations failed the sealed period, no default changed. A wider minimum stop is the only consistent improvement (Kajian 11).
+- `smc.minBodyATR` has no effect on the graded signals.
 - Live app, 2027-01-01: no Claude key is configured (0 model calls), all agents run on rules. Lab: 3 studies, 0 passed; no proposals.
 
 ## Reported, not reproduced

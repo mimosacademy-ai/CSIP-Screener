@@ -385,3 +385,21 @@ Soalan dan syarat lulus ditulis sebelum keputusan dilihat. Data: 1 Januari 2023 
 - Apabila ia ditutup, strategi lain mengisi kebanyakan tempatnya: 14,724 trade hilang, tetapi jumlah hanya turun 3,730.
 - Tiada tetapan ditukar.
 - Semakan kaedah: kod sebelum `960a9dd` menghasilkan semula tepat 59,480 trade pada −0.062R daripada Kajian 8, dan perbandingan yang sama di situ mendahului 98.4%. Kod semasa memberi 56,828 trade kerana commit itu menutup strategi trend ketika pasaran mendatar. `main` dan cabang pembangunan memberi angka yang sama.
+
+## Kajian 11: semua tetapan H1 dan H4, satu demi satu (1 Januari 2027)
+
+Soalan dan syarat ditulis sebelum keputusan dilihat. Data: 1 Januari 2023 hingga akhir Disember 2026, 50 pair paling aktif setiap bulan, selepas kos 0.19%. Carian hanya sebelum 25 Jun 2026. Setiap paksi `lab/space.ts` dicuba pada setiap nilai lain, dan setiap strategi aktif ditutup sekali: 136 ujian setiap timeframe. Lulus jika sekurang-kurangnya 100 trade, mendahului dalam 95% sampel minggu dan dalam kedua-dua separuh. Yang lulus digabungkan, paling banyak empat perubahan. Satu gabungan setiap timeframe kemudian diuji pada tempoh terkunci. Kajian 30 Disember sudah membuka tempoh itu, jadi ia bukan data yang benar-benar baharu.
+
+| | Peraturan semasa | Untung terbukti | Lulus carian | Gabungan terbaik, carian | Gabungan, tempoh terkunci | Semasa, tempoh terkunci |
+| --- | --- | --- | --- | --- | --- | --- |
+| H1 | −0.063R (56,828) | 0 daripada 136 | 22 | −0.002R: EMA 15/35, stop minimum 6 ATR, masuk 1.5 ATR melepasi EMA | −0.057R (2,014) | −0.039R (7,451) |
+| H4 | −0.028R (14,429) | 0 daripada 136 | 6 | −0.016R: EMA tengah 35, RSI 40, tiada ruang stop | −0.039R (1,759) | −0.050R (1,603) |
+
+- **Kedua-duanya ditolak.** Mendahului dalam 32% (H1) dan 79% (H4) sampel, perlu 95%. Calon H1 lebih teruk daripada peraturan semasa. Tiada tetapan ditukar.
+- Dengan 136 ujian pada aras 95%, beberapa lulus secara nasib dijangka. H4 hanya ada enam, jadi itu bukan bukti.
+- **Stop ialah satu-satunya paksi yang konsisten.** H1, stop minimum 1 / 2 / 3 / 4 / 6 ATR: −0.071 / −0.063 / −0.049 / −0.039 / −0.028R. H4, 1 / 1.5 / 3 / 4 / 6: −0.034 / −0.028 / −0.020 / −0.015 / −0.005R. Ia kurang rugi, belum untung, dan stop sahaja tidak diuji pada tempoh terkunci.
+- **Indikator hampir tidak memberi beza.** Tempoh RSI, MACD, WaveTrend dan ATR mengubah H1 paling banyak 0.002R.
+- **Timeframe tinggi tidak membantu seperti disangka.** Mewajibkan persetujuan penuh: H1 −0.084R, H4 −0.043R.
+- **`smc.minBodyATR` tidak memberi kesan pada isyarat bergred.** Lima nilai memberi hasil yang sama tepat; ia hanya digunakan oleh strategi strict.
+- Skala skor: lantai 80 mengurangkan kerugian (H1 −0.048R, H4 −0.021R) tetapi tidak lulus 95%. Skor bukan peluang menang.
+- M15 dan arah long/short tidak diuji.
