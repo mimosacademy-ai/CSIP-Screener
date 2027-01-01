@@ -115,6 +115,28 @@ DO $$ BEGIN
     ));
 EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 
+
+DO $ BEGIN
+  ALTER TABLE "signal_candidates" ADD CONSTRAINT "signal_candidates_v3_pin_matches_row"
+    CHECK ("v3_venue_pin" IS NULL OR (
+      "v3_venue_pin"->>'symbol' IS NOT DISTINCT FROM "symbol"
+      AND "v3_exchange" IS NOT DISTINCT FROM "exchange"
+    ));
+EXCEPTION WHEN duplicate_object THEN NULL; END $;
+
+DO $ BEGIN
+  ALTER TABLE "signals" ADD CONSTRAINT "signals_v3_pin_matches_row"
+    CHECK ("v3_venue_pin" IS NULL OR (
+      "v3_venue_pin"->>'symbol' IS NOT DISTINCT FROM "symbol"
+      AND "v3_venue_pin"->>'exchange' IS NOT DISTINCT FROM "exchange"
+    ));
+EXCEPTION WHEN duplicate_object THEN NULL; END $;
+
+DO $ BEGIN
+  ALTER TABLE "paper_trades" ADD CONSTRAINT "paper_trades_v3_pin_matches_symbol"
+    CHECK ("v3_venue_pin" IS NULL OR "v3_venue_pin"->>'symbol' IS NOT DISTINCT FROM "symbol");
+EXCEPTION WHEN duplicate_object THEN NULL; END $;
+
 -- Once a row has a pin, neither the JSON pin nor its scalar identity columns
 -- may be changed or cleared. This protects direct SQL and non-application writers.
 CREATE OR REPLACE FUNCTION v3_immutable_venue_pin() RETURNS trigger AS $$
@@ -128,7 +150,7 @@ BEGIN
       RAISE EXCEPTION 'V3 venue pin is immutable once assigned';
     END IF;
     FOREACH field IN ARRAY ARRAY[
-      'v3_exchange', 'v3_instrument_id', 'v3_market_type',
+      'exchange', 'symbol', 'v3_exchange', 'v3_instrument_id', 'v3_market_type',
       'v3_quote_currency', 'v3_signal_created_at_ms'
     ] LOOP
       IF old_row ? field AND new_row->field IS DISTINCT FROM old_row->field THEN
