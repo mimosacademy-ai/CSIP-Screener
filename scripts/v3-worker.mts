@@ -51,7 +51,7 @@ function validateStartup(): void {
   }
 }
 
-const PROTECTED_DB_MARKERS = ["emdvvvwnhnjmdwiylwkd", "mimos-chief-of-staff", "supabase"];
+const PROTECTED_DB_MARKERS = ["emdvvvwnhnjmdwiylwkd", "mimos-chief-of-staff"];
 
 /** Verify database identity and acquire an exclusive per-role advisory lock. */
 async function acquireLease(): Promise<void> {
