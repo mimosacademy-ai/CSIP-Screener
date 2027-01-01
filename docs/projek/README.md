@@ -4,6 +4,7 @@ Rekod ini membolehkan sesi pembangunan seterusnya menyambung kerja tanpa ingatan
 
 | Fail | Isi |
 | --- | --- |
+| [CHECKPOINT.md](CHECKPOINT.md) | **Mula di sini.** Kedudukan semasa, halangan dan langkah seterusnya |
 | [AUDIT-SISTEM.md](AUDIT-SISTEM.md) | Apa yang wujud sebelum kerja ini, dan keputusan kekal, ubah, bina atau buang |
 | [SENI-BINA.md](SENI-BINA.md) | Enam lapisan dan keputusan seni bina |
 | [DAFTAR-EJEN.md](DAFTAR-EJEN.md) | 12 ejen runtime, tugas, jadual, had, dan ejen yang digunakan semasa pembangunan |
