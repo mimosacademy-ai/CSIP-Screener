@@ -4,6 +4,7 @@
 import Link from "next/link";
 import { useState } from "react";
 import { ControlCenter } from "./ControlCenter";
+import { FinalProposal } from "./FinalProposal";
 import { ResearchView } from "./ResearchView";
 import { WeeklyReport } from "./WeeklyReport";
 import type { Intelligence } from "@/lib/intel/dashboard";
@@ -13,7 +14,7 @@ import { ago, Figure, Side, signed, tone, utc, Validity, words } from "./ui";
 
 type Data = Json<Intelligence>;
 type Act = (body: Record<string, unknown>, done: string) => Promise<void>;
-const SECTIONS = [["weekly", "Weekly report"], ["control", "Control center"], ["strategies", "Strategies"], ["learned", "What was learned"], ["market", "Market"], ["signals", "Confirmed signals"], ["lab", "Strict strategy"], ["results", "Paper results"]] as const;
+const SECTIONS = [["cadangan", "Final proposal"], ["weekly", "Weekly report"], ["control", "Control center"], ["strategies", "Strategies"], ["learned", "What was learned"], ["market", "Market"], ["signals", "Confirmed signals"], ["lab", "Strict strategy"], ["results", "Paper results"]] as const;
 const LEVEL: Record<string, string> = { GOOD: "bull", FAIR: "pending", POOR: "bear", UNKNOWN: "neutral" };
 const pct = (v: number | null | undefined) => (v == null ? "–" : `${Math.round(v * 100)}%`);
 const r3 = (v: number | null | undefined) => signed(v, 3, "R");
@@ -36,6 +37,7 @@ export function IntelligenceView() {
           {SECTIONS.map(([id, label]) => <a key={id} className="link" href={`#${id}`}>{label}</a>)}
         </nav>
       </div>
+      <FinalProposal />
       <WeeklyReport />
       <ControlCenter />
       <ResearchView />
