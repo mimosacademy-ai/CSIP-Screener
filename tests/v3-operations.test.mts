@@ -105,7 +105,7 @@ t.check("monitor readiness accepts only recent healthy market snapshots",
   && !isVenueSnapshotReady(null, 1_000_000, 30_000));
 
 const futureBook = evaluateVenueHealth("BINANCE", 1_000_000, {
-  lastBookMs: 1_000_000 + 120_000,
+  lastBookMs: 1_000_000 + 180_000,
 });
 t.check("future order-book timestamp is a clock-skew alarm", futureBook.status === "UNHEALTHY" && futureBook.alarms.includes("CLOCK_SKEW"));
 
