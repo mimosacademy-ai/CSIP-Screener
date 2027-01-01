@@ -79,3 +79,67 @@ DO $$ BEGIN
   CREATE TRIGGER "v3_kill_switch_version" BEFORE UPDATE ON "v3_kill_switch_state"
     FOR EACH ROW EXECUTE FUNCTION v3_kill_switch_touch();
 EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+
+DO $$ BEGIN
+  ALTER TABLE "signal_candidates" ADD CONSTRAINT "signal_candidates_v3_venue_pin_complete"
+    CHECK ("v3_venue_pin" IS NULL OR ("v3_exchange" IS NOT NULL AND "v3_instrument_id" IS NOT NULL));
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+
+DO $$ BEGIN
+  ALTER TABLE "signals" ADD CONSTRAINT "signals_v3_venue_pin_matches_json"
+    CHECK ("v3_venue_pin" IS NULL OR (
+      "v3_venue_pin"->>'exchange' = "v3_exchange"
+      AND "v3_venue_pin"->>'instrumentId' = "v3_instrument_id"
+      AND "v3_venue_pin"->>'marketType' = "v3_market_type"
+      AND "v3_venue_pin"->>'quoteCurrency' = "v3_quote_currency"
+      AND "v3_venue_pin"->>'signalCreatedAtMs' = "v3_signal_created_at_ms"::text
+    ));
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+
+DO $$ BEGIN
+  ALTER TABLE "paper_trades" ADD CONSTRAINT "paper_trades_v3_venue_pin_matches_json"
+    CHECK ("v3_venue_pin" IS NULL OR (
+      "v3_venue_pin"->>'exchange' = "v3_exchange"
+      AND "v3_venue_pin"->>'instrumentId' = "v3_instrument_id"
+      AND "v3_venue_pin"->>'marketType' = "v3_market_type"
+      AND "v3_venue_pin"->>'quoteCurrency' = "v3_quote_currency"
+      AND "v3_venue_pin"->>'signalCreatedAtMs' = "v3_signal_created_at_ms"::text
+    ));
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+
+-- Once a row has a pin, neither the JSON pin nor its scalar identity columns
+-- may be changed or cleared. This protects direct SQL and non-application writers.
+CREATE OR REPLACE FUNCTION v3_immutable_venue_pin() RETURNS trigger AS $$
+DECLARE
+  old_row jsonb := to_jsonb(OLD);
+  new_row jsonb := to_jsonb(NEW);
+  field text;
+BEGIN
+  IF old_row->'v3_venue_pin' IS NOT NULL AND old_row->'v3_venue_pin' <> 'null'::jsonb THEN
+    IF new_row->'v3_venue_pin' IS DISTINCT FROM old_row->'v3_venue_pin' THEN
+      RAISE EXCEPTION 'V3 venue pin is immutable once assigned';
+    END IF;
+    FOREACH field IN ARRAY ARRAY[
+      'v3_exchange', 'v3_instrument_id', 'v3_market_type',
+      'v3_quote_currency', 'v3_signal_created_at_ms'
+    ] LOOP
+      IF old_row ? field AND new_row->field IS DISTINCT FROM old_row->field THEN
+        RAISE EXCEPTION 'V3 venue identity column % is immutable once pinned', field;
+      END IF;
+    END LOOP;
+  END IF;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS "signals_v3_venue_pin_immutable" ON "signals";
+CREATE TRIGGER "signals_v3_venue_pin_immutable"
+  BEFORE UPDATE ON "signals" FOR EACH ROW EXECUTE FUNCTION v3_immutable_venue_pin();
+
+DROP TRIGGER IF EXISTS "signal_candidates_v3_venue_pin_immutable" ON "signal_candidates";
+CREATE TRIGGER "signal_candidates_v3_venue_pin_immutable"
+  BEFORE UPDATE ON "signal_candidates" FOR EACH ROW EXECUTE FUNCTION v3_immutable_venue_pin();
+
+DROP TRIGGER IF EXISTS "paper_trades_v3_venue_pin_immutable" ON "paper_trades";
+CREATE TRIGGER "paper_trades_v3_venue_pin_immutable"
+  BEFORE UPDATE ON "paper_trades" FOR EACH ROW EXECUTE FUNCTION v3_immutable_venue_pin();
