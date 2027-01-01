@@ -127,6 +127,12 @@ export function sleep(ms: number) {
 }
 
 export type FetchOptions = {
+  /** V3.1: originating venue, used by the governed transport layer. */
+  exchange?: string;
+  /** V3.1: endpoint identity for per-endpoint weighted budgets. */
+  endpoint?: string;
+  /** V3.1: weighted request cost for the governed transport layer. */
+  weight?: number;
   host: string;
   /** Hosts that share one request limit share a name. The host itself by default. */
   limitGroup?: string;
@@ -138,7 +144,7 @@ export type FetchOptions = {
   retries?: number;
 };
 
-export async function fetchJson<T>(opts: FetchOptions): Promise<T> {
+export async function fetchJsonDirect<T>(opts: FetchOptions): Promise<T> {
   const perSec = opts.rateLimitPerSecond ?? 8;
   const burst = opts.burst ?? perSec;
   const url = new URL(opts.path, opts.host);
@@ -238,3 +244,47 @@ export async function pooledMap<T, R>(
   await Promise.all(workers);
   return { results, errors };
 }
+
+/**
+ * V3.1 P0-B: public entry point. When a governed transport hook is configured
+ * (V3_GOVERNOR_ENABLED=1 or setGovernedHook), requests carrying a venue and
+ * endpoint are routed through RequestGovernor with one retry owner. Legacy
+ * callers/tests without the hook keep the original direct path.
+ */
+function inferExchange(host: string): string | undefined {
+  const h = host.toLowerCase();
+  if (h.includes("binance")) return "BINANCE";
+  if (h.includes("bybit")) return "BYBIT";
+  if (h.includes("okx")) return "OKX";
+  if (h.includes("bitget")) return "BITGET";
+  if (h.includes("gate")) return "GATE";
+  if (h.includes("pionex")) return "PIONEX";
+  return undefined;
+}
+
+function inferEndpoint(path: string): string {
+  const clean = path.split("?")[0].replace(/\/$/, "");
+  return clean.split("/").pop() || clean;
+}
+
+export async function fetchJson<T>(
+  opts: FetchOptions & { exchange?: string; endpoint?: string; weight?: number },
+): Promise<T> {
+  const hook = (globalThis as typeof globalThis & { __v3FetchHook?: () => GovernedHook | null }).__v3FetchHook?.();
+  if (hook) {
+    const exchange = opts.exchange ?? inferExchange(opts.host);
+    if (exchange) {
+      // Single retry owner: strip legacy nested retries when governance is active.
+      return hook<T>({
+        ...opts, retries: 0,
+        exchange: exchange as GovernedFetchOptions["exchange"],
+        endpoint: opts.endpoint ?? inferEndpoint(opts.path),
+        weight: opts.weight ?? 1,
+      });
+    }
+  }
+  return fetchJsonDirect<T>(opts);
+}
+
+export type GovernedFetchOptions = FetchOptions & { exchange: string; endpoint: string; weight?: number };
+export type GovernedHook = <T>(o: GovernedFetchOptions) => Promise<T>;

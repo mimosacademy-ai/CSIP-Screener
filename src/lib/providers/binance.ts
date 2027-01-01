@@ -28,6 +28,7 @@ import { finite, levels, readBook, spreadPct, type MarketFlow } from "./flow";
 import { createFundingPagination } from "./fundingPagination";
 import { marketOf, type ContractMarket } from "@/lib/markets";
 import { fetchJson, isPaused, pausedUntil, RateLimitedError, sleep } from "./http";
+import { getGovernedHook } from "./v3Governor";
 import { parseKlineCsv, readZip, type CsvRow } from "./zip";
 import {
   type Candle,
@@ -216,9 +217,12 @@ type RestKlines = Array<[number, string, string, string, string, string, number,
 let lastGoodHost: string | null = null;
 
 async function fapiFetch<T>(path: string, query: Record<string, string | number | undefined>, rateLimitPerSecond = 6): Promise<T> {
-  const order = lastGoodHost
-    ? [lastGoodHost, ...FAPI_HOSTS.filter((h) => h !== lastGoodHost)]
-    : [...FAPI_HOSTS];
+  // Under V3 governance the governed layer owns bounded retries and cooldowns;
+  // host rotation would be a second retry owner and can amplify 418/429 bans.
+  const order = getGovernedHook() ? [lastGoodHost ?? FAPI_HOSTS[0]]
+    : lastGoodHost
+      ? [lastGoodHost, ...FAPI_HOSTS.filter((h) => h !== lastGoodHost)]
+      : [...FAPI_HOSTS];
   let lastErr: unknown;
   for (const host of order) {
     try {

@@ -20,6 +20,7 @@ import { db } from "@/db";
 import { aiMessages, aiToolAudit } from "@/db/schema";
 import { desc, eq, sql } from "drizzle-orm";
 import { callTool, openAiToolDefinitions, toolNames } from "./mcp";
+import { aiProviderConfig, type AiProvider } from "./config";
 
 const globalForAi = globalThis as typeof globalThis & { __aiCalls?: { n: number; hour: number; tokensIn: number; tokensOut: number } };
 
@@ -35,6 +36,9 @@ export type AiConfig = {
   enabled: boolean;
   disabledByEnv: boolean;
   model: string;
+  provider: AiProvider;
+  baseUrl: string;
+  apiKey: string;
   maxOutputTokens: number;
   timeoutMs: number;
   maxToolRoundTrips: number;
@@ -45,10 +49,14 @@ export type AiConfig = {
 };
 
 export function aiConfig(): AiConfig {
+  const provider = aiProviderConfig();
   return {
     disabledByEnv: process.env.AI_ANALYST_DISABLED === "1",
-    enabled: (process.env.OPENAI_API_KEY ?? "") !== "" && process.env.AI_ANALYST_DISABLED !== "1",
-    model: process.env.OPENAI_MODEL ?? "gpt-4o-mini",
+    enabled: provider.apiKey !== "" && process.env.AI_ANALYST_DISABLED !== "1",
+    model: provider.model,
+    provider: provider.provider,
+    baseUrl: provider.baseUrl,
+    apiKey: provider.apiKey,
     maxOutputTokens: Number(process.env.AI_MAX_OUTPUT_TOKENS ?? 900),
     timeoutMs: Number(process.env.AI_TIMEOUT_MS ?? 45_000),
     maxToolRoundTrips: Number(process.env.AI_MAX_TOOL_ROUNDS ?? 4),
@@ -64,7 +72,9 @@ export function aiStatus() {
   const u = usage();
   return {
     enabled: cfg.enabled,
-    configured: (process.env.OPENAI_API_KEY ?? "") !== "",
+    configured: cfg.apiKey !== "",
+    provider: cfg.provider,
+    baseUrl: cfg.baseUrl,
     disabledByEnv: process.env.AI_ANALYST_DISABLED === "1",
     model: cfg.model,
     tools: toolNames(),
@@ -109,12 +119,12 @@ type OpenAiResponse = {
 
 /** `mayUseTools` is false for the last round, which has to end in text. */
 async function callOpenAi(cfg: AiConfig, messages: ChatMessage[], mayUseTools: boolean): Promise<OpenAiResponse> {
-  const key = process.env.OPENAI_API_KEY;
+  const key = cfg.apiKey;
   if (!key) throw new Error("OPENAI_API_KEY is not configured");
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), cfg.timeoutMs);
   try {
-    const res = await fetch("https://api.openai.com/v1/chat/completions", {
+    const res = await fetch(`${cfg.baseUrl}/chat/completions`, {
       method: "POST",
       headers: { "content-type": "application/json", authorization: `Bearer ${key}` },
       body: JSON.stringify({
@@ -222,7 +232,7 @@ export async function aiChat(opts: {
     } catch (err) {
       return {
         ok: false,
-        answer: `OpenAI request failed: ${(err as Error).message}. The deterministic engine is unaffected — all scanner data remains available in the dashboard.`,
+        answer: `LLM request failed: ${(err as Error).message}. The deterministic engine is unaffected — all scanner data remains available in the dashboard.`,
         model: cfg.model,
         toolCalls,
         usage: { promptTokens, completionTokens },

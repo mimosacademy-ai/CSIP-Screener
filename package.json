@@ -8,7 +8,14 @@
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
     "db:push": "tsx scripts/db-connect-diagnostic.mts && drizzle-kit push",
-    "test": "npm run test:strategy && npm run test:btc && npm run test:funding && npm run test:opportunity && npm run test:indicators && npm run test:agents && npm run test:data && npm run test:infra && npm run test:feed && npm run test:coverage && npm run test:health && npm run test:intel && npm run test:lab && npm run test:flow && npm run test:ops",
+    "test": "npm run test:strategy && npm run test:btc && npm run test:funding && npm run test:opportunity && npm run test:indicators && npm run test:agents && npm run test:data && npm run test:infra && npm run test:feed && npm run test:coverage && npm run test:health && npm run test:intel && npm run test:lab && npm run test:flow && npm run test:ops && npm run test:ai-config && npm run test:v3",
+    "test:v3": "npm run test:v3-microstructure && npm run test:v3-execution && npm run test:v3-risk && npm run test:v3-operations && npm run test:v3-integration && npm run test:v3-regression && npm run test:v3-31-adapters && npm run test:v3-31-fees && npm run test:v3-31-db && npm run test:v3-31-replay",
+    "test:v3-microstructure": "tsx tests/v3-microstructure.test.mts",
+    "test:v3-execution": "tsx tests/v3-execution.test.mts",
+    "test:v3-risk": "tsx tests/v3-risk.test.mts",
+    "test:v3-operations": "tsx tests/v3-operations.test.mts",
+    "test:v3-integration": "tsx tests/v3-integration.test.mts",
+    "test:v3-regression": "tsx tests/v3-regression.test.mts",
     "test:strategy": "tsx tests/strategy.test.mts",
     "test:btc": "tsx tests/btc.test.mts",
     "test:funding": "tsx tests/funding.test.mts && tsx tests/funding-providers.test.mts",
@@ -34,7 +41,12 @@
     "test:flow": "tsx tests/flow.test.mts",
     "test:lab": "tsx tests/lab.test.mts",
     "test:ops": "tsx tests/ops.test.mts",
-    "lab": "tsx scripts/lab.mts"
+    "lab": "tsx scripts/lab.mts",
+    "test:v3-31-adapters": "tsx tests/v3-31-adapters.test.mts",
+    "test:v3-31-fees": "tsx tests/v3-31-fees.test.mts",
+    "test:v3-31-db": "tsx tests/v3-31-db.test.mts",
+    "test:v3-31-replay": "tsx tests/v3-31-replay.test.mts",
+    "test:ai-config": "tsx tests/ai-config.test.mts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.25.0",
@@ -49,6 +61,7 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "0.6.4",
     "@tailwindcss/postcss": "4.1.17",
     "@types/node": "22.19.15",
     "@types/pg": "8.18.0",
