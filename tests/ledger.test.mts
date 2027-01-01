@@ -66,6 +66,25 @@ console.log("What is stored");
   check("one written at once is not", (await get(fresh)).late === false);
 }
 
+console.log("One signal at a time on a chart and side");
+{
+  const at = (q: number, state: TradeState, extra: Partial<Found> = {}) => f("ONEUSDT", state, { plan: { ...plan, confirmedMs: start + q * Q, entryExpiresMs: start + (q + 4) * Q }, ...extra });
+  const running = { ...newTrade(), phase: "OPEN", status: "ACTIVE", fill: 100, filledMs: start } as TradeState;
+  const count = () => db.$count(signalLedger, eq(signalLedger.symbol, "ONEUSDT"));
+  const first = at(2, running);
+  await recordFound([first], ctx);
+  memory();
+  await recordFound([first, at(0, running), at(4, newTrade()), at(5, running, { exchange: "OTHER" })], ctx);
+  check("one worked out again over a running one is not recorded, before it or after it", (await count()) === 1, await count());
+  await recordFound([first, at(0, ended(1, { closedMs: start + Q })), at(4, newTrade(), { direction: "SHORT" })], ctx);
+  check("one that ended before it began is, and so is the other side", (await count()) === 3, await count());
+  await recordFound([{ ...first, state: ended(1, { closedMs: start + 3 * Q }) }, at(4, newTrade())], ctx);
+  check("and the next one once it has ended", (await count()) === 4, await count());
+  memory();
+  await recordFound([at(1, ended(-1, { closedMs: start + 2.5 * Q }))], ctx);
+  check("nor is one put over a signal that has ended since", (await count()) === 4, await count());
+}
+
 console.log("Pairs that left the list");
 {
   const candles = [bar(4, 99.95, 100.05), bar(5, 99.9, 100.4), bar(6, 98.5, 100.2), bar(7, 100, 100)];

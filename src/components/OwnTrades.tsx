@@ -5,7 +5,7 @@ import { useState } from "react";
 import { openRisk, type OwnTrade, reached, resultAt, summary, tradesCsv } from "@/lib/livetrade";
 import type { LivePrice } from "@/lib/stream/priceStore";
 import { PriceRail } from "./PriceRail";
-import { useTrades } from "./trades";
+import { journalFile, mergeJournal, useTrades } from "./trades";
 import { price, signed, tone } from "./ui";
 
 const usdt = (v: number) => `${signed(v)} USDT`;
@@ -44,9 +44,19 @@ export function ClosedTrades({ trades }: { trades: OwnTrade[] }) {
   const closed = trades.filter((t) => t.exit !== undefined).sort((a, b) => (b.closedAt ?? 0) - (a.closedAt ?? 0));
   const s = summary(closed);
 
-  const download = () => {
-    const url = URL.createObjectURL(new Blob([`\uFEFF${tradesCsv(trades)}`], { type: "text/csv" }));
-    const a = Object.assign(document.createElement("a"), { href: url, download: "dagangan-saya.csv" });
+  const [restored, setRestored] = useState("");
+  const restore = async (file: File) => {
+    // Inside the change, so that it merges with what is stored now and not with what the page last showed.
+    const text = await file.text();
+    let found: ReturnType<typeof mergeJournal> = null;
+    const saved = save((list) => (found = mergeJournal(text, list))?.list ?? list);
+    setFailed(!saved);
+    const f = found as ReturnType<typeof mergeJournal>;
+    setRestored(!saved ? "" : !f ? "Fail ini bukan salinan catatan dagangan." : `${f.added} dagangan ditambah.${f.refused ? ` ${f.refused} rosak dan tidak dibaca.` : ""}`);
+  };
+  const download = (body: string, type: string, name: string) => {
+    const url = URL.createObjectURL(new Blob([body], { type }));
+    const a = Object.assign(document.createElement("a"), { href: url, download: name });
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
@@ -85,12 +95,31 @@ export function ClosedTrades({ trades }: { trades: OwnTrade[] }) {
       )}
       {trades.length > 0 && (
         <>
-          <p className="text-muted mt-4 max-w-[72ch]">Catatan disimpan dalam browser ini sahaja, dan hilang jika data browser dipadam. Muat turun salinan sekali-sekala.</p>
-          <button className="btn mt-3" onClick={download}>
-            Muat turun catatan (CSV)
-          </button>
+          <p className="text-muted mt-4 max-w-[72ch]">Catatan disimpan dalam browser ini sahaja, dan hilang jika data browser dipadam. Muat turun salinan sekali-sekala. Salinan itu boleh dipulihkan di sini atau pada peranti lain.</p>
+          <div className="flex flex-wrap gap-2 mt-3">
+            <button className="btn" onClick={() => download(journalFile(trades), "application/json", "dagangan-saya.json")}>
+              Muat turun salinan
+            </button>
+            <button className="btn" onClick={() => download(`\uFEFF${tradesCsv(trades)}`, "text/csv", "dagangan-saya.csv")}>
+              Muat turun sebagai CSV
+            </button>
+          </div>
         </>
       )}
+      <label className="btn mt-3 cursor-pointer focus-within:outline-2">
+        Pulihkan daripada salinan
+        <input
+          type="file"
+          accept="application/json,.json"
+          className="sr-only"
+          onChange={(e) => {
+            const input = e.target;
+            const file = input.files?.[0];
+            if (file) void restore(file).finally(() => (input.value = ""));
+          }}
+        />
+      </label>
+      {restored && <p role="status" className="mt-2">{restored}</p>}
     </section>
   );
 }

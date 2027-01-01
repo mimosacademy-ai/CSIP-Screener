@@ -7,6 +7,7 @@ import { chanceDraws, compareWithChance, DRAWS, mergeDraws } from "../src/lib/en
 import { applyPresetToSettings } from "../src/lib/engine/presets";
 import { htfSideLookup, replay, summarize, wilson, type ReplayTrade } from "../src/lib/engine/replay";
 import { nextAlignedScan } from "../src/lib/engine/scheduler";
+import { journalFile, mergeJournal } from "../src/components/trades";
 import { addPrice, maxLeverage, openRisk, type OwnTrade, planChecks, type PlanInput, planOf, reached, resultAt, riskOf, summary, tradesCsv } from "../src/lib/livetrade";
 import { roundToTick, tickDecimals } from "../src/lib/engine/signal";
 import { blendedR, netRiskReward, newTrade, positionSize, stepTrade, stopNow, type PriceBar, type TradePlan } from "../src/lib/engine/trade";
@@ -409,6 +410,10 @@ console.log("The trader's own trades");
   check("the stop and the target are noticed on both sides", reached(own, 98) === "STOP" && reached(own, 104) === "TARGET" && reached(own, 100) === null && reached(down, 102) === "STOP" && reached(down, 95) === "TARGET");
   const sum = summary([{ ...own, exit: 104 }, { ...own, exit: 98 }, own]);
   check("the record counts closed trades only", sum.count === 2 && sum.wins === 1 && near(sum.usdt, 3.2) && near(sum.averageR, (7.6 / 4.4 - 1) / 2), sum);
+  const copy = journalFile([own, { ...own, id: "closed", exit: own.entry, closedAt: 2, lesson: "x" }]);
+  const back = mergeJournal(copy, [{ ...own, stop: own.stop / 2 }]);
+  check("a copy of the notes adds what is missing and changes nothing", back?.added === 1 && back.list.length === 2 && back.list[0].stop === own.stop / 2 && back.list[1].lesson === "x", back);
+  check("a damaged trade or another file is refused", mergeJournal(journalFile([{ ...own, entry: NaN }]), [])?.refused === 1 && mergeJournal("{}", []) === null && mergeJournal("no", []) === null);
   check("a note cannot become a formula", tradesCsv([{ ...own, lesson: '=1+"1"' }]).endsWith(`"'=1+""1"""`));
 
   const bar0 = { time: 900, open: 10, high: 11, low: 9, close: 10 };

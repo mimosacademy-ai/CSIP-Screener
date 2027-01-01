@@ -4,7 +4,7 @@
  *
  * Written after every closed candle. A row that has ended is never changed again.
  */
-import { and, eq, isNull, ne, sql } from "drizzle-orm";
+import { and, eq, gt, isNull, ne, or, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { signalLedger } from "@/db/schema";
 import { type Direction, TF_MS, type Timeframe } from "@/lib/config";
@@ -111,6 +111,33 @@ export async function followElsewhere(active: string, tried: Map<string, number>
   return new Set(rows.map((r) => r.id));
 }
 
+type Span = { id: string; symbol: string; tf: string; direction: string; confirmedAt: Date; closedAt: Date | null };
+
+/**
+ * The rules keep one signal at a time on a chart and side. They are worked out again from the candles held, so after a
+ * restart or a change of exchange they can place one over another that is already recorded. The recorded one counts;
+ * `known` has to hold every row that was open at some time since the first of `rows` was given.
+ */
+export function withoutOverlaps<T extends Span>(rows: T[], known: Span[]): T[] {
+  const ids = new Set(known.map((k) => k.id));
+  const side = (s: Span) => `${s.symbol}:${s.tf}:${s.direction}`;
+  const end = (s: Span) => s.closedAt?.getTime() ?? Infinity;
+  const taken = new Map<string, Span[]>();
+  for (const k of known) taken.set(side(k), [...(taken.get(side(k)) ?? []), k]);
+  return rows.filter((r) => ids.has(r.id) || !(taken.get(side(r)) ?? []).some((k) => r.confirmedAt.getTime() < end(k) && k.confirmedAt.getTime() < end(r)));
+}
+
+async function dropOverlaps(rows: Row[], open: Map<string, unknown>): Promise<Row[]> {
+  const starts = rows.filter((r) => !open.has(r.id));
+  if (!starts.length) return rows;
+  const first = new Date(Math.min(...starts.map((r) => r.confirmedAt.getTime())));
+  const known = await db.select({ id: signalLedger.id, symbol: signalLedger.symbol, tf: signalLedger.tf, direction: signalLedger.direction, confirmedAt: signalLedger.confirmedAt, closedAt: signalLedger.closedAt })
+    .from(signalLedger).where(or(isNull(signalLedger.closedAt), gt(signalLedger.closedAt, first)));
+  // One that ends in this very round stands as it ended.
+  const ending = new Map(rows.filter((r) => open.has(r.id)).map((r) => [r.id, r.closedAt ?? null]));
+  return withoutOverlaps(rows.map((r) => ({ ...r, closedAt: r.closedAt ?? null })), known.map((k) => ({ ...k, closedAt: k.closedAt ?? ending.get(k.id) ?? null })));
+}
+
 /** Stores what the scan found. A fault here is logged and costs the board nothing: the next candle writes it again. */
 export async function recordFound(found: Found[], ctx: Context): Promise<void> {
   if (!found.length) return;
@@ -130,10 +157,6 @@ export async function recordFound(found: Found[], ctx: Context): Promise<void> {
         confirmedAt: new Date(f.plan.confirmedMs), plan: f.plan, readTo: f.readTo, costPct: ctx.costPct, regime: f.regime ?? null, configId: f.configId ?? null, context: f.context ?? null, late: ctx.now - f.plan.confirmedMs > TF_MS[f.tf], ...outcome(f.state),
       });
     }
-    await write(rows);
-    for (const r of rows) if (r.closedAt) done.add(r.id);
-    for (const id of done) if (!seen.has(id)) done.delete(id);
-
     // A pair that left the most traded ones, or is on hold, is not read any more. Leaving its signals open would hide how they ended.
     const left = [...open.values()].filter((r) => !seen.has(r.id) && r.readTo + TF_MS[r.tf as Timeframe] <= ctx.now && ctx.now - (tried.get(r.id) ?? 0) > RETRY_MS).sort((a, b) => a.readTo - b.readTo);
     for (const r of left.slice(0, LEFT_PER_ROUND)) {
@@ -143,6 +166,12 @@ export async function recordFound(found: Found[], ctx: Context): Promise<void> {
       if (!c || c.provider !== r.exchange || c.gaps > 0) continue;
       await moveOn(r, c.candles);
     }
+    // After those, so that one of them that has ended does not hold back the next signal of its chart.
+    const kept = await dropOverlaps(rows, open);
+    await write(kept);
+    for (const r of kept) if (r.closedAt) done.add(r.id);
+    for (const id of done) if (!seen.has(id)) done.delete(id);
+
     const elsewhere = await followElsewhere(ctx.exchange, tried, ctx.now);
     for (const id of tried.keys()) if (!open.has(id) && !elsewhere.has(id)) tried.delete(id);
   } catch (err) {

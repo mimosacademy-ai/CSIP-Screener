@@ -307,13 +307,6 @@ export function sanitizeSettingsPatch(input: unknown): { patch: SettingsPatch; r
     const a = src.alerts as Record<string, unknown>;
     patch.alerts = {
       enabled: bool(a.enabled, d.alerts.enabled),
-      minAlertScore: Math.round(num(a.minAlertScore, 0, 100, d.alerts.minAlertScore)),
-      notifyTp1: bool(a.notifyTp1, d.alerts.notifyTp1),
-      notifyTp2: bool(a.notifyTp2, d.alerts.notifyTp2),
-      notifyTp3: bool(a.notifyTp3, d.alerts.notifyTp3),
-      notifySl: bool(a.notifySl, d.alerts.notifySl),
-      notifyInvalidation: bool(a.notifyInvalidation, d.alerts.notifyInvalidation),
-      telegram: bool(a.telegram, d.alerts.telegram),
       staleScanMinutes: Math.round(num(a.staleScanMinutes, 0, 1440, d.alerts.staleScanMinutes)),
       dailyBackup: bool(a.dailyBackup, d.alerts.dailyBackup),
     };

@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { EVIDENCE } from "@/lib/evidence";
+import { EVIDENCE, LONGER_EVIDENCE } from "@/lib/evidence";
 import { GLOSSARY } from "@/lib/glossary";
 
 export const metadata: Metadata = {
@@ -71,6 +71,17 @@ export default function Page() {
             <dt>Masuk pada masa rawak</dt>
             <dd>{r(e.randomR)} setiap dagangan, hampir sama</dd>
           </div>
+        </dl>
+        <p className="mt-3">Isyarat yang keluar sekarang menggunakan carta 1 jam dan 4 jam. Peraturan yang sama juga diuji di sana, dan kedua-duanya belum lulus:</p>
+        <dl className="terms mt-2">
+          {LONGER_EVIDENCE.map((l) => (
+            <div key={l.timeframe}>
+              <dt>Carta {l.timeframe === "1h" ? "1 jam" : "4 jam"}</dt>
+              <dd>
+                {r(l.averageR)} setiap dagangan dalam {l.trades.toLocaleString("en-US")} dagangan, {l.note}
+              </dd>
+            </div>
+          ))}
         </dl>
         <p className="mt-3">
           Maksudnya, syarat yang nampak lengkap pada carta belum tentu memberi kelebihan. Kos sahaja sudah cukup untuk menjadikannya rugi. Tujuh cara lain juga sudah diuji dan tiada yang lulus.
