@@ -3,7 +3,7 @@ import "./env.mts";
 import { suite, near } from "./v3-helpers.mts";
 import { RequestGovernor, classifyFailure, DEFAULT_GOVERNOR_CONFIG } from "../src/lib/v3/rateGovernance";
 import { BoundedCache, RequestDeduplicator, scanPooled, benchmarkWorkload } from "../src/lib/v3/scannerPerformance";
-import { pinVenue, sameVenue, assertSameVenue, checkVenueConsistency, evaluateVenueHealth, isVenueSnapshotReady } from "../src/lib/v3/venue";
+import { pinVenue, sameVenue, assertSameVenue, checkVenueConsistency, evaluateVenueHealth, isVenueSnapshotReady, isValidTopOfBook, parseMonitorMaxSpreadPct } from "../src/lib/v3/venue";
 import { checkTimeframe, filterTimeframes, settingsViolateProductionTimeframePolicy, productionSignalTimeframes } from "../src/lib/v3/timeframePolicy";
 import { DEFAULT_SETTINGS } from "../src/lib/config";
 
@@ -97,6 +97,13 @@ const staleBook = evaluateVenueHealth("BYBIT", 1_000_000, {
 });
 t.check("stale order book and stale flow evidence cannot report healthy", staleBook.status === "DEGRADED"
   && staleBook.alarms.includes("STALE_ORDER_BOOK") && staleBook.alarms.includes("MISSING_MICROSTRUCTURE"));
+
+t.check("monitor rejects crossed, empty and non-finite order books",
+  isValidTopOfBook(100, 101) && !isValidTopOfBook(101, 100) && !isValidTopOfBook(0, 100) && !isValidTopOfBook(Number.NaN, 100));
+let invalidSpreadRejected = false;
+try { parseMonitorMaxSpreadPct("NaN"); } catch { invalidSpreadRejected = true; }
+t.check("invalid spread threshold cannot disable monitor spread guard", invalidSpreadRejected);
+t.check("valid monitor spread threshold is parsed", parseMonitorMaxSpreadPct("0.75") === 0.75);
 
 t.check("monitor readiness accepts only recent healthy market snapshots",
   isVenueSnapshotReady({ status: "HEALTHY", atMs: 999_000 }, 1_000_000, 30_000)
