@@ -10,24 +10,23 @@
  *   - price stream     : continuous WebSocket (separate module, no indicators)
  *   - candle stream    : continuous WebSocket with the 15-minute candles of every pair; the scan
  *                        that starts 5 seconds after a close reads them instead of asking again
- *   - lifecycle monitor: runs after each scan + on demand (event driven)
+ *   - lifecycle monitor: independent cadence in the default web topology; external in scanner workers
  *   - backtesting      : separate background job, never inside a live scan
  *
  * Overlapping full scans are prevented by a run lock.
  */
 import { desc, inArray, lt } from "drizzle-orm";
 import { db } from "@/db";
-import { instruments, scanJobs, signals } from "@/db/schema";
-import { OPEN_SIGNAL_STATUSES } from "@/lib/config";
+import { instruments, scanJobs } from "@/db/schema";
 import { getEffectiveSettings } from "./presets";
-import { isScanRunning, monitorEntryValidity, runV3Scan } from "./v3scanner";
+import { isScanRunning, runV3Scan } from "./v3scanner";
 import { watchScans } from "./watch";
 import { drainableTask } from "./drainableTask";
+import { openSignalSymbols, startLifecycleMonitor } from "./lifecycleMonitor";
+import { lifecycleMonitorMode } from "./lifecycleTask";
 
 import { log, recordHealth } from "@/lib/health";
-import { beat, emit, on } from "@/lib/intel/orchestrator";
-import { adviseRollback } from "@/lib/intel/rollback";
-import { reviewEnded } from "@/lib/learning/review";
+import { beat } from "@/lib/intel/orchestrator";
 import { closeInterrupted } from "@/lib/learning/validate";
 import { tickLab } from "@/lib/lab/sync";
 import { tickOperations } from "@/lib/ops/clock";
@@ -66,7 +65,7 @@ type SchedState = {
   timer?: ReturnType<typeof setInterval>;
   stopping?: boolean;
   scanTask?: ReturnType<typeof drainableTask>;
-  monitorTask?: ReturnType<typeof drainableTask>;
+  lifecycle?: ReturnType<typeof startLifecycleMonitor>;
   watchTask?: ReturnType<typeof drainableTask>;
   startup?: Promise<unknown>;
   startedAt: number;
@@ -77,18 +76,14 @@ type SchedState = {
   lastScanRunId: number | null;
   lastScanError: string | null;
   lastUniverseRefreshAt: number | null;
-  lastScanCounterAt: number | null;
   nextScanAt: number | null;
   nextUniverseRefreshAt: number | null;
   busy: boolean;
-  tickBusy: boolean;
-  lastReviewAt: number;
 };
 
 const globalForScheduler = globalThis as typeof globalThis & { __schedulerState?: SchedState };
 
 const LOOP_MS = 1000;
-const REVIEW_EVERY_MS = 5 * 60_000;
 
 /** Scans start just after a multiple of the interval, when candles have just closed. */
 export function nextAlignedScan(now: number, intervalSeconds: number): number {
@@ -108,12 +103,9 @@ function state(): SchedState {
       lastScanRunId: null,
       lastScanError: null,
       lastUniverseRefreshAt: null,
-      lastScanCounterAt: null,
       nextScanAt: null,
       nextUniverseRefreshAt: null,
       busy: false,
-      tickBusy: false,
-      lastReviewAt: 0,
     };
   }
   return globalForScheduler.__schedulerState;
@@ -143,14 +135,9 @@ async function refreshUniverseIfNeeded(s: SchedState, universeRefreshSeconds: nu
 
 /** Pairs to stream prices for. Open signals come first: they need a price even after their pair left the scan. */
 export async function streamedSymbols(limit: number): Promise<string[]> {
-  const open = await openSymbols();
+  const open = await openSignalSymbols();
   const ranked = await rankedSymbols(limit);
   return [...new Set([...open, ...ranked])];
-}
-
-async function openSymbols(): Promise<string[]> {
-  const rows = await db.selectDistinct({ symbol: signals.symbol }).from(signals).where(inArray(signals.status, OPEN_SIGNAL_STATUSES));
-  return rows.map((r) => r.symbol);
 }
 
 /** The chosen pairs, most traded first. Pairs without a rank have left the list, and the exchange in use may not know them. */
@@ -162,7 +149,7 @@ async function rankedSymbols(limit: number): Promise<string[]> {
 /** Points both streams at the pairs of the list. */
 async function follow(limit: number) {
   const ranked = await rankedSymbols(limit);
-  const open = await openSymbols();
+  const open = await openSignalSymbols();
   setUrgentSymbols(open);
   startPriceHub([...new Set([...open, ...ranked])]);
   startCandleStream(["BTCUSDT", "ETHUSDT", ...ranked]);
@@ -216,40 +203,12 @@ async function loop(s: SchedState, load: ReturnType<typeof beat>) {
   }
 }
 
-/** Follows open signals, and reviews the ones that ended. */
-async function tick(s: SchedState) {
-  if (s.tickBusy) return;
-  s.tickBusy = true;
-  try {
-    const now = Date.now();
-    const settings = await loadSettings();
-    const lastTickAge = s.lastScanCounterAt ? now - s.lastScanCounterAt : Infinity;
-    if (lastTickAge >= settings.tickIntervalSeconds * 1000) {
-      s.lastScanCounterAt = now;
-      // Entry validity is re-evaluated from cached live prices — this never
-      // re-runs the six-indicator analysis.
-      const counts = await monitorEntryValidity();
-      void recordHealth("monitor", counts.errors ? "DEGRADED" : "OK", counts.errors ? `${counts.errors} signals could not be updated` : "Open signals are followed");
-      // Reviews may wait for Claude, and prices must not wait for them.
-      // A signal ends here or in a scan. The second kind, and a review that failed, wait five minutes at most.
-      if (counts.changed || now - s.lastReviewAt >= REVIEW_EVERY_MS) {
-        s.lastReviewAt = now;
-        emit("SIGNAL_ENDED", String(now));
-      }
-    }
-  } finally {
-    s.tickBusy = false;
-  }
-}
-
-export function ensureScheduler() {
+export function ensureScheduler(role: "web" | "scanner" = "web") {
   const s = state();
   if (s.stopping || s.timer || process.env.DISABLE_SCHEDULER === "1") return s;
-  on("SIGNAL_ENDED", reviewEnded);
-  on("SIGNAL_REVIEWED", adviseRollback);
   const scan = s.scanTask = drainableTask();
-  const monitor = s.monitorTask = drainableTask();
   const watch = s.watchTask = drainableTask();
+  if (lifecycleMonitorMode(role) === "embedded") s.lifecycle = startLifecycleMonitor();
   const report = (event: string, err: unknown) => log("error", event, { error: (err as Error).message });
   s.timer = setInterval(() => {
     if (s.stopping) return;
@@ -257,9 +216,8 @@ export function ensureScheduler() {
       tickPriceHub();
       tickCandleStream();
       const load = beat(LOOP_MS);
-      // Monitor and watchdog stay independent while the scan is busy.
+      // The watchdog stays independent while the scan is busy.
       void watch.run(async () => { await watchScans(); }).catch((err) => report("watch", err));
-      void monitor.run(() => tick(s)).catch((err) => report("tick", err));
       void scan.run(() => loop(s, load)).catch((err) => report("scheduler-loop", err));
     } catch (err) { report("scheduler-loop", err); }
   }, LOOP_MS);
@@ -276,7 +234,7 @@ export async function stopScheduler() {
   s.stopping = true;
   clearInterval(s.timer);
   s.timer = undefined;
-  await Promise.allSettled([s.startup, s.scanTask?.stop(), s.monitorTask?.stop(), s.watchTask?.stop()]);
+  await Promise.allSettled([s.startup, s.scanTask?.stop(), s.lifecycle?.stop(), s.watchTask?.stop()]);
   stopCandleStream();
   stopPriceHub();
 }

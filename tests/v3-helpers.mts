@@ -17,3 +17,10 @@ export function suite(name: string) {
 }
 
 export const near = (a: number, b: number, eps = 1e-6) => Math.abs(a - b) <= eps;
+
+/** Deterministic, non-market factor observations for approval plumbing tests. */
+export function syntheticRiskHistory(asOfMs: number, ...symbols: string[]) {
+  const btc = Array.from({ length: 48 }, (_, i) => i % 2 ? 0.004 : -0.004);
+  const eth = Array.from({ length: 48 }, (_, i) => i % 4 < 2 ? 0.003 : -0.003);
+  return { asOfMs, factors: { btc, eth }, series: symbols.map((symbol) => ({ symbol, returns: btc.map((b, i) => b * 0.5 + eth[i] * 0.2) })) };
+}

@@ -6,33 +6,40 @@
  * `evaluateApproval` engine. No production database is contacted outside the
  * normal application connection and no exchange order is ever placed.
  */
-import { eq, inArray } from "drizzle-orm";
-import { db, pool } from "@/db";
-import { PostgresKillSwitchStore } from "@/lib/v3/postgresKillSwitchStore";
-import { paperTrades, signals as signalsTable } from "@/db/schema";
-import { OPEN_SIGNAL_STATUSES, TF_MS, type AppSettings, type Timeframe } from "@/lib/config";
+import { sql } from "drizzle-orm";
+import { PostgresKillSwitchStore, type SqlExecutor } from "@/lib/v3/postgresKillSwitchStore";
+import { type AppSettings, type Timeframe } from "@/lib/config";
 import { getCandles } from "./candles";
 import type { MtfResult } from "./mtf";
 import type { CandidateEvaluation } from "./signal";
 import type { UniverseRow } from "./universe";
 import type { MarketFlow } from "@/lib/providers/flow";
-import { livePrice, livePriceOn } from "@/lib/stream/priceHub";
+import { livePriceOn } from "@/lib/stream/priceHub";
+import type { Tx } from "./lifecycle";
+import type { PaperCommitment } from "./paper";
 import { BTC_SYMBOL } from "./btc";
 import {
-  type KillSwitchStore,
   type FactorSeries,
   type OpenMarkPosition,
   type ReturnSeries,
   type RiskCandidate,
 } from "@/lib/v3/portfolioRisk";
 import { productionPin, evaluateProductionApproval, type ProductionApprovalFacts, type ProductionApprovalOutcome } from "@/lib/v3/productionApproval";
-import { v3AdapterFor } from "@/lib/providers/registry";
-import type { TimestampedValue } from "@/lib/v3/types";
+import { loadProductionVenueEvidence } from "@/lib/providers/productionEvidence";
 import type { Candle } from "@/lib/providers/types";
 
-/** A separate store per decision; its latch is shared and durable in PostgreSQL. */
-export function productionKillSwitchStore(): KillSwitchStore {
-  return new PostgresKillSwitchStore(pool);
+/** Use the same connection as the account read/write, including the kill-switch row lock. */
+export function productionKillSwitchStore(tx: Tx): PostgresKillSwitchStore {
+  const executor: SqlExecutor = {
+    async query<T>(statement: string, params: unknown[] = []) {
+      // `statement` comes only from PostgresKillSwitchStore's static queries.
+      // Bind values through Drizzle; never interpolate them into the SQL text.
+      const parts = statement.split(/\$(\d+)/);
+      const query = sql.fromList(parts.map((part, i) => i % 2 ? sql`${params[Number(part) - 1]}` : sql.raw(part)));
+      return { rows: (await tx.execute(query)).rows as T[] };
+    },
+  };
+  return new PostgresKillSwitchStore(executor, true);
 }
 
 const ETH_SYMBOL = "ETHUSDT";
@@ -101,44 +108,18 @@ export async function loadRiskSeries(args: {
   return { candlesBySymbol, factors: aligned?.factors ?? null, series: aligned?.series ?? [] };
 }
 
-async function loadOpenPositions(args: {
+/** Transform only transaction-authoritative account commitments; no network or pool reads. */
+function loadOpenPositions(args: {
   settings: AppSettings;
-  currentSignalId: string;
+  commitments: readonly PaperCommitment[];
   atMs: number;
-}): Promise<{ positions: OpenMarkPosition[]; reservations: RiskCandidate[]; symbols: string[] }> {
-  const rows = await db
-    .select({
-      signalId: signalsTable.signalId,
-      symbol: signalsTable.symbol,
-      direction: signalsTable.direction,
-      provider: signalsTable.provider,
-      currentPrice: signalsTable.currentPrice,
-      paperStatus: paperTrades.status,
-      quantity: paperTrades.quantity,
-      fillPrice: paperTrades.fillPrice,
-      plannedEntry: paperTrades.plannedEntry,
-      plannedStop: paperTrades.plannedStop,
-      equityBefore: paperTrades.equityBefore,
-      riskPct: paperTrades.riskPct,
-      v3Exchange: paperTrades.v3Exchange,
-      v3InstrumentId: paperTrades.v3InstrumentId,
-      v3MarketType: paperTrades.v3MarketType,
-      v3QuoteCurrency: paperTrades.v3QuoteCurrency,
-      v3VenuePin: paperTrades.v3VenuePin,
-      v3SignalCreatedAtMs: paperTrades.v3SignalCreatedAtMs,
-    })
-    .from(signalsTable)
-    .leftJoin(paperTrades, eq(paperTrades.signalId, signalsTable.signalId))
-    .where(inArray(signalsTable.status, OPEN_SIGNAL_STATUSES));
+}): { positions: OpenMarkPosition[]; reservations: RiskCandidate[] } {
   const positions: OpenMarkPosition[] = [];
   const reservations: RiskCandidate[] = [];
-  const symbols = new Set<string>();
   const defaultRiskPct = Math.min(0.5, args.settings.risk.riskPerTradePct);
-  for (const r of rows) {
-    if (r.signalId === args.currentSignalId) continue;
-    if (r.paperStatus === "OVER_LIMIT") continue; // legacy account-full rows do not occupy the paper account
+  for (const r of args.commitments) {
+    if (r.paperStatus === "OVER_LIMIT") continue;
     const direction = r.direction === "SHORT" ? "SHORT" as const : "LONG" as const;
-    symbols.add(r.symbol);
     const riskPct = r.riskPct ?? defaultRiskPct;
     const riskCash = (r.equityBefore && r.equityBefore > 0 ? r.equityBefore : args.settings.risk.paperEquity) * (riskPct / 100);
     if (r.paperStatus === "OPEN" && r.fillPrice !== null && r.quantity !== null && r.quantity > 0) {
@@ -147,82 +128,62 @@ async function loadOpenPositions(args: {
       // Do not treat a stale database value or the entry price as a current mark.
       const mark = quote && quote.provider === r.provider && age >= -1_000 && age <= 30_000 ? quote.price : NaN;
       positions.push({
-        id: r.signalId, symbol: r.symbol, direction, quantity: r.quantity,
+        id: r.id, symbol: r.symbol, direction, quantity: r.quantity,
         entryPrice: r.fillPrice, markPrice: mark, riskCash,
         entryFee: 0, exitFee: 0, accruedFunding: 0,
       });
       continue;
     }
-    // A waiting signal or an older signal without a paper row still reserves capacity.
+    // A legacy signal without execution evidence still reserves capacity. A
+    // missing size remains zero, so mandatory V3 portfolio data fails closed.
     const qty = r.quantity && r.quantity > 0 ? r.quantity : 0;
-    const notional = qty > 0 && r.plannedEntry ? qty * r.plannedEntry
-      : r.plannedEntry && r.plannedStop && Math.abs(r.plannedEntry - r.plannedStop) > 0 ? riskCash * (r.plannedEntry / Math.abs(r.plannedEntry - r.plannedStop)) : 0;
-    reservations.push({
-      id: r.signalId, symbol: r.symbol, direction, riskCash, notional,
-      kind: r.paperStatus === "PLANNED" || r.paperStatus === null ? "PENDING" : "RESERVATION",
-    });
+    const notional = qty > 0 && r.plannedEntry ? qty * Math.max(r.plannedEntry, r.entryZoneHigh ?? r.plannedEntry) : 0;
+    reservations.push({ id: r.id, symbol: r.symbol, direction, riskCash, notional, kind: "PENDING" });
   }
-  return { positions, reservations, symbols: [...symbols] };
+  return { positions, reservations };
 }
 
-async function loadOpenInterest(exchange: string, symbol: string): Promise<TimestampedValue[] | null> {
-  try {
-    const adapter = v3AdapterFor(exchange);
-    const fn = (adapter as unknown as { getOpenInterestHistory?: (a: { symbol: string; limit?: number }) => Promise<TimestampedValue[]> })?.getOpenInterestHistory;
-    if (typeof fn !== "function") return null;
-    const rows = await fn.call(adapter, { symbol, limit: 24 });
-    return Array.isArray(rows) ? rows : null;
-  } catch {
-    return null;
-  }
+type ApprovalMarketContext = { row: UniverseRow; mtf: MtfResult; settings: AppSettings; presetId: string; provider: string };
+
+/** Prefetch external inputs before taking the account lock. The symbol list is only a fetch hint. */
+export async function prepareSignalApproval(ctx: ApprovalMarketContext, tf: Timeframe, symbols: readonly string[], atMs: number) {
+  const [riskSeries, venueEvidence] = await Promise.all([
+    loadRiskSeries({ timeframe: tf, provider: ctx.provider, symbols: [...new Set([ctx.row.symbol, ...symbols])], atMs, limit: Math.max(40, ctx.settings.candlesPerTimeframe?.[tf] ?? 200) }),
+    loadProductionVenueEvidence({ exchange: ctx.row.exchange, symbol: ctx.row.symbol }),
+  ]);
+  return { ...riskSeries, venueEvidence, asOfMs: atMs };
 }
 
-export type SignalApprovalArgs = {
-  ctx: { row: UniverseRow; mtf: MtfResult; settings: AppSettings; presetId: string; provider: string };
+type SignalApprovalArgs = {
+  ctx: ApprovalMarketContext;
   rec: CandidateEvaluation;
   tf: Timeframe;
   flow: MarketFlow | null;
-  signalId: string;
   quantity: number;
   notional: number;
-  account: { equity: number; dayStartEquity: number; dayPnl: number; open: Array<{ symbol: string; tf: string; direction: string; riskPct: number }>; signalled?: string[] };
-  atMs?: number;
-  /** Test seam: deterministic data can be injected without touching the network. */
-  overrides?: Partial<Pick<ProductionApprovalFacts, "closedCandles" | "openInterest" | "liquidations" | "series" | "factors" | "positions" | "reservations" | "killSwitchStore" | "previousRegime">>;
+  account: ProductionApprovalFacts["account"];
+  atMs: number;
+  commitments: readonly PaperCommitment[];
+  market: Awaited<ReturnType<typeof prepareSignalApproval>>;
+  tx: Tx;
 };
 
-/** Evaluate one production setup through the shared V3 approval engine. */
+/** Evaluate one setup from prefetched market data and account facts read under the lock. */
 export async function evaluateSignalApproval(args: SignalApprovalArgs): Promise<{
   outcome: ProductionApprovalOutcome;
   facts: ProductionApprovalFacts;
   pin: ReturnType<typeof productionPin>;
   candles: readonly CandleBar[];
 }> {
-  const { ctx, rec, tf, flow, signalId, quantity, notional, account } = args;
-  const atMs = args.atMs ?? Date.now();
+  const { ctx, rec, tf, flow, quantity, notional, account, atMs, market } = args;
   const { row, mtf, settings } = ctx;
-  const tfLimit = Math.max(40, settings.candlesPerTimeframe?.[tf] ?? 200);
-  let candles = args.overrides?.closedCandles as CandleBar[] | undefined;
-  let series = args.overrides?.series;
-  let factors = args.overrides?.factors;
-  let positions = args.overrides?.positions;
-  let reservations = args.overrides?.reservations;
-  let symbols: string[] = [row.symbol];
-  if (!positions || !reservations) {
-    const open = await loadOpenPositions({ settings, currentSignalId: signalId, atMs });
-    positions = positions ?? open.positions;
-    reservations = reservations ?? open.reservations;
-    symbols = [...new Set([row.symbol, ...open.symbols])];
-  }
-  if (!candles || !series || !factors) {
-    const loaded = await loadRiskSeries({ timeframe: tf, provider: ctx.provider, symbols, atMs, limit: tfLimit });
-    if (!candles) candles = (loaded.candlesBySymbol.get(row.symbol) ?? []) as CandleBar[];
-    if (!series) series = loaded.series;
-    if (!factors) factors = loaded.factors ?? { btc: [], eth: [] };
-  }
-  const openInterest = args.overrides?.openInterest !== undefined
-    ? args.overrides.openInterest
-    : await loadOpenInterest(String(row.exchange), row.symbol);
+  const { positions, reservations } = loadOpenPositions({ settings, commitments: args.commitments, atMs });
+  const relevant = new Set([row.symbol, ...positions.map((p) => p.symbol), ...reservations.map((r) => r.symbol)]);
+  // Changed commitments must either have their own prefetched evidence or fail closed in V3.
+  const series = market.series.filter((s) => relevant.has(s.symbol));
+  const factors = market.factors ?? { btc: [], eth: [] };
+  const candles = market.candlesBySymbol.get(row.symbol) ?? [];
+  const { venueEvidence } = market;
   const leg = mtf.analyses[tf]?.legs[rec.direction];
   if (!leg) {
     // No entry leg means there is nothing valid to approve.
@@ -246,16 +207,16 @@ export async function evaluateSignalApproval(args: SignalApprovalArgs): Promise<
     leg,
     closedCandles: candles,
     flow,
-    openInterest,
-    liquidations: args.overrides?.liquidations ?? null,
-    previousRegime: args.overrides?.previousRegime ?? null,
+    venueEvidence,
+    riskHistoryAsOfMs: market.asOfMs,
+    previousRegime: null,
     settings,
     account,
     positions,
     reservations,
     series,
     factors,
-    killSwitchStore: args.overrides?.killSwitchStore ?? productionKillSwitchStore(),
+    killSwitchStore: productionKillSwitchStore(args.tx),
     quantity,
     notional,
   };

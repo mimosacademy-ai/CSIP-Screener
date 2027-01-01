@@ -3,6 +3,7 @@ import type { ContractMarket } from "@/lib/markets";
 import type { MarketFlow } from "./flow";
 import type { VenuePin } from "@/lib/v3/types";
 import type { BookLevel } from "@/lib/v3/executionV3";
+import type { AggressorFlowResult, LiquidationResult, OpenInterestResult } from "./v3Exchange";
 
 export type Candle = {
   openTimeMs: number;
@@ -89,6 +90,10 @@ export type MarketProvider = {
   getSpotReference?(symbol: string): Promise<{ price: number; observationMs: number | null; marketType: "SPOT" } | null>;
   /** Native liquidation stream summary. Returns null when the venue has no reliable feed. */
   getLiquidations?(args: { symbol: string; limit?: number }): Promise<Array<{ timestampMs: number; longLiquidationUsd: number; shortLiquidationUsd: number; price?: number }> | null>;
+  /** Provenanced, venue-native production scoring inputs. */
+  getOpenInterestObservation?(args: { symbol: string; limit?: number }): Promise<OpenInterestResult>;
+  getAggressorFlowObservation?(args: { symbol: string; limit?: number }): Promise<AggressorFlowResult>;
+  getLiquidationObservation?(args: { symbol: string }): Promise<LiquidationResult | null>;
   /** Funding settlement interval for this venue, in milliseconds. */
   fundingIntervalMs?: number;
 };

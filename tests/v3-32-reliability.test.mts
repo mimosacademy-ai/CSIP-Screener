@@ -5,9 +5,11 @@
  */
 import "./env.mts";
 import { suite, near } from "./v3-helpers.mts";
+import { makeLiveCostQuote } from "../src/lib/engine/liveCosting";
+import { runPortfolioReplay } from "../src/lib/v3/replayEngine";
 import { tradeStats, type ValidationTrade } from "../src/lib/v3/quantValidation";
 import { decidePortfolioRisk, MemoryKillSwitchStore, type PortfolioRiskConfig } from "../src/lib/v3/portfolioRisk";
-import { DEFAULT_VETO_CONFIG, REGIME_WEIGHTS, scoreV3, type FamilyEvidence, type FeatureFamily } from "../src/lib/v3/featureScore";
+import { scoreV3, type FamilyEvidence, type FeatureFamily } from "../src/lib/v3/featureScore";
 import { evaluateApproval, type ApprovalInput } from "../src/lib/v3/approval";
 import {
   buildProductionApprovalInput,
@@ -20,6 +22,7 @@ import {
 import { DEFAULT_SETTINGS, TF_MS } from "../src/lib/config";
 import type { Candle } from "../src/lib/providers/types";
 import type { MarketFlow } from "../src/lib/providers/flow";
+import { syntheticBinanceEvidence } from "./v3-32-evidence-fixture.mts";
 import type { CandidateEvaluation } from "../src/lib/engine/signal";
 import type { LegState } from "../src/lib/engine/confluence";
 import { projectSignalState, SIGNAL_STATES } from "../src/lib/engine/signalState";
@@ -167,7 +170,7 @@ function makeCandles(count: number): Candle[] {
   return out;
 }
 
-function makeFacts(): ProductionApprovalFacts {
+async function makeFacts(): Promise<ProductionApprovalFacts> {
   const closedCandles = makeCandles(80);
   const close = closedCandles.at(-1)!.close;
   const entry = Number(close.toFixed(2));
@@ -196,7 +199,7 @@ function makeFacts(): ProductionApprovalFacts {
   const flow: MarketFlow = {
     exchange: "BINANCE", instrument: "USDT_PERPETUAL", symbol: "BTCUSDT",
     bid: entry - 0.05, ask: entry + 0.05, openInterestUsd: 5_000_000_000,
-    exchangeTimeMs: AT - 1000, receivedAtMs: AT - 500,
+    exchangeTimeMs: AT - 1000, fundingObservationMs: AT - 2000, receivedAtMs: AT - 500,
     spreadPct: 0.1, imbalance: 1, depthUsd: 2_000_000, fundingRate: -0.0005, turnover24h: 1_000_000_000,
   };
   const returns = Array.from({ length: 40 }, (_, i) => (i % 3 === 0 ? -0.004 : 0.006));
@@ -205,13 +208,9 @@ function makeFacts(): ProductionApprovalFacts {
     eth: Array.from({ length: 40 }, (_, i) => (i % 4 === 0 ? -0.003 : 0.003)),
   };
   return {
-    atMs: AT, timeframe: "1h", mode: "PRODUCTION", exchange: "BINANCE", symbol: "BTCUSDT", instrumentId: "BTCUSDT-PERP",
+    atMs: AT, timeframe: "1h", mode: "RESEARCH", exchange: "BINANCE", symbol: "BTCUSDT", instrumentId: "BTCUSDT-PERP",
     rec, leg, closedCandles, flow,
-    openInterest: [
-      { timestampMs: AT - 4 * 3_600_000, value: 100_000 },
-      { timestampMs: AT - 10 * 60_000, value: 105_000 },
-    ],
-    liquidations: [{ timestampMs: AT - 10 * 60_000, longLiquidationUsd: 200_000, shortLiquidationUsd: 4_000_000 }],
+    venueEvidence: (await syntheticBinanceEvidence(AT)).evidence,
     settings: { ...DEFAULT_SETTINGS },
     account: { equity: 10_000, dayStartEquity: 10_000, dayPnl: 0, open: [] },
     positions: [], reservations: [],
@@ -222,11 +221,14 @@ function makeFacts(): ProductionApprovalFacts {
 }
 
 {
-  const facts = makeFacts();
+  const facts = await makeFacts();
   const evidence = productionFamilyEvidence(facts);
   t.check("P0.4 adapter maps all eight families deterministically", evidence.length === 8 && evidence.every((e) => e.provenance === "MEASURED"), evidence.map((e) => [e.family, e.provenance, e.value]));
   const outcome = await evaluateProductionApproval(facts);
-  t.check("P0.4 complete production facts are APPROVED by the shared engine", outcome.status === "APPROVED" && outcome.approved && isPublishableApproval(outcome), outcome.vetoes);
+  t.check("P0.4 synthetic provider fixture exercises shared approval in research", outcome.status === "APPROVED" && outcome.approved && isPublishableApproval(outcome), outcome.vetoes);
+  const production = await evaluateProductionApproval({ ...facts, mode: "PRODUCTION" });
+  t.check("P0.4 synthetic provider fixture cannot approve in production", !production.approved && !isPublishableApproval(production)
+    && production.result.score.families.find((f) => f.family === "LIQUIDATION_STRESS")?.provenance === "ESTIMATED", production.vetoes);
   // Replay/production equivalence: the mutated production input evaluated directly gives the same verdict.
   const direct = await evaluateApproval(buildProductionApprovalInput(facts));
   t.check("P0.4 production path and direct shared-engine path agree exactly", direct.status === outcome.status && near(direct.score.score, outcome.result.score.score) && direct.vetoes.length === outcome.vetoes.length);
@@ -251,8 +253,8 @@ function makeFacts(): ProductionApprovalFacts {
   t.check("P0.4 missing mandatory risk inputs => UNKNOWN, never publishable", unknown.status === "UNKNOWN" && !unknown.approved && !isPublishableApproval(unknown) && unknown.vetoes.some((v) => v.gate === "RISK_DATA"), unknown.vetoes);
 
   // Missing venue data is reported as missing evidence, not fabricated.
-  const noFlow = await evaluateProductionApproval({ ...facts, flow: null, openInterest: null, liquidations: null });
-  const noFlowEvidence = productionFamilyEvidence({ ...facts, flow: null, openInterest: null, liquidations: null });
+  const noFlow = await evaluateProductionApproval({ ...facts, flow: null, venueEvidence: null });
+  const noFlowEvidence = productionFamilyEvidence({ ...facts, flow: null, venueEvidence: null });
   t.check("P0.4 absent venue/history data is marked MISSING, never fabricated", noFlowEvidence.filter((e) => e.provenance === "MISSING").length >= 4 && !isPublishableApproval(noFlow), noFlowEvidence.map((e) => [e.family, e.provenance]));
   t.check("P0.4 rejected/UNKNOWN outcomes serialize no actionable approval status", unknown.vetoes.length > 0 && noFlow.vetoes.length > 0);
 
@@ -341,23 +343,34 @@ function makeFacts(): ProductionApprovalFacts {
  * P0.7 Monitor cost-basis snapshot lookup: no repeated per-signal errors.
  * ------------------------------------------------------------------ */
 {
+  const quote = makeLiveCostQuote(DEFAULT_SETTINGS, { exchange: "BINANCE" });
+  const snapshot = { id: "original", takenAtMs: AT, symbol: "BTCUSDT", exchange: "BINANCE", instrument: "USDT_PERPETUAL", tf: "1h", direction: "LONG",
+    basis: { costs: { feeRatePct: 0.04, slippagePct: 0.1, fundingReservePct: 0.03, quote } } };
+  const expected = { signalId: "ok", snapshotId: "original", symbol: "BTCUSDT", exchange: "BINANCE", timeframe: "1h", direction: "LONG" };
   const map = indexMonitorSnapshots([
-    { signalId: "ok", state: "WAITING_ENTRY", data: { quote: { totalPct: 0.2 } } },
+    { signalId: "ok", ownerSignalId: "ok", state: "WAITING_ENTRY", data: snapshot },
     { signalId: "missing", state: "WAITING_ENTRY", data: null },
-    { signalId: "flagged", state: "DATA_UNAVAILABLE", data: null },
+    { signalId: "flagged", state: "DATA_UNAVAILABLE", data: { basis: { costs: {} } } },
     { signalId: "active-missing", state: "ACTIVE", data: null },
     { signalId: "position-missing", state: "IN_POSITION", data: null },
   ]);
-  const ok = decideMonitorSnapshot(map.get("ok"), null);
-  t.check("P0.7 present snapshot is processed with its immutably saved data", ok.action === "PROCESS" && (ok as { data: unknown }).data !== null, ok);
-  const missing = decideMonitorSnapshot(map.get("missing"), null);
+  const decide = (key: string, transient: string | null = null) => decideMonitorSnapshot(map.get(key), transient, { expected });
+  const ok = decide("ok");
+  t.check("P0.7 monitor uses only the immutably saved cost quote", ok.action === "PROCESS" && ok.quote.totalPct === quote.totalPct && ok.quote !== quote, ok);
+  const missing = decide("missing");
   t.check("P0.7 missing snapshot row is marked unavailable, never fabricated", missing.action === "MARK_UNAVAILABLE" && missing.candidateState === "WAITING_ENTRY" && SNAPSHOT_UNAVAILABLE_FROM.includes("WAITING_ENTRY"), missing);
-  t.check("P0.7 already flagged missing snapshot is skipped quietly (no recurring error)", decideMonitorSnapshot(map.get("flagged"), null).action === "SKIP_UNAVAILABLE");
-  t.check("P0.7 active and in-position signals with missing basis are marked unavailable", decideMonitorSnapshot(map.get("active-missing"), null).action === "MARK_UNAVAILABLE" && decideMonitorSnapshot(map.get("position-missing"), null).action === "MARK_UNAVAILABLE");
-  t.check("P0.7 no candidate row at all (legacy/dangling) is marked unavailable with null state", decideMonitorSnapshot(undefined, null).action === "MARK_UNAVAILABLE");
-  const dbFail = decideMonitorSnapshot(map.get("missing"), "connection terminated");
-  t.check("P0.7 transient snapshot query failure skips without flagging signals", dbFail.action === "SKIP_TRANSIENT" && !(dbFail as { action: string }).action.includes("MARK"), dbFail);
-  t.check("P0.7 transient query failure also skips valid snapshots", decideMonitorSnapshot(map.get("ok"), "timeout").action === "SKIP_TRANSIENT");
+  t.check("P0.7 an already flagged invalid snapshot is skipped quietly", decide("flagged").action === "SKIP_UNAVAILABLE");
+  t.check("P0.7 active and in-position signals with missing basis are marked unavailable", decide("active-missing").action === "MARK_UNAVAILABLE" && decide("position-missing").action === "MARK_UNAVAILABLE");
+  t.check("P0.7 a missing candidate row never processes", decide("dangling").action === "MARK_UNAVAILABLE");
+  t.check("P0.7 transient query failures do not classify even valid snapshots", decide("ok", "timeout").action === "SKIP_TRANSIENT");
+  const classify = (data: unknown, ownerSignalId = "ok") => decideMonitorSnapshot({ state: "IN_POSITION", ownerSignalId, data }, null, { expected });
+  t.check("wrong owner or changed identity never reuses another signal's quote",
+    classify(snapshot, "other").action === "MARK_UNAVAILABLE" && classify({ ...snapshot, direction: "SHORT" }).action === "MARK_UNAVAILABLE");
+  t.check("invalid optional funding metadata and malformed cost config are refused",
+    classify({ ...snapshot, basis: { costs: { ...snapshot.basis.costs, quote: { ...quote, estimatedFundingWindows: -1 } } } }).action === "MARK_UNAVAILABLE"
+    && classify({ ...snapshot, basis: { costs: { ...snapshot.basis.costs, execution: [] } } }).action === "MARK_UNAVAILABLE");
+  t.check("missing saved quote is unavailable instead of being repriced with current settings",
+    classify({ ...snapshot, basis: { costs: { ...snapshot.basis.costs, quote: undefined } } }).action === "MARK_UNAVAILABLE");
 }
 
 {
@@ -366,7 +379,7 @@ function makeFacts(): ProductionApprovalFacts {
   const { exec, close } = await createV3TestDb();
   try {
     await exec.query("CREATE UNIQUE INDEX test_signal_key ON signals(signal_id)");
-    const facts = makeFacts();
+    const facts = await makeFacts();
     const freshStore = () => new PostgresKillSwitchStore(exec);
     const approved = await evaluateProductionApproval({ ...facts, killSwitchStore: freshStore() });
     const rejected = await evaluateProductionApproval({ ...facts, flow: null, killSwitchStore: freshStore() });
@@ -389,53 +402,45 @@ function makeFacts(): ProductionApprovalFacts {
   } finally { await close(); }
 }
 
-// Opt-in diagnostic: record real replay verdicts for the same synthetic input
-// supplied to the production approval adapter. This does not call publishSignal,
-// measure live candidate frequency, or confer staging acceptance.
-if (process.env.CSIP_STAGING_DIAGNOSTICS === "1") {
-  const { runPortfolioReplay } = await import("../src/lib/v3/replayEngine");
+// Serialize the observation envelope once; independently adapt it in the
+// scanner approval adapter and inside the portfolio replay engine. This is not
+// a publication or market-performance test: source messages are synthetic.
+{
+  const fixture = await makeFacts();
   const cases = [
-    { id: "complete", facts: makeFacts() },
-    { id: "missing-book", facts: { ...makeFacts(), flow: null } },
-    { id: "missing-stress-history", facts: { ...makeFacts(), series: [], factors: { btc: [], eth: [] } } },
-  ];
-  const comparisons = await Promise.all(cases.map(async ({ id, facts }) => {
-    const production = await evaluateProductionApproval(facts);
-    const { input, result } = production;
-    const { rec } = facts;
+    { id: "complete", patch: {}, status: "APPROVED" },
+    { id: "missing-factors", patch: { factors: { btc: [], eth: [] } }, status: "UNKNOWN" },
+    { id: "missing-returns", patch: { series: [] }, status: "UNKNOWN" },
+    { id: "future-history", patch: { riskHistoryAsOfMs: AT + 1 }, status: "UNKNOWN" },
+  ] as const;
+  for (const { id, patch, status } of cases) {
+    const { killSwitchStore: _fixtureStore, ...serialized } = fixture;
+    const envelope = JSON.stringify({ ...serialized, ...patch });
+    const read = (): ProductionApprovalFacts => ({ ...JSON.parse(envelope), killSwitchStore: new MemoryKillSwitchStore() });
+    const production = await evaluateProductionApproval(read());
+    const observations = read();
+    const { rec } = observations;
     const plan = {
-      direction: rec.direction, entry: rec.triggerPrice!, zoneLow: rec.entryZoneLow!, zoneHigh: rec.entryZoneHigh!,
+      direction: rec.direction, entry: rec.entryPrice, zoneLow: rec.entryZoneLow!, zoneHigh: rec.entryZoneHigh!,
       stop: rec.stopLoss!, tp: [rec.tp1, rec.tp2, rec.tp3] as [number, number, number],
       confirmedMs: AT, entryExpiresMs: AT + TF_MS["1h"], maxHoldMs: 4 * TF_MS["1h"],
     };
     const replay = await runPortfolioReplay({
-      candidates: [{ id, atMs: AT, timeframe: facts.timeframe, pin: input.pin, plan, approval: input,
-        quantity: input.blended.quantity, forwardBars: [], regime: result.regime.regime,
-        expectedHoldingMs: input.funding.expectedExitMs - AT, costPct: input.risk.config.costPerTradePct }],
-      datasetId: "v3.2-synthetic-approval-fixture", initialEquity: facts.account.equity, mode: "PRODUCTION",
-      minBlendedNetRR: input.minBlendedNetRR, endMs: AT, nowMs: AT,
+      candidates: [{ id, atMs: AT, timeframe: observations.timeframe, pin: production.input.pin, plan, observations,
+        quantity: production.input.blended.quantity, forwardBars: [], regime: production.result.regime.regime,
+        costPct: production.input.risk.config.costPerTradePct }],
+      datasetId: "v3.2-synthetic-observation-parity", initialEquity: observations.account.equity, mode: "RESEARCH",
+      minBlendedNetRR: production.input.minBlendedNetRR, endMs: AT, nowMs: AT,
     });
-    const replayApproved = replay.metrics.approved === 1;
-    return {
-      id, pair: facts.symbol, venue: facts.exchange, timeframe: facts.timeframe, observationTimestampMs: AT,
-      direction: rec.direction, entry: plan.entry, stop: plan.stop, invalidation: rec.invalidationLevel,
-      production: { status: production.status, approved: production.approved, vetoes: production.vetoes,
-        qualityScore: result.score.score, rawScore: result.score.rawScore, regime: result.regime.regime,
-        executionCostPct: result.cost.totalPct },
-      replay: { approved: replayApproved, vetoes: replay.vetoes, ledgerStatus: replay.ledger[0]?.status ?? null },
-      approvalParity: production.approved === replayApproved ? "VERIFIED PASS" : "VERIFIED FAIL",
-    };
-  }));
-  // Scanner does not load liquidation evidence. Even granting other families
-  // their most favorable magnitude and ignoring independence discounts gives
-  // an upper bound, not a measured score distribution.
-  const productionScoreUpperBounds = Object.fromEntries(Object.entries(REGIME_WEIGHTS).map(([regime, w]) => {
-    const total = Object.values(w).reduce((a, b) => a + b, 0);
-    const magnitude = total - w.LIQUIDATION_STRESS - w.LIQUIDITY_ORDERBOOK - 0.75 * w.VOLATILITY_REGIME;
-    return [regime, Number((100 * (magnitude / total) * (1 - w.LIQUIDATION_STRESS / total)).toFixed(3))];
-  }));
-  console.log(`STAGING_DIAGNOSTICS ${JSON.stringify({ schemaVersion: 1, scope: "synthetic adapter/replay diagnostic; full scanner not exercised", comparisons,
-    productionScoreUpperBounds, requiredScore: DEFAULT_VETO_CONFIG.minScore })}`);
+    const decision = replay.decisions[0];
+    t.check(`adapter and portfolio replay agree on ${id}`,
+      production.status === status && decision?.status === status &&
+      JSON.stringify(production.result.missingInputs) === JSON.stringify(decision.missingInputs) &&
+      replay.ledger.length === (status === "APPROVED" ? 1 : 0), { decision, scanner: production.vetoes, replay: replay.vetoes });
+    if (process.env.CSIP_STAGING_DIAGNOSTICS === "1") console.log(`STAGING_DIAGNOSTICS ${JSON.stringify({
+      scope: "synthetic observation adapter and portfolio replay; not scanner publication", id, scanner: production.status, replay: decision,
+    })}`);
+  }
 }
 
 t.done();

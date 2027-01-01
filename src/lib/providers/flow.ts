@@ -10,6 +10,8 @@ export type MarketFlow = FlowInput & {
   openInterestUsd: number | null;
   /** Time on the exchange's own clock; null when it does not send one. */
   exchangeTimeMs: number | null;
+  /** Funding endpoint's own timestamp, not the order-book timestamp. */
+  fundingObservationMs?: number | null;
   receivedAtMs: number;
 };
 

@@ -88,3 +88,54 @@ SELECT count(*) AS total_rows,
            AND activated_at_ms IS NULL AND activation_token IS NULL
        ) = 1 AS fresh_inactive_seed_present
 FROM public.v3_kill_switch_state;
+
+-- Verifies the effective backend-only policy (including inherited grants), not
+-- just relrowsecurity. Run as the same direct database owner used for the rebuild.
+WITH api_roles(role_name) AS (VALUES
+  ('anon'), ('authenticated'), ('service_role'), ('authenticator')
+), roles AS (
+  SELECT role_name, pg_catalog.to_regrole(role_name)::oid AS oid FROM api_roles
+), relations AS (
+  SELECT c.* FROM pg_catalog.pg_class c
+  JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+  WHERE n.nspname = 'public' AND c.relkind IN ('r', 'S')
+), trigger_functions AS (
+  SELECT p.* FROM pg_catalog.pg_proc p
+  WHERE p.oid IN (pg_catalog.to_regprocedure('public.v3_immutable_venue_pin()'),
+                  pg_catalog.to_regprocedure('public.v3_kill_switch_touch()'))
+)
+SELECT 'role' AS object_type, role_name AS object_name, oid IS NOT NULL AS private_access_ready
+FROM roles
+UNION ALL
+SELECT 'table', c.relname,
+       c.relrowsecurity AND NOT c.relforcerowsecurity
+       AND c.relowner = (current_user::regrole)::oid
+       AND NOT EXISTS (SELECT FROM pg_catalog.pg_policy p WHERE p.polrelid = c.oid)
+       AND NOT EXISTS (SELECT FROM pg_catalog.aclexplode(c.relacl) a WHERE a.grantee = 0)
+       AND NOT EXISTS (
+         SELECT FROM pg_catalog.pg_attribute attr, LATERAL pg_catalog.aclexplode(attr.attacl) a
+         WHERE attr.attrelid = c.oid AND attr.attnum > 0 AND NOT attr.attisdropped AND a.grantee = 0
+       )
+       AND NOT EXISTS (
+         SELECT FROM roles r WHERE pg_catalog.has_table_privilege(r.oid, c.oid,
+           'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER' ||
+           CASE WHEN current_setting('server_version_num')::int >= 170000 THEN ', MAINTAIN' ELSE '' END)
+           OR pg_catalog.has_any_column_privilege(r.oid, c.oid, 'SELECT, INSERT, UPDATE, REFERENCES')
+       )
+FROM relations c WHERE c.relkind = 'r'
+UNION ALL
+SELECT 'sequence', c.relname,
+       c.relowner = (current_user::regrole)::oid
+       AND NOT EXISTS (SELECT FROM pg_catalog.aclexplode(c.relacl) a WHERE a.grantee = 0)
+       AND NOT EXISTS (
+         SELECT FROM roles r WHERE pg_catalog.has_sequence_privilege(r.oid, c.oid, 'USAGE, SELECT, UPDATE')
+       )
+FROM relations c WHERE c.relkind = 'S'
+UNION ALL
+SELECT 'function', p.proname,
+       p.proowner = (current_user::regrole)::oid AND NOT p.prosecdef
+       AND NOT EXISTS (SELECT FROM pg_catalog.aclexplode(
+         COALESCE(p.proacl, pg_catalog.acldefault('f', p.proowner))) a WHERE a.grantee = 0)
+       AND NOT EXISTS (SELECT FROM roles r WHERE pg_catalog.has_function_privilege(r.oid, p.oid, 'EXECUTE'))
+FROM trigger_functions p
+ORDER BY object_type, object_name;

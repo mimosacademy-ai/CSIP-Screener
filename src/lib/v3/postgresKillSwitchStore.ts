@@ -62,7 +62,8 @@ export function stateFromRow(row: Row): StoredKillSwitchState {
 }
 
 export class PostgresKillSwitchStore implements KillSwitchStore {
-  constructor(private readonly db: SqlExecutor) {}
+  /** lockReads requires one transaction-scoped executor for the whole decision/write. */
+  constructor(private readonly db: SqlExecutor, private readonly lockReads = false) {}
 
   /** Fail-open method used by legacy callers; prefer loadStrict() for any entry decision. */
   async load(): Promise<KillSwitchState | null> {
@@ -75,7 +76,8 @@ export class PostgresKillSwitchStore implements KillSwitchStore {
   async loadStrict(): Promise<StoredKillSwitchState> {
     let res: { rows: Row[] };
     try {
-      res = await this.db.query<Row>("SELECT * FROM v3_kill_switch_state WHERE id = 1");
+      const query = "SELECT * FROM v3_kill_switch_state WHERE id = 1";
+      res = await this.db.query<Row>(this.lockReads ? `${query} FOR UPDATE` : query);
     } catch (err) {
       throw new Error(`Kill-switch state unavailable; new entries fail closed: ${(err as Error).message}`);
     }

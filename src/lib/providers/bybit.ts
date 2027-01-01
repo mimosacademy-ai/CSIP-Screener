@@ -280,11 +280,11 @@ async function getFlow(symbol: string): Promise<MarketFlow> {
     tickers(symbol),
   ]);
   if (book.retCode !== 0) throw new Error(`Bybit orderbook error: ${book.retMsg}`);
-  const t = ticker.result.list[0];
+  const t = ticker.result.list.find((r) => r.symbol === symbol);
   return {
     exchange: "BYBIT", instrument: "USDT_PERPETUAL", symbol, ...readBook(levels(book.result.b), levels(book.result.a)),
     fundingRate: finite(t?.fundingRate), turnover24h: finite(t?.turnover24h), openInterestUsd: finite(t?.openInterestValue),
-    exchangeTimeMs: finite(book.result.ts), receivedAtMs: Date.now(),
+    exchangeTimeMs: finite(book.result.ts), fundingObservationMs: t ? finite(ticker.time) : null, receivedAtMs: Date.now(),
   };
 }
 

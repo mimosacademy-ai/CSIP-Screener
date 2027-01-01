@@ -471,6 +471,7 @@ export type PortfolioRiskConfig = {
   maxBtcBetaExposurePct?: number;
   maxGrossExposurePct?: number;
   maxStressLossPct?: number;
+  oneSetupPerSymbol?: boolean;
   stressScenarios?: readonly StressScenario[];
 };
 
@@ -669,6 +670,10 @@ export async function decidePortfolioRisk(args: {
   veto("Concurrent commitments", allCommitments.length <= config.maxConcurrent, allCommitments.length, config.maxConcurrent, allCommitments.map((c) => c.id), `Including pending entries and reservations`);
   veto("Total open risk", totalRiskPct <= config.maxTotalRiskPct + 1e-9, Number(totalRiskPct.toFixed(3)), config.maxTotalRiskPct, allCommitments.map((c) => c.id), `${candidate.riskCash.toFixed(2)} additional risk cash`);
   veto("Same-side exposure", config.maxSameSide === 0 || sameSide <= config.maxSameSide, sameSide, config.maxSameSide, allCommitments.filter((c) => c.direction === candidate.direction).map((c) => c.id), "Directional concentration");
+  if (config.oneSetupPerSymbol) {
+    const sameSymbol = allCommitments.filter((c) => c.symbol.trim().toUpperCase() === candidate.symbol.trim().toUpperCase());
+    veto("One position per pair", sameSymbol.length === 1, sameSymbol.length, 1, sameSymbol.map((c) => c.id), "Open positions and reservations share the symbol slot");
+  }
 
   if (!stressDataUsable) {
     veto("Mandatory risk inputs", false, inputProblems.join("; "), "complete finite stress/exposure data", args.positions.map((p) => p.symbol), "Risk decision is UNKNOWN: mandatory stress-test inputs unavailable or malformed");

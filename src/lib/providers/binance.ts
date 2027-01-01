@@ -628,7 +628,7 @@ async function getFlow(symbol: string): Promise<MarketFlow> {
   return {
     exchange: "BINANCE", instrument: "USDT_PERPETUAL", symbol, ...readBook(levels(book.bids), levels(book.asks)),
     fundingRate: finite(premium?.lastFundingRate), turnover24h: null, openInterestUsd: mark !== null && contracts !== null ? mark * contracts : null,
-    exchangeTimeMs: finite(book.E), receivedAtMs: Date.now(),
+    exchangeTimeMs: finite(book.E), fundingObservationMs: finite(premium?.time), receivedAtMs: Date.now(),
   };
 }
 

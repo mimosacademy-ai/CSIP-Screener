@@ -32,7 +32,7 @@ All roles bind an HTTP health/readiness server (`/health`, `/ready`) to `0.0.0.0
 ## 6. Deployment procedure (not executed here)
 
 1. Provision paid always-on infrastructure with a dedicated database; verify project identifier, hostname and database name before any migration or write.
-2. Apply schema only to the verified test/staging database (`npm run db:push` after `tests/test-db-guard.mts` checks).
+2. Apply reviewed schema separately from build and startup. For the allowlisted fresh V3.2 Supabase staging project, follow the [staging rebuild](../../deploy/v3/rebuild/README.md) rather than `db:push`. E2E setup remains separate and is not authorized by the rebuild.
 3. Deploy the web service with `DISABLE_SCHEDULER=1` and each worker role as a separate always-on process.
 4. Verify `/api/health` and worker `/ready` endpoints, heartbeat interval, circuit state and kill-switch state.
 5. Configure operational alerts for `PROVIDER_UNAVAILABLE`, `CIRCUIT_OPEN`, `STALE_*`, `CLOCK_SKEW`, `CROSS_SOURCE_SKEW`, `CONTRACT_MISMATCH`, `MISSING_MICROSTRUCTURE` and `Kill switch active`.

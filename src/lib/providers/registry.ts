@@ -220,9 +220,9 @@ export async function getProviderState(): Promise<RegistryState> {
 }
 
 /** V3.1 P0-A: attach real microstructure adapters to the public provider registry. */
-import { attachV3Adapter, createBinanceV3Adapter, createBybitV3Adapter } from "./v3Exchange";
-export const binanceV3Adapter = attachV3Adapter(binanceProvider, createBinanceV3Adapter());
-export const bybitV3Adapter = attachV3Adapter(bybitProvider, createBybitV3Adapter());
+import { attachV3Adapter, binanceV3Observations, bybitV3Observations } from "./v3Exchange";
+export const binanceV3Adapter = attachV3Adapter(binanceProvider, binanceV3Observations);
+export const bybitV3Adapter = attachV3Adapter(bybitProvider, bybitV3Observations);
 export function v3AdapterFor(exchange: string) {
   if (exchange.toUpperCase() === "BINANCE") return binanceV3Adapter;
   if (exchange.toUpperCase() === "BYBIT") return bybitV3Adapter;

@@ -1,12 +1,10 @@
 /** Loads the closed candles needed by the BTC guard; the calculation itself is pure in btc.ts. */
-import { eq } from "drizzle-orm";
-import { db } from "@/db";
-import { paperTrades, signals } from "@/db/schema";
 import { ALL_TIMEFRAMES, type AppSettings, type Direction, type Timeframe } from "@/lib/config";
 import { marketOf } from "@/lib/markets";
 import type { Candle } from "@/lib/providers/types";
 import { BTC_SYMBOL, btcCorrelationGuard, type BtcCorrelationGuard, type BtcPortfolioPosition } from "./btc";
 import { getCandles } from "./candles";
+import { readAccountCommitments, type PaperCommitment } from "./paper";
 
 export type BtcGuardRequest = {
   symbol: string;
@@ -19,71 +17,77 @@ export type BtcGuardRequest = {
   equity: number;
 };
 
+type MarketRequest = Omit<BtcGuardRequest, "candidateNotional" | "equity">;
+const candleKey = (symbol: string, tf: string) => `${symbol}/${tf}`;
+const enabled = ({ settings, symbol }: MarketRequest) => settings.risk.btcCorrelation.enabled && symbol !== BTC_SYMBOL && marketOf(symbol) === "crypto";
 const unavailable = (reason: string): BtcCorrelationGuard => ({
-  decision: "INSUFFICIENT_DATA", reason,
-  correlation: null, samples: 0, alignment: null, projectedBtcBeta: 0, btcExposurePct: null,
+  decision: "INSUFFICIENT_DATA", reason, correlation: null, samples: 0, alignment: null,
+  projectedBtcBeta: 0, btcExposurePct: null,
 });
 
-/**
- * Evaluate the guard at a signal's closed candle. Only OPEN paper rows count;
- * planned/waiting rows are not positions yet. A position opened after the
- * candidate candle uses its own opening time as the upper boundary.
- */
-export async function evaluateBtcGuard(request: BtcGuardRequest): Promise<BtcCorrelationGuard> {
-  const { symbol, direction, tf, signalCloseMs, settings, provider } = request;
-  if (!settings.risk.btcCorrelation.enabled || symbol === BTC_SYMBOL || marketOf(symbol) !== "crypto") {
-    return btcCorrelationGuard({
-      symbol, direction, tf, signalCloseMs, settings,
-      assetCandles: [], btcCandles: [], candidateNotional: request.candidateNotional, equity: request.equity,
-    });
+/** Prefetch only market data. Rows observed here are a hint, never account authority. */
+export async function prepareBtcGuard(request: MarketRequest, rows: readonly PaperCommitment[]): Promise<ReadonlyMap<string, Candle[]>> {
+  const history = new Map<string, Candle[]>();
+  if (!enabled(request)) return history;
+  const wanted = new Map<string, [string, Timeframe]>();
+  const add = (symbol: string, tf: Timeframe) => wanted.set(candleKey(symbol, tf), [symbol, tf]);
+  add(request.symbol, request.tf);
+  add(BTC_SYMBOL, request.tf);
+  for (const row of rows) {
+    if (row.paperStatus !== "OPEN" || (row.provider ?? row.exchange) !== request.provider || !ALL_TIMEFRAMES.includes(row.tf as Timeframe)) continue;
+    const tf = row.tf as Timeframe;
+    add(row.symbol, tf);
+    add(BTC_SYMBOL, tf);
   }
+  await Promise.all([...wanted].map(async ([key, [symbol, tf]]) => {
+    try {
+      const result = await getCandles(symbol, tf, request.settings.candlesPerTimeframe[tf], { persist: false });
+      if (result.provider === request.provider) history.set(key, result.candles);
+    } catch {
+      // Missing evidence is checked against the authoritative set of open rows.
+    }
+  }));
+  return history;
+}
 
+/** Evaluate against actual OPEN paper positions, not the prefetched account snapshot. */
+export function evaluatePreparedBtcGuard(request: BtcGuardRequest, history: ReadonlyMap<string, Candle[]>, rows: readonly PaperCommitment[]): BtcCorrelationGuard {
+  if (!enabled(request)) return btcCorrelationGuard({ ...request, assetCandles: [], btcCandles: [] });
   try {
-    const read = async (symbol: string, timeframe: Timeframe) => {
-      const result = await getCandles(symbol, timeframe, settings.candlesPerTimeframe[timeframe], { persist: false });
-      if (result.provider !== provider) throw new Error(`${symbol}/${timeframe} candles came from ${result.provider}, not ${provider}`);
-      return result.candles;
+    const read = (symbol: string, tf: Timeframe) => {
+      const candles = history.get(candleKey(symbol, tf));
+      if (!candles) throw new Error(`No ${request.provider} history for ${symbol}/${tf}`);
+      return candles;
     };
-    const [assetCandles, btcCandles] = await Promise.all([read(symbol, tf), read(BTC_SYMBOL, tf)]);
-    const open = await db
-      .select({
-        symbol: paperTrades.symbol, direction: paperTrades.direction, quantity: paperTrades.quantity,
-        fillPrice: paperTrades.fillPrice, openedAt: paperTrades.openedAt,
-        tf: signals.entryTf, provider: signals.provider, exchange: signals.exchange,
-      })
-      .from(paperTrades)
-      .innerJoin(signals, eq(paperTrades.signalId, signals.signalId))
-      .where(eq(paperTrades.status, "OPEN"));
-
     const portfolio: BtcPortfolioPosition[] = [];
-    const btcByFrame = new Map<Timeframe, Candle[]>([[tf, btcCandles]]);
-    for (const row of open) {
-      const positionProvider = row.provider ?? row.exchange;
-      if (positionProvider !== provider) throw new Error(`Open position ${row.symbol} uses ${positionProvider}, not ${provider}`);
-      if (!ALL_TIMEFRAMES.includes(row.tf as Timeframe) || (row.direction !== "LONG" && row.direction !== "SHORT")) {
+    for (const row of rows) {
+      if (row.paperStatus !== "OPEN") continue;
+      const provider = row.provider ?? row.exchange;
+      if (provider !== request.provider) throw new Error(`Open position ${row.symbol} uses ${provider}, not ${request.provider}`);
+      if (!ALL_TIMEFRAMES.includes(row.tf as Timeframe) || (row.paperDirection !== "LONG" && row.paperDirection !== "SHORT")) {
         throw new Error(`Open position ${row.symbol} has an invalid timeframe or direction`);
       }
-      const fillPrice = row.fillPrice;
-      const openedAt = row.openedAt;
-      if (!(row.quantity > 0) || !(fillPrice !== null && fillPrice > 0) || !openedAt) throw new Error(`Open position ${row.symbol} has no usable fill or quantity`);
-      const positionTf = row.tf as Timeframe;
-      let positionBtc = btcByFrame.get(positionTf);
-      if (!positionBtc) {
-        positionBtc = await read(BTC_SYMBOL, positionTf);
-        btcByFrame.set(positionTf, positionBtc);
+      if (!(row.quantity !== null && row.quantity > 0) || !(row.fillPrice !== null && row.fillPrice > 0) || !row.openedAt) {
+        throw new Error(`Open position ${row.symbol} has no usable fill or quantity`);
       }
-      const positionAsset = positionTf === tf && row.symbol === symbol ? assetCandles : await read(row.symbol, positionTf);
-      const openedMs = openedAt.getTime();
+      const tf = row.tf as Timeframe;
       portfolio.push({
-        symbol: row.symbol, direction: row.direction, notional: fillPrice * row.quantity, tf: positionTf,
-        assetCandles: positionAsset, btcCandles: positionBtc,
-        signalCloseMs: Math.max(signalCloseMs, openedMs),
+        symbol: row.symbol, direction: row.paperDirection, notional: row.fillPrice * row.quantity, tf,
+        assetCandles: read(row.symbol, tf), btcCandles: read(BTC_SYMBOL, tf),
+        signalCloseMs: Math.max(request.signalCloseMs, row.openedAt.getTime()),
       });
     }
-    return btcCorrelationGuard({
-      symbol, direction, tf, signalCloseMs, settings, assetCandles, btcCandles,
-      candidateNotional: request.candidateNotional, equity: request.equity, portfolio,
-    });
+    return btcCorrelationGuard({ ...request, assetCandles: read(request.symbol, request.tf), btcCandles: read(BTC_SYMBOL, request.tf), portfolio });
+  } catch (err) {
+    return unavailable(`BTC guard data is unavailable: ${(err as Error).message}`);
+  }
+}
+
+/** Preliminary panel check. Publication re-evaluates under the paper account lock. */
+export async function evaluateBtcGuard(request: BtcGuardRequest): Promise<BtcCorrelationGuard> {
+  try {
+    const rows = enabled(request) ? await readAccountCommitments() : [];
+    return evaluatePreparedBtcGuard(request, await prepareBtcGuard(request, rows), rows);
   } catch (err) {
     return unavailable(`BTC guard data is unavailable: ${(err as Error).message}`);
   }

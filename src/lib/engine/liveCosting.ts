@@ -42,6 +42,7 @@ export function isLiveCostQuote(value: unknown): value is ExecutionCostQuote {
   if ((q.feePct as number) < 0 || (q.slippagePct as number) < 0 || (q.entryFeePct as number) < 0 || (q.exitFeePct as number) < 0 || (q.entrySlippagePct as number) < 0 || (q.exitSlippagePct as number) < 0) return false;
   if (q.fundingSource !== undefined && !["HISTORICAL", "HYBRID", "ESTIMATED"].includes(String(q.fundingSource))) return false;
   if (q.fundingComplete !== undefined && typeof q.fundingComplete !== "boolean") return false;
+  if (q.estimatedFundingWindows !== undefined && (typeof q.estimatedFundingWindows !== "number" || !Number.isSafeInteger(q.estimatedFundingWindows) || q.estimatedFundingWindows < 0)) return false;
   if (q.costBasis !== undefined && !["PUBLICATION_SNAPSHOT", "LEGACY_SNAPSHOT", "LEGACY_SETTINGS"].includes(String(q.costBasis))) return false;
   const tolerance = 1e-8;
   return Math.abs((q.totalPct as number) - ((q.feePct as number) + (q.slippagePct as number) + (q.fundingPct as number))) <= tolerance

@@ -47,12 +47,15 @@ import type {
   FactorSeries,
   KillSwitchStore,
   OpenMarkPosition,
-  PortfolioRiskConfig,
   ReturnSeries,
   RiskCandidate,
 } from "./portfolioRisk";
+import { buildCanonicalRiskInput, riskPolicyFromSettings } from "./riskInput";
 import type { Candle } from "@/lib/providers/types";
 import type { MarketFlow } from "@/lib/providers/flow";
+import type { ProductionVenueEvidence } from "@/lib/providers/productionEvidence";
+import { NATIVE_APPROVAL_SOURCES, type V3ObservationMeta } from "@/lib/providers/v3Exchange";
+import { LIQUIDATION_MAX_AGE_MS, LIQUIDATION_WINDOW_MS } from "@/lib/providers/v3LiquidationStream";
 import type { AppSettings, Timeframe } from "@/lib/config";
 import { TF_MS } from "@/lib/config";
 import type { CandidateEvaluation } from "@/lib/engine/signal";
@@ -81,7 +84,9 @@ export type ProductionApprovalFacts = {
   /** Closed candles available at the decision (oldest -> newest). */
   closedCandles: readonly Candle[];
   flow: MarketFlow | null;
-  /** Best-effort venue-specific extras; absent values are reported MISSING. */
+  /** Provenanced copies of native observations. Unavailable or stale feeds cannot earn score. */
+  venueEvidence?: ProductionVenueEvidence | null;
+  /** Legacy caller compatibility only: bare rows cannot earn score without venue provenance. */
   openInterest?: readonly TimestampedValue[] | null;
   liquidations?: readonly LiquidationEvidenceRow[] | null;
   previousRegime?: RegimeResult | null;
@@ -91,6 +96,7 @@ export type ProductionApprovalFacts = {
   positions: readonly OpenMarkPosition[];
   /** Other pending entries/reservations occupying the account. */
   reservations: readonly RiskCandidate[];
+  riskHistoryAsOfMs?: number;
   series: readonly ReturnSeries[];
   factors: FactorSeries;
   killSwitchStore: KillSwitchStore;
@@ -107,10 +113,52 @@ export type ProductionApprovalFacts = {
 const clamp1 = (x: number): number => clamp(x, -1, 1);
 const isNum = (x: unknown): x is number => typeof x === "number" && Number.isFinite(x);
 
+const MINUTE_MS = 60_000;
+const HOUR_MS = 60 * MINUTE_MS;
+const BOOK_MAX_AGE_MS = 30_000;
+const FLOW_WINDOW_MS = MINUTE_MS;
+
+type EvidenceFacts = Pick<ProductionApprovalFacts, "atMs" | "exchange" | "symbol" | "mode" | "pin" | "rec" | "leg" | "flow" | "venueEvidence" | "settings">;
+type EvidenceStatus = { provenance: FamilyEvidence["provenance"]; detail: string };
+
+function evidenceStatus(facts: EvidenceFacts, feature: "openInterest" | "aggressorFlow" | "liquidations", meta: V3ObservationMeta | undefined, maxAgeMs: number): EvidenceStatus {
+  const venue = facts.exchange === "BINANCE" ? "BINANCE" : facts.exchange === "BYBIT" ? "BYBIT" : null;
+  const source = venue ? NATIVE_APPROVAL_SOURCES[venue][feature] : null;
+  if (!source || !meta) return { provenance: "MISSING", detail: source ? `${source}: unavailable` : "Venue does not supply this V3 feed" };
+  const info = `${meta.source}; origin=${facts.venueEvidence?.origin ?? "UNAVAILABLE"}; observedMs=${meta.observationMs}; receivedMs=${meta.receivedAtMs}`;
+  if (meta.source !== source || meta.exchange !== venue || meta.instrumentId !== facts.symbol || meta.marketType !== "PERPETUAL"
+    || (facts.pin && (facts.pin.exchange !== venue || facts.pin.symbol !== facts.symbol || facts.pin.marketType !== "PERPETUAL"))) {
+    return { provenance: "MISSING", detail: `${info}; venue, contract or source mismatch` };
+  }
+  const origin = facts.venueEvidence?.origin;
+  if (origin !== "LIVE_PROVIDER" && facts.mode !== "RESEARCH") return { provenance: "ESTIMATED", detail: `${info}; not eligible for production` };
+  if (origin !== "LIVE_PROVIDER" && origin !== "RECORDED_PROVIDER" && origin !== "SYNTHETIC_FIXTURE") return { provenance: "MISSING", detail: `${info}; unknown origin` };
+  if (!isNum(meta.observationMs) || meta.observationMs <= 0 || !isNum(meta.receivedAtMs)
+    || !isNum(facts.atMs) || meta.observationMs > meta.receivedAtMs || meta.receivedAtMs > facts.atMs) {
+    return { provenance: "MISSING", detail: `${info}; missing or inconsistent as-of timestamps` };
+  }
+  if (meta.stale || facts.atMs - meta.observationMs > maxAgeMs) return { provenance: "STALE", detail: `${info}; age exceeds ${maxAgeMs}ms` };
+  return { provenance: "MEASURED", detail: info };
+}
+
+function flowIdentity(facts: EvidenceFacts): boolean {
+  return Boolean(facts.flow && facts.flow.exchange === facts.exchange && facts.flow.symbol === facts.symbol
+    && facts.flow.instrument === "USDT_PERPETUAL"
+    && (!facts.pin || (facts.pin.exchange === facts.exchange && facts.pin.symbol === facts.symbol && facts.pin.marketType === "PERPETUAL")));
+}
+
+function flowStatus(facts: EvidenceFacts, observed: number | null | undefined, label: string): EvidenceStatus {
+  const received = facts.flow?.receivedAtMs;
+  const detail = `${facts.exchange}:${label}; observedMs=${observed ?? "n/a"}; receivedMs=${received ?? "n/a"}`;
+  if (!flowIdentity(facts) || !isNum(observed) || observed <= 0 || !isNum(received) || observed > received || received > facts.atMs)
+    return { provenance: "MISSING", detail: `${detail}; unavailable, identity mismatch or inconsistent as-of timestamps` };
+  return facts.atMs - observed > BOOK_MAX_AGE_MS
+    ? { provenance: "STALE", detail: `${detail}; age exceeds ${BOOK_MAX_AGE_MS}ms` }
+    : { provenance: "MEASURED", detail };
+}
+
 /** Deterministic mapping of production observations to the eight V3 families. */
-export function productionFamilyEvidence(facts: Pick<ProductionApprovalFacts,
-  "atMs" | "rec" | "leg" | "flow" | "openInterest" | "liquidations" | "settings"
->): FamilyEvidence[] {
+export function productionFamilyEvidence(facts: EvidenceFacts): FamilyEvidence[] {
   const { rec, leg, flow } = facts;
   const f = leg.features;
   const direction = rec.direction;
@@ -150,44 +198,50 @@ export function productionFamilyEvidence(facts: Pick<ProductionApprovalFacts,
       `emaStack=${f.emaStack}, slopeAtr=${f.slopeAtr ?? "n/a"}, macd=${leg.macd.agrees}, asi=${leg.asi.agrees}, rsi=${f.rsi ?? "n/a"}`);
   }
 
-  // 3. DERIVATIVES_POSITIONING: needs open-interest history. No level-only guess.
+  // 3. DERIVATIVES_POSITIONING: compare adjacent hourly native quantity observations.
   {
-    const rows = (facts.openInterest ?? [])
-      .filter((r) => isNum(r.value) && r.value > 0 && isNum(r.timestampMs) && r.timestampMs <= facts.atMs + 120_000)
-      .sort((a, b) => a.timestampMs - b.timestampMs);
+    const oi = facts.venueEvidence?.openInterest;
+    const { provenance, detail } = evidenceStatus(facts, "openInterest", oi?.meta, 2 * HOUR_MS);
+    const rows = (oi?.rows ?? []).filter((r) => isNum(r.value) && r.value > 0 && isNum(r.timestampMs) && r.timestampMs > 0
+      && isNum(oi?.meta.observationMs) && r.timestampMs <= oi.meta.observationMs).sort((a, b) => a.timestampMs - b.timestampMs);
     const last = rows.at(-1);
-    if (last && facts.atMs - last.timestampMs <= 4 * 3_600_000) {
-      const base = rows.findLast((r) => last.timestampMs - r.timestampMs >= 3_600_000);
-      const pct = base && base.value > 0 ? ((last.value - base.value) / base.value) * 100 : null;
-      if (pct !== null && Number.isFinite(pct)) {
-        // Rising OI alongside an aligned trend confirms participation; falling OI does not.
-        add("DERIVATIVES_POSITIONING", clamp(pct / 5, -1, 1), "MEASURED",
-          `open interest ${pct >= 0 ? "+" : ""}${pct.toFixed(2)}% over observed window, observed ${new Date(last.timestampMs).toISOString()}`);
-      } else add("DERIVATIVES_POSITIONING", null, "MISSING", "Open-interest history has no usable baseline");
-    } else add("DERIVATIVES_POSITIONING", null, "MISSING",
-      last ? `Open-interest observation stale (${Math.round((facts.atMs - last.timestampMs) / 60_000)}m old)` : "Open-interest history unavailable from venue");
+    const prev = last && rows.findLast((r) => r.timestampMs === last.timestampMs - HOUR_MS);
+    const pct = prev && last?.timestampMs === oi?.meta.observationMs && oi.unit === "CONTRACTS"
+      ? ((last.value - prev.value) / prev.value) * 100 : null;
+    if (provenance !== "MEASURED") add("DERIVATIVES_POSITIONING", null, provenance, detail);
+    else if (isNum(pct)) {
+      // Rising OI alongside the candidate trend confirms participation; falling OI does not.
+      add("DERIVATIVES_POSITIONING", clamp(pct / 5, -1, 1), "MEASURED", `${detail}; hourly OI change=${pct.toFixed(2)}%`);
+    } else add("DERIVATIVES_POSITIONING", null, "MISSING", `${detail}; no adjacent hourly native-quantity baseline`);
   }
 
-  // 4. AGGRESSOR_FLOW
+  // 4. AGGRESSOR_FLOW: native taker trades, no price or resting-order proxy.
   {
-    const imb = flow && isNum(flow.imbalance) ? clamp1(flow.imbalance) : null;
-    const vol = isNum(f.volumeBalance) ? clamp1(f.volumeBalance) : null;
-    if (imb !== null || vol !== null) {
-      // Both inputs are already bullish-signed (bid-heavy book / up-candle volume positive).
-      const wSum = (imb !== null ? 0.65 : 0) + (vol !== null ? 0.35 : 0);
-      const bullish = ((imb ?? 0) * 0.65 + (vol ?? 0) * 0.35) / Math.max(0.0001, wSum);
-      out.push({
-        family: "AGGRESSOR_FLOW", value: clamp1(bullish), weight: 10, provenance: "MEASURED",
-        detail: `orderBookImbalance=${imb ?? "n/a"}, volumeBalance=${vol ?? "n/a"}`,
-      });
-    } else add("AGGRESSOR_FLOW", null, "MISSING", "No order-book imbalance or volume balance supplied");
+    const sample = facts.venueEvidence?.aggressorFlow;
+    const { provenance, detail } = evidenceStatus(facts, "aggressorFlow", sample?.meta, FLOW_WINDOW_MS);
+    const rows = (sample?.rows ?? []).filter((r) => r.exchange === facts.exchange && r.instrumentId === facts.symbol
+      && isNum(r.timestampMs) && r.timestampMs >= facts.atMs - FLOW_WINDOW_MS
+      && isNum(sample?.meta.observationMs) && r.timestampMs <= sample.meta.observationMs
+      && isNum(r.takerBuyVolume) && isNum(r.takerSellVolume) && r.takerBuyVolume >= 0 && r.takerSellVolume >= 0
+      && r.takerBuyVolume + r.takerSellVolume > 0);
+    const buy = rows.reduce((a, r) => a + r.takerBuyVolume, 0);
+    const sell = rows.reduce((a, r) => a + r.takerSellVolume, 0);
+    if (provenance !== "MEASURED") add("AGGRESSOR_FLOW", null, provenance, detail);
+    else if (new Set(rows.map((r) => r.timestampMs)).size >= 3 && rows.some((r) => r.timestampMs === sample?.meta.observationMs)
+      && isNum(buy + sell) && buy + sell > 0) {
+      out.push({ family: "AGGRESSOR_FLOW", value: clamp1((buy - sell) / (buy + sell)), weight: 10, provenance: "MEASURED",
+        detail: `${detail}; taker buy=${buy}, sell=${sell} base units (${rows.length} observed seconds, bounded REST sample)` });
+    } else add("AGGRESSOR_FLOW", null, "MISSING", `${detail}; insufficient recent native taker observations`);
   }
 
   // 5. LIQUIDITY_ORDERBOOK: execution-quality confirmation (never a directional prediction).
   {
     const spread = flow && isNum(flow.spreadPct) ? flow.spreadPct : null;
     const depth = flow && isNum(flow.depthUsd) ? flow.depthUsd : null;
-    if (spread !== null || depth !== null) {
+    const { provenance, detail } = flowStatus(facts, flow?.exchangeTimeMs, "L2_ORDER_BOOK");
+    if (provenance !== "MEASURED") add("LIQUIDITY_ORDERBOOK", null, provenance, detail);
+    else if (spread !== null && spread >= 0 && depth !== null && depth >= 0 && isNum(flow?.bid) && isNum(flow?.ask)
+      && flow.bid > 0 && flow.ask >= flow.bid) {
       const spreadScore = spread === null ? null : clamp(1 - spread / Math.max(0.0001, facts.settings.maxSpreadPct), -1, 1);
       const depthScore = depth === null ? null : clamp(depth / Math.max(1, facts.settings.risk.minDepthUsd) - 0.5, -1, 1);
       const quality = ((spreadScore ?? 0) + (depthScore ?? 0)) / ((spreadScore !== null ? 1 : 0) + (depthScore !== null ? 1 : 0));
@@ -195,34 +249,44 @@ export function productionFamilyEvidence(facts: Pick<ProductionApprovalFacts,
       // converted into a fabricated bullish/bearish vote.
       out.push({
         family: "LIQUIDITY_ORDERBOOK", value: 0, weight: 10, provenance: "MEASURED",
-        detail: `spreadPct=${spread ?? "n/a"}, depthUsd=${depth ?? "n/a"}, quality=${quality.toFixed(2)}`,
+        detail: `${detail}; spreadPct=${spread}, depthUsd=${depth}, quality=${quality.toFixed(2)}`,
       });
-    } else add("LIQUIDITY_ORDERBOOK", null, "MISSING", "Order book unavailable");
+    } else add("LIQUIDITY_ORDERBOOK", null, "MISSING", `${detail}; invalid two-sided book`);
   }
 
   // 6. FUNDING_BASIS
   {
     const rate = flow && isNum(flow.fundingRate) ? flow.fundingRate : null;
-    if (rate !== null) {
+    const { provenance, detail } = flowStatus(facts, flow?.fundingObservationMs, "FUNDING_TICKER");
+    if (provenance !== "MEASURED") add("FUNDING_BASIS", null, provenance, detail);
+    else if (rate !== null) {
       const crowdedAgainst = Math.max(0, sign * rate);
       const favorable = Math.max(0, -sign * rate);
       const rel = clamp(0.25 + (favorable / 0.0005) * 0.75 - (crowdedAgainst / 0.0005) * 0.75, -1, 1);
-      add("FUNDING_BASIS", rel, "MEASURED", `fundingRate=${rate}`);
-    } else add("FUNDING_BASIS", null, "MISSING", "Funding rate unavailable");
+      add("FUNDING_BASIS", rel, "MEASURED", `${detail}; fundingRate=${rate}`);
+    } else add("FUNDING_BASIS", null, "MISSING", `${detail}; funding rate unavailable`);
   }
 
-  // 7. LIQUIDATION_STRESS (bullish-signed directly: short liquidations = buy pressure).
+  // 7. LIQUIDATION_STRESS: exclude the taker window so the same prints cannot earn both votes.
   {
-    const cutoff = facts.atMs - 60 * 60_000;
-    const rows = (facts.liquidations ?? []).filter((r) => isNum(r.timestampMs) && r.timestampMs >= cutoff && r.timestampMs <= facts.atMs + 120_000);
-    const longUsd = rows.reduce((a, r) => a + (isNum(r.longLiquidationUsd) ? r.longLiquidationUsd : 0), 0);
-    const shortUsd = rows.reduce((a, r) => a + (isNum(r.shortLiquidationUsd) ? r.shortLiquidationUsd : 0), 0);
-    if (rows.length && longUsd + shortUsd > 0) {
+    const sample = facts.venueEvidence?.liquidations;
+    const { provenance, detail } = evidenceStatus(facts, "liquidations", sample?.meta, LIQUIDATION_MAX_AGE_MS);
+    const rows = (sample?.rows ?? []).filter((r) => isNum(r.timestampMs) && r.timestampMs >= facts.atMs - LIQUIDATION_WINDOW_MS
+      && r.timestampMs < facts.atMs - FLOW_WINDOW_MS && isNum(sample?.meta.observationMs) && r.timestampMs <= sample.meta.observationMs
+      && isNum(r.longLiquidationUsd) && isNum(r.shortLiquidationUsd) && r.longLiquidationUsd >= 0 && r.shortLiquidationUsd >= 0
+      && (r.longLiquidationUsd > 0) !== (r.shortLiquidationUsd > 0));
+    const longUsd = rows.reduce((a, r) => a + r.longLiquidationUsd, 0);
+    const shortUsd = rows.reduce((a, r) => a + r.shortLiquidationUsd, 0);
+    if (provenance !== "MEASURED" || !sample) add("LIQUIDATION_STRESS", null, provenance, detail);
+    else if (!isNum(sample.connectedAtMs) || sample.connectedAtMs <= 0 || sample.connectedAtMs > sample.meta.receivedAtMs) {
+      add("LIQUIDATION_STRESS", null, "MISSING", `${detail}; connection continuity unavailable`);
+    } else if (rows.some((r) => r.timestampMs >= facts.atMs - LIQUIDATION_MAX_AGE_MS)
+      && isNum(shortUsd + longUsd) && shortUsd + longUsd > 0) {
       out.push({
-        family: "LIQUIDATION_STRESS", value: clamp((shortUsd - longUsd) / (shortUsd + longUsd), -1, 1), weight: 10,
-        provenance: "MEASURED", detail: `recent long liquidations $${Math.round(longUsd)}, short liquidations $${Math.round(shortUsd)} in 60m`,
+        family: "LIQUIDATION_STRESS", value: clamp1((shortUsd - longUsd) / (shortUsd + longUsd)), weight: 10,
+        provenance: "MEASURED", detail: `${detail}; connectedMs=${sample.connectedAtMs}; observed sample only, 1–60m old; long≈$${Math.round(longUsd)}, short≈$${Math.round(shortUsd)}`,
       });
-    } else out.push({ family: "LIQUIDATION_STRESS", value: null, weight: 10, provenance: "MISSING", detail: "No recent liquidation observations from this venue" });
+    } else add("LIQUIDATION_STRESS", null, "MISSING", `${detail}; no usable liquidation observations outside the taker window`);
   }
 
   // 8. VOLATILITY_REGIME: context, not a directional prediction.
@@ -287,14 +351,16 @@ export function buildProductionApprovalInput(facts: ProductionApprovalFacts): Ap
   sources.push({ value: bookUsable ? flow.spreadPct : null, exchange: flow?.exchange ?? pin.exchange,
     instrumentId: flow && flow.symbol !== pin.symbol ? flow.symbol : pin.instrumentId,
     marketType: "PERPETUAL", observationMs: bookUsable ? observedAt : null, source: "ORDER_BOOK" });
-  if (flow && isNum(flow.fundingRate)) {
-    sources.push({ value: isNum(flow.fundingRate) ? flow.fundingRate : 0, exchange: pin.exchange, instrumentId: pin.instrumentId, marketType: "PERPETUAL", observationMs: observedAt, source: "FUNDING" });
+  const fundingObservedAt = flow && isNum(flow.fundingObservationMs) ? flow.fundingObservationMs : null;
+  const fundingUsable = flowStatus({ ...facts, pin }, fundingObservedAt, "FUNDING_TICKER").provenance === "MEASURED";
+  if (flow && fundingUsable && isNum(flow.fundingRate)) {
+    sources.push({ value: flow.fundingRate, exchange: pin.exchange, instrumentId: pin.instrumentId, marketType: "PERPETUAL", observationMs: fundingObservedAt, source: "FUNDING" });
   }
 
   // Regime from closed candles only; never use an in-progress bar.
   const regimeEvidence: RegimeEvidence = regimeEvidenceFromCandles(closed, leg.features.atrRank, null);
   const micro: MicrostructureFeatures | null = null;
-  const familyEvidence = productionFamilyEvidence(facts);
+  const familyEvidence = productionFamilyEvidence({ ...facts, pin });
 
   const feeSchedule = feeScheduleFor(settings, pin.exchange);
   const entered = facts.account?.equity ?? 0;
@@ -350,7 +416,7 @@ export function buildProductionApprovalInput(facts: ProductionApprovalFacts): Ap
   // A current ticker rate is not a settled observation for a future window.
   const schedule = FUNDING_SCHEDULES[pin.exchange.toUpperCase()];
   const windows = schedule ? settlementTimes(schedule, atMs, expectedExitMs) : [];
-  const predicted = fundingRateNow !== null && bookUsable && observedAt !== null && windows.length
+  const predicted = fundingRateNow !== null && fundingUsable && windows.length
     ? new Map<number, number>([[windows[0], fundingRateNow]])
     : undefined;
 
@@ -364,30 +430,20 @@ export function buildProductionApprovalInput(facts: ProductionApprovalFacts): Ap
     timeExitPrice: rec.entryPrice,
   };
 
-  const riskConfig: PortfolioRiskConfig = {
-    equity: facts.account.equity,
-    maxConcurrent: settings.risk.maxConcurrent,
-    maxTotalRiskPct: settings.risk.maxTotalRiskPct,
-    maxSameSide: settings.maxOpenPerSide > 0 ? settings.maxOpenPerSide : 0,
-    costPerTradePct: 2 * ((feeSchedule.defaultTier.takerPct ?? settings.feeRatePct) + (settings.slippagePct ?? 0)),
-    dailyLoss: { dailyLossLimitPct: settings.risk.dailyLossLimitPct },
-    maxStressLossPct: settings.risk.dailyLossLimitPct,
-  };
-  const riskCash = Math.max(0, Math.abs(rec.entryPrice - (stop as number)) * quantity);
-  const candidate: RiskCandidate = {
-    id: `candidate:${facts.symbol}:${facts.timeframe}:${direction}:${rec.anchorMs ?? atMs}`,
-    symbol: facts.symbol,
-    direction,
-    riskCash,
-    notional: Math.max(0, notional),
-    kind: "RESERVATION",
-    pin,
-  };
-  const markInput = {
-    dayStartEquity: facts.account.dayStartEquity > 0 ? facts.account.dayStartEquity : facts.account.equity,
-    realisedPnlUtcDay: facts.account.dayPnl ?? 0,
+  const risk = buildCanonicalRiskInput({
+    atMs,
+    policy: riskPolicyFromSettings(settings, 2 * ((feeSchedule.defaultTier.takerPct ?? settings.feeRatePct) + (settings.slippagePct ?? 0))),
+    account: facts.account,
+    candidate: {
+      id: `candidate:${facts.symbol}:${facts.timeframe}:${direction}:${rec.anchorMs ?? atMs}`,
+      symbol: facts.symbol, direction, kind: "RESERVATION", pin,
+      entry: rec.entryPrice, stop, quantity, notional,
+    },
     positions: facts.positions,
-  };
+    reservations: facts.reservations,
+    killSwitchStore: facts.killSwitchStore,
+    history: { asOfMs: facts.riskHistoryAsOfMs ?? atMs, series: facts.series, factors: facts.factors },
+  });
 
   return {
     atMs,
@@ -406,16 +462,7 @@ export function buildProductionApprovalInput(facts: ProductionApprovalFacts): Ap
     funding: { observations: fundingObs, predicted, expectedExitMs, maxUncertainWindows: windows.length },
     blended: blendedBase,
     minBlendedNetRR: Math.max(1, settings.minRiskReward),
-    risk: {
-      config: riskConfig,
-      candidate,
-      positions: facts.positions,
-      reservations: facts.reservations.filter((r) => r.id !== candidate.id),
-      markInput,
-      killSwitchStore: facts.killSwitchStore,
-      series: facts.series,
-      factors: facts.factors,
-    },
+    risk,
   };
 }
 
@@ -531,7 +578,9 @@ export function buildDecisionContext(args: {
       v3Score: result?.score.score ?? null,
       v3RawScore: result?.score.rawScore ?? null,
       independencePenalty: result?.score.independencePenalty ?? null,
+      qualityPenalty: result?.score.qualityPenalty ?? null,
       v3Confidence: result?.score.confidence ?? null,
+      families: result?.score.families ?? [],
     },
     marketRegime: result ? {
       v3Regime: result.regime.regime,
