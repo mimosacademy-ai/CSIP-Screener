@@ -10,6 +10,8 @@ import { finite, levels, readBook, spreadPct, type MarketFlow } from "./flow";
 import { createFundingPagination } from "./fundingPagination";
 import { marketOf, type ContractMarket } from "@/lib/markets";
 import { fetchJson } from "./http";
+import { lastClosedOpen, quantityRules, soundUtcCandle } from "./linearIntegrity";
+import { decimalsIn } from "./paging";
 import {
   type Candle,
   type FundingRatePoint,
@@ -39,7 +41,8 @@ type InstrumentsResponse = {
       quoteCoin: string;
       contractType: string;
       status: string;
-      tickSize: string;
+      priceFilter?: { tickSize: string };
+      lotSizeFilter?: { qtyStep: string; minOrderQty: string; maxOrderQty: string; maxMktOrderQty?: string; minNotionalValue?: string };
       priceScale: string;
       launchTime?: string;
       symbolType?: string;
@@ -98,13 +101,17 @@ async function listInstruments(): Promise<InstrumentInfo[]> {
       if (it.contractType !== "LinearPerpetual") continue;
       if (it.quoteCoin !== "USDT") continue;
       if (it.status !== "Trading") continue;
+      const tick = it.priceFilter?.tickSize;
+      const lot = it.lotSizeFilter;
+      if (!tick || !(Number(tick) > 0) || !Number.isFinite(Number(tick))) continue;
       out.push({
         symbol: it.symbol,
         providerSymbol: it.symbol,
         baseCoin: it.baseCoin,
         quoteCoin: it.quoteCoin,
-        tickSize: Number(it.tickSize),
-        pricePrecision: Number(it.priceScale) || 4,
+        tickSize: Number(tick),
+        quantityRules: quantityRules(lot?.qtyStep, lot?.minOrderQty, lot?.maxMktOrderQty, lot?.minNotionalValue),
+        pricePrecision: decimalsIn(tick),
         status: it.status,
         listedAt: it.launchTime ? Number(it.launchTime) : null,
         market: bybitMarket(it.symbol, it.symbolType),
@@ -119,7 +126,7 @@ async function listInstruments(): Promise<InstrumentInfo[]> {
 
 async function listTickers(): Promise<Ticker[]> {
   const res = await allTickers();
-  const ts = Date.now();
+  const ts = Number(res.time);
   return res.result.list.map((t) => ({
     symbol: t.symbol,
     lastPrice: Number(t.lastPrice),
@@ -165,6 +172,8 @@ async function getKlines(args: {
     return validateCandles(all, args.tf);
   }
   const limit = args.limit;
+  const end = Math.min(args.endMs ?? Infinity, lastClosedOpen(args.tf, Date.now()));
+  if (args.startMs !== undefined && args.startMs > end) return [];
   const res = await fetchJson<KlineResponse>({
     host: HOST,
     path: "/v5/market/kline",
@@ -173,7 +182,7 @@ async function getKlines(args: {
       symbol: args.symbol,
       interval: INTERVAL[args.tf],
       start: args.startMs,
-      end: args.endMs,
+      end,
       limit,
     },
     rateLimitPerSecond: 8,
@@ -192,11 +201,12 @@ async function getKlines(args: {
         low: Number(r[3]),
         close: Number(r[4]),
         volume: Number(r[5]),
-        turnover: r[6] !== undefined ? Number(r[6]) : Number(r[5]) * Number(r[4]),
+        turnover: Number(r[6]),
       };
     })
     .reverse();
-  return validateCandles(raw, args.tf);
+  const valid = raw.filter((c) => soundUtcCandle(c, args.tf) && c.openTimeMs <= end && c.openTimeMs >= (args.startMs ?? 0));
+  return [...new Map(valid.map((c) => [c.openTimeMs, c])).values()].sort((a, b) => a.openTimeMs - b.openTimeMs);
 }
 
 async function tickers(symbol?: string): Promise<TickersResponse> {

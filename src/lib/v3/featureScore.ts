@@ -38,7 +38,16 @@ export type ScoreDecomposition = {
   score: number;
   direction: "LONG" | "SHORT" | "NEUTRAL";
   confidence: number;
+  /** Headline score after independence discounts (used for approval). */
+  scoreAdjustedBasis?: boolean;
+  /** Unpenalised weighted evidence magnitude, for explainability only. */
   rawEvidence: number;
+  /** Signed weighted evidence before independence discounts. */
+  rawSignedEvidence: number;
+  /** Signed weighted evidence after independence discounts (drives score and direction). */
+  adjustedSignedEvidence: number;
+  /** Counterfactual score before independence discounts; never used for approval. */
+  rawScore: number;
   independencePenalty: number;
   qualityPenalty: number;
   families: Array<{
@@ -163,7 +172,9 @@ export function scoreV3(input: ScoreV3Input): ScoreDecomposition {
   const totalWeight = FEATURE_FAMILIES.reduce((a, f) => a + weights[f], 0) || 100;
   let measuredWeight = 0;
   let rawSigned = 0;
+  let adjustedSigned = 0;
   let rawEvidence = 0;
+  let adjustedEvidence = 0;
   let independencePenalty = 0;
   const families: ScoreDecomposition["families"] = [];
 
@@ -177,7 +188,9 @@ export function scoreV3(input: ScoreV3Input): ScoreDecomposition {
     const effectiveWeight = weight * (1 - rawDiscount);
     const contribution = value !== null ? effectiveWeight * value : 0;
     rawSigned += weight * (value ?? 0);
+    adjustedSigned += contribution;
     rawEvidence += Math.abs(weight * (value ?? 0));
+    adjustedEvidence += Math.abs(contribution);
     independencePenalty += weight * Math.abs(value ?? 0) * rawDiscount;
     families.push({
       family, value, weight, effectiveWeight: Number(effectiveWeight.toFixed(3)),
@@ -188,11 +201,13 @@ export function scoreV3(input: ScoreV3Input): ScoreDecomposition {
 
   const measuredPct = (measuredWeight / totalWeight) * 100;
   // Missing/stale evidence reduces both score and confidence. It never adds a
-  // neutral 0.5*weight as the legacy score did.
+  // neutral 0.5*weight as the legacy score did. Correlated evidence is scored
+  // with its effective (discounted) weight so it cannot claim duplicate weight.
   const qualityPenalty = Math.max(0, (1 - measuredWeight / totalWeight) * 100);
-  const signedStrength = rawEvidence > 0 ? Math.abs(rawSigned) / rawEvidence : 0;
-  const score = clamp((Math.abs(rawSigned) / totalWeight) * 100 * (measuredWeight / totalWeight), 0, 100);
-  const direction: ScoreDecomposition["direction"] = score < 10 ? "NEUTRAL" : rawSigned > 0 ? "LONG" : "SHORT";
+  const signedStrength = adjustedEvidence > 0 ? Math.abs(adjustedSigned) / adjustedEvidence : 0;
+  const rawScore = clamp((Math.abs(rawSigned) / totalWeight) * 100 * (measuredWeight / totalWeight), 0, 100);
+  const score = clamp((Math.abs(adjustedSigned) / totalWeight) * 100 * (measuredWeight / totalWeight), 0, 100);
+  const direction: ScoreDecomposition["direction"] = score < 10 ? "NEUTRAL" : adjustedSigned > 0 ? "LONG" : "SHORT";
   const confidence = clamp(score / 100 * (0.5 + 0.5 * signedStrength) * (measuredWeight / totalWeight), 0, 1);
 
   // Hard vetoes
@@ -233,7 +248,11 @@ export function scoreV3(input: ScoreV3Input): ScoreDecomposition {
     score: Number(score.toFixed(2)),
     direction,
     confidence: Number(confidence.toFixed(4)),
+    scoreAdjustedBasis: true,
     rawEvidence: Number(rawEvidence.toFixed(3)),
+    rawSignedEvidence: Number(rawSigned.toFixed(3)),
+    adjustedSignedEvidence: Number(adjustedSigned.toFixed(3)),
+    rawScore: Number(rawScore.toFixed(2)),
     independencePenalty: Number(independencePenalty.toFixed(3)),
     qualityPenalty: Number(qualityPenalty.toFixed(3)),
     families,

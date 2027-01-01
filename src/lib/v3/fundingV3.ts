@@ -139,14 +139,14 @@ export function projectFunding(input: FundingProjectionInput): FundingProjection
     // Only the first future settlement can reasonably use current/predicted
     // funding; later ones fall back to the stress estimate.
     const hasActual = lastActual !== null && at === windows[0];
-    const rate = hasActual ? lastActual!.rate : predictedRate !== undefined && finite(predictedRate) ? predictedRate : stressRate;
+    const rate = hasActual ? lastActual!.rate : predictedRate !== undefined && finite(predictedRate) ? predictedRate : sign * stressRate;
     const kind: FundingKind = hasActual ? "ACTUAL" : predictedRate !== undefined && finite(predictedRate) ? "ESTIMATED" : "FALLBACK";
     if (kind === "ACTUAL") observed++;
     else if (kind === "ESTIMATED") predicted++;
     else fallback++;
     const legCost = sign * rate * 100;
     cost += legCost;
-    stressCost += sign * stressRate * 100;
+    stressCost += stressRate * 100;
     breakdown.push({ settlementMs: at, rate, kind, costPct: Number(legCost.toFixed(6)) });
   }
   const kind: FundingKind = windows.length === 0 ? "ACTUAL"

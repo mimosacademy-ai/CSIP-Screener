@@ -5,6 +5,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 
 const { fetchJson, pauseFor, RateLimitedError, resetLimits } = await import("../src/lib/providers/http");
 const { binanceMarket } = await import("../src/lib/providers/binance");
@@ -47,7 +48,7 @@ console.log("Request limits");
   // Next.js loads the module once per bundle; a copied file gives a second instance here in the same way.
   const second = join(mkdtempSync(join(tmpdir(), "http-")), "http.mts");
   copyFileSync(new URL("../src/lib/providers/http.ts", import.meta.url), second);
-  const copy = (await import(second)) as typeof import("../src/lib/providers/http");
+  const copy = (await import(pathToFileURL(second).href)) as typeof import("../src/lib/providers/http");
   const viaCopy = await copy.fetchJson({ host: `http://127.0.0.1:${port}`, limitGroup: "one", path: "/", retries: 0 }).then(() => null, (e: Error) => e);
   check("a second copy of the module knows about the ban too", copy.fetchJson !== fetchJson && hits === 1 && /Paused until/.test(String(viaCopy)), [hits, String(viaCopy)]);
   answer = { status: 200, headers: {}, body: "{}" };

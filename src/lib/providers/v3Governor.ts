@@ -86,8 +86,9 @@ const statusOf = (err: unknown): number | undefined => {
 };
 
 const retryAfterOf = (err: unknown): number | null => {
-  const retryAfter = (err as { retryAt?: number; retryAfterMs?: number })?.retryAt
-    ?? (err as { retryAfterMs?: number })?.retryAfterMs;
+  const retryAt = (err as { retryAt?: number })?.retryAt;
+  if (typeof retryAt === "number" && Number.isFinite(retryAt)) return Math.max(0, retryAt - Date.now());
+  const retryAfter = (err as { retryAfterMs?: number })?.retryAfterMs;
   return typeof retryAfter === "number" && Number.isFinite(retryAfter) ? retryAfter : null;
 };
 

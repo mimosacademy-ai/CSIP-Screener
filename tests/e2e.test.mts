@@ -1,16 +1,27 @@
 /**
  * One signal from the panel to its review, on a real PostgreSQL database with a stand-in exchange.
  * Its candles are generated, so it only runs on a database whose name ends in "_test".
- * Run: DATABASE_URL=postgresql://.../confluence_test npm run test:e2e
+ * Requires CSIP_E2E_DISPOSABLE_TARGET=<host[:port]>/<database_test>, set only
+ * after the operator explicitly authorizes truncation on that exact instance.
  */
 import "./env.mts";
 import { asc, eq, inArray, sql } from "drizzle-orm";
 
 import { assertTestDatabase } from "./test-db-guard.mts";
 assertTestDatabase();
+const target = new URL(process.env.APP_DATABASE_URL?.trim() || process.env.DATABASE_URL!.trim());
+const expectedDatabase = decodeURIComponent(target.pathname.slice(1));
+if (!expectedDatabase.endsWith("_test") || process.env.CSIP_E2E_DISPOSABLE_TARGET !== `${target.host}/${expectedDatabase}`) {
+  throw new Error("Refusing destructive E2E: no explicit authorization for the exact disposable PostgreSQL target.");
+}
 for (const k of ["ANTHROPIC_API_KEY", "TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID"]) delete process.env[k];
 
-const { db, pool } = await import("../src/db").then((m) => m as typeof m & { pool?: { end(): Promise<void> } });
+const { db, pool } = await import("../src/db");
+const identity = await pool.query<{ name: string }>("SELECT current_database() AS name");
+if (identity.rows[0]?.name !== expectedDatabase) {
+  await pool.end();
+  throw new Error("Refusing destructive E2E: connected database name does not match the authorized target.");
+}
 const t = await import("../src/db/schema");
 const { TF_MS } = await import("../src/lib/config");
 const { CLAUDE_MODEL, setClaudeClient } = await import("../src/lib/agents/claude");
@@ -111,7 +122,7 @@ const a = await setup("AAAUSDT");
   const done = await paperOf(a.id);
   check("at the stop it closes with a loss after costs", done.status === "CLOSED" && (done.realizedR as number) < -1 && (done.netPnl as number) < 0, done);
   check("the loss is close to the risk that was planned", Math.abs(done.netPnl as number) < done.equityBefore * 0.006, done.netPnl);
-  check("every state is on record in order", (await path(a.id)) === "CANDIDATE>EVALUATING>APPROVED>WAITING_ENTRY>ACTIVE>CLOSED", await path(a.id));
+  check("every state is on record in order", (await path(a.id)) === "CANDIDATE>EVALUATING>APPROVED>WAITING_ENTRY>ACTIVE>IN_POSITION>CLOSED", await path(a.id));
   price("AAAUSDT", 110);
   await monitorEntryValidity(s);
   check("a closed trade never changes", JSON.stringify(await paperOf(a.id)) === JSON.stringify(done));
@@ -276,7 +287,7 @@ console.log("What the dashboard reads");
   const rows = await rankedSignals({ status: "ALL" });
   const order = rows.map((r) => r.score);
   check("the list is ranked and carries every setup", rows.length >= 9, order);
-  check("rejected setups are never shown as enterable", rows.filter((r) => !["WAITING_ENTRY", "ACTIVE"].includes(r.state)).every((r) => r.validity !== "VALID TO ENTER"), rows.map((r) => [r.state, r.validity]));
+  check("rejected setups are never shown as enterable", rows.filter((r) => !["WAITING_ENTRY", "ACTIVE", "IN_POSITION"].includes(r.state)).every((r) => r.validity !== "VALID TO ENTER"), rows.map((r) => [r.state, r.validity]));
   const d = await dossier(a.id);
   check("a signal's file holds its whole history", Boolean(d && d.events.length === 6 && d.assessments.length === 6 && d.risk && d.paper && d.review), d && Object.keys(d));
   const p = await performance();

@@ -12,7 +12,10 @@ export type ValidationTrade = {
   signalMs: number;
   exitMs?: number;
   r: number;
+  /** Net PnL in account currency, including trading costs, when known. */
   netPnl?: number;
+  /** Risk allocated to this trade as percent of equity at entry (variable sizing). */
+  riskPct?: number;
   regime?: string;
   timeframe?: "1h" | "4h" | "15m" | string;
   direction?: "LONG" | "SHORT" | string;
@@ -42,15 +45,86 @@ export const ACCEPTANCE_TARGETS: ValidationTargets = {
   minProfitableSegmentsOf4: 3,
 };
 
+/** How the percentage drawdown equity curve was built. UNAVAILABLE means it was not fabricated. */
+export type DrawdownMethod = "NET_PNL" | "RISK_SIZED_EQUITY" | "UNAVAILABLE";
+
 export type TradeStats = {
   trades: number;
   netExpectancyR: number;
   totalR: number;
   profitFactor: number | null;
   winRate: number | null;
-  maxDrawdownPct: number;
+  /** Maximum peak-to-trough decline of cumulative R (R units, NEVER a percentage). */
+  maxDrawdownR: number;
+  /** Maximum peak-to-trough decline of the chronological equity curve, percent of peak. Null when no equity basis exists. */
+  maxDrawdownPct: number | null;
+  drawdownMethod: DrawdownMethod;
   bootstrapExpectancyCI95: [number, number] | null;
 };
+
+export type TradeStatsOptions = {
+  seed?: number;
+  bootstrapBlocks?: number;
+  blockSize?: number;
+  /** Starting equity for percent-drawdown reconstruction. Required for NET_PNL, optional for risk sizing. */
+  initialEquity?: number;
+  /** Fallback fraction-of-equity risk per trade (percent, e.g. 1 = 1%) for risk-sized equity curves. */
+  riskPctPerTrade?: number;
+};
+
+const chronology = (a: ValidationTrade, b: ValidationTrade): number =>
+  (a.exitMs ?? a.signalMs) - (b.exitMs ?? b.signalMs) || a.signalMs - b.signalMs || a.id.localeCompare(b.id);
+
+/**
+ * Build a chronological equity curve and return its peak-to-trough drawdown
+ * as percent of the running peak. Two measured bases are supported:
+ *  - NET_PNL: starting equity plus cumulative net PnL (costs already included).
+ *  - RISK_SIZED_EQUITY: each trade risks its own riskPct (or the fallback
+ *    riskPctPerTrade) of current equity, so position size varies with equity
+ *    and with the per-trade risk allocation; equity *= 1 + r * riskFraction.
+ * Returns null when neither basis is available; R units are never relabelled.
+ */
+function equityDrawdownPct(
+  chronological: readonly ValidationTrade[],
+  opts: TradeStatsOptions,
+): { pct: number | null; method: DrawdownMethod } {
+  const hasRiskSizing = chronological.every((t) => finite(t.riskPct) && (t.riskPct as number) > 0)
+    || (finite(opts.riskPctPerTrade) && (opts.riskPctPerTrade as number) > 0);
+  const hasNetPnl = chronologyHasNetPnl(chronological);
+
+  if (hasNetPnl && finite(opts.initialEquity) && (opts.initialEquity as number) > 0) {
+    let equity = opts.initialEquity as number;
+    let peak = equity;
+    let maxDd = 0;
+    for (const t of chronological) {
+      equity += t.netPnl as number;
+      peak = Math.max(peak, equity);
+      if (peak > 0) maxDd = Math.max(maxDd, ((peak - equity) / peak) * 100);
+    }
+    return { pct: Number(clamp(maxDd, 0, 100).toFixed(6)), method: "NET_PNL" };
+  }
+
+  if (hasRiskSizing) {
+    const initial = finite(opts.initialEquity) && (opts.initialEquity as number) > 0 ? (opts.initialEquity as number) : 100;
+    let equity = initial;
+    let peak = equity;
+    let maxDd = 0;
+    for (const t of chronological) {
+      const riskPct = finite(t.riskPct) && (t.riskPct as number) > 0 ? (t.riskPct as number) : (opts.riskPctPerTrade as number);
+      const growth = equity * (1 + t.r * (riskPct / 100));
+      equity = Math.max(0, growth);
+      peak = Math.max(peak, equity);
+      if (peak > 0) maxDd = Math.max(maxDd, ((peak - equity) / peak) * 100);
+    }
+    return { pct: Number(clamp(maxDd, 0, 100).toFixed(6)), method: "RISK_SIZED_EQUITY" };
+  }
+
+  return { pct: null, method: "UNAVAILABLE" };
+}
+
+function chronologyHasNetPnl(rows: readonly ValidationTrade[]): boolean {
+  return rows.length > 0 && rows.every((t) => finite(t.netPnl));
+}
 
 /** Deterministic PRNG (mulberry32) so every report is reproducible. */
 export function seededRandom(seed: number): () => number {
@@ -63,21 +137,29 @@ export function seededRandom(seed: number): () => number {
   };
 }
 
-export function tradeStats(rows: readonly ValidationTrade[], opts: { seed?: number; bootstrapBlocks?: number; blockSize?: number } = {}): TradeStats {
+export function tradeStats(rows: readonly ValidationTrade[], opts: TradeStatsOptions = {}): TradeStats {
   const trades = rows.filter((t) => finite(t.r));
   const n = trades.length;
-  if (!n) return { trades: 0, netExpectancyR: 0, totalR: 0, profitFactor: null, winRate: null, maxDrawdownPct: 0, bootstrapExpectancyCI95: null };
-  const rs = trades.map((t) => t.r);
+  if (!n) {
+    return {
+      trades: 0, netExpectancyR: 0, totalR: 0, profitFactor: null, winRate: null,
+      maxDrawdownR: 0, maxDrawdownPct: null, drawdownMethod: "UNAVAILABLE", bootstrapExpectancyCI95: null,
+    };
+  }
+  // Drawdown is path-dependent, so it must follow realised chronology.
+  const ordered = [...trades].sort(chronology);
+  const rs = ordered.map((t) => t.r);
   const totalR = rs.reduce((a, b) => a + b, 0);
   const wins = rs.filter((r) => r > 0).length;
   const grossProfit = rs.filter((r) => r > 0).reduce((a, b) => a + b, 0);
   const grossLoss = rs.filter((r) => r < 0).reduce((a, b) => a - b, 0);
-  let equity = 0, peak = 0, ddR = 0;
+  let cumulativeR = 0, peakR = 0, ddR = 0;
   for (const r of rs) {
-    equity += r;
-    peak = Math.max(peak, equity);
-    ddR = Math.max(ddR, peak - equity);
+    cumulativeR += r;
+    peakR = Math.max(peakR, cumulativeR);
+    ddR = Math.max(ddR, peakR - cumulativeR);
   }
+  const ddPct = equityDrawdownPct(ordered, opts);
   // Stationary block bootstrap preserves serial dependence between trades.
   const reps = opts.bootstrapBlocks ?? 1000;
   const size = Math.max(1, Math.min(n, opts.blockSize ?? 10));
@@ -99,8 +181,9 @@ export function tradeStats(rows: readonly ValidationTrade[], opts: { seed?: numb
     totalR: Number(totalR.toFixed(6)),
     profitFactor: grossLoss > 0 ? Number((grossProfit / grossLoss).toFixed(4)) : null,
     winRate: Number(((wins / n) * 100).toFixed(2)),
-    // Max drawdown is expressed in R; percentage requires the风险 per trade.
-    maxDrawdownPct: Number(ddR.toFixed(6)),
+    maxDrawdownR: Number(ddR.toFixed(6)),
+    maxDrawdownPct: ddPct.pct,
+    drawdownMethod: ddPct.method,
     bootstrapExpectancyCI95: [Number(ci95[0].toFixed(6)), Number(ci95[1].toFixed(6))],
   };
 }
@@ -205,14 +288,16 @@ export function validateStrategy(args: {
     { name: "Long and short evaluated separately", pass: directions.includes("LONG") && directions.includes("SHORT"), measured: directions, threshold: "LONG, SHORT" },
     { name: "Net profit factor", pass: (oos.profitFactor ?? 0) >= targets.minProfitFactor, measured: oos.profitFactor, threshold: `>= ${targets.minProfitFactor}` },
     { name: "Net expectancy (R/trade)", pass: oos.netExpectancyR >= targets.minExpectancyR, measured: oos.netExpectancyR, threshold: `>= ${targets.minExpectancyR}` },
-    { name: "Maximum drawdown", pass: oos.maxDrawdownPct <= targets.maxDrawdownPct, measured: oos.maxDrawdownPct, threshold: `<= ${targets.maxDrawdownPct}` },
+    { name: "Maximum drawdown (percent of equity)", pass: oos.maxDrawdownPct !== null && oos.maxDrawdownPct <= targets.maxDrawdownPct, measured: oos.maxDrawdownPct, threshold: `<= ${targets.maxDrawdownPct}%` },
     { name: "Bootstrap expectancy lower CI bound > 0", pass: lower > 0, measured: lower, threshold: "> 0" },
     { name: "Profitable OOS segments (of 4)", pass: profitableSegments >= targets.minProfitableSegmentsOf4, measured: profitableSegments, threshold: `>= ${targets.minProfitableSegmentsOf4}` },
   ];
   const insufficient = oos.trades < targets.oosTrades
     || args.forwardPaperTrades.length < targets.forwardPaperTrades
     || args.forwardPaperDays < targets.forwardPaperDays
-    || regimes < 3;
+    || regimes < 3
+    // A percentage gate cannot be judged (or passed) without a percentage basis.
+    || oos.maxDrawdownPct === null;
   const status: ValidationStatus = insufficient
     ? "NOT YET VALIDATED — INSUFFICIENT DATA"
     : checks.every((c) => c.pass) ? "VALIDATED" : "FAILED";
@@ -225,7 +310,7 @@ export function validateStrategy(args: {
     checks,
     limitations: [
       "No historical dataset or forward paper ledger was bundled with the baseline repository; real exchange history is required to populate these inputs.",
-      "Maximum drawdown in tradeStats is reported in R units; percent drawdown requires the configured risk-per-trade and position sizing from the replay equity curve.",
+      "maxDrawdownR is cumulative-R peak-to-trough (R units). maxDrawdownPct is computed only from a chronological equity curve: net PnL with initialEquity (costs included) or per-trade risk sizing (riskPct or riskPctPerTrade); when neither is supplied it is null and the validation gate cannot pass.",
       "Bootstrap intervals assume the supplied trade sequence is representative; they do not correct for regime change or data-snooping.",
     ],
   };

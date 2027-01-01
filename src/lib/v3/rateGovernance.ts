@@ -140,7 +140,7 @@ export class RequestGovernor {
     if (s.inFlight >= this.config.maxInFlight) {
       return { allow: false, reason: `In-flight cap ${this.config.maxInFlight} reached`, retryAtMs: now + 250 };
     }
-    if (s.weightUsed + weight > Math.min(limit, this.config.venueWeightPerMinute)) {
+    if (s.weightUsed + weight > this.config.venueWeightPerMinute || (s.endpointWeight[endpoint] ?? 0) + weight > limit) {
       return { allow: false, reason: "Per-minute weighted budget exhausted", retryAtMs: (minute + 1) * 60_000 };
     }
     return { allow: true, reason: "Allowed" };

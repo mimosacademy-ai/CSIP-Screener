@@ -200,7 +200,7 @@ console.log("Debate and decision");
 
 console.log("States");
 {
-  check("four states are final", TERMINAL.join() === "CLOSED,EXPIRED,INVALIDATED,CANCELLED");
+  check("closed, missed and terminal entry outcomes are final", TERMINAL.join() === "CLOSED,MISSED,EXPIRED,INVALIDATED,CANCELLED");
   check("nothing starts in the middle", LIFECYCLE.every((x) => canMove(null, x) === (x === "CANDIDATE")));
   check("only an approved setup can wait for its entry", LIFECYCLE.filter((x) => canMove(x, "WAITING_ENTRY")).join() === "APPROVED,DATA_UNAVAILABLE");
   check("a rejected setup cannot become active", !canMove("REJECTED", "ACTIVE") && !canMove("REJECTED", "APPROVED") && !canMove("CLOSED", "ACTIVE"));
@@ -213,7 +213,7 @@ console.log("States");
   check("the stop level before the entry invalidates it", statesOf(newTrade(), inval).join() === "INVALIDATED" && inval.r === null, inval);
   const both = run(bar(0, 100, 100.05, 99.95, 100), bar(1, 100, 101.5, 98.5, 100));
   check("a candle with both the stop and a target counts as the stop", both.status === "STOP_LOSS_HIT" && both.ambiguous && (both.r as number) < -1, both);
-  check("a gap can fill and close at once", statesOf(newTrade(), both).join() === "ACTIVE,CLOSED");
+  check("a gap can fill and close at once", statesOf(newTrade(), both).join() === "ACTIVE,IN_POSITION,CLOSED");
   const live = { fresh: true, inZone: true };
   check("the validity labels follow the price", validityOf("WAITING_FOR_ENTRY", live) === "VALID TO ENTER" && validityOf("WAITING_FOR_ENTRY", { ...live, inZone: false }) === "WAITING FOR ENTRY" && validityOf("MISSED_ENTRY", live) === "ENTRY MISSED" && validityOf("TP1_HIT", live) === "ACTIVE" && validityOf("CLOSED_BE", live) === "CLOSED");
   check("an old price is never valid to enter", validityOf("VALID_ENTRY", { fresh: false, inZone: true }) === "NO LIVE DATA");

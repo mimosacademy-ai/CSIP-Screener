@@ -22,6 +22,7 @@ import { OPEN_SIGNAL_STATUSES } from "@/lib/config";
 import { getEffectiveSettings } from "./presets";
 import { isScanRunning, monitorEntryValidity, runV3Scan } from "./v3scanner";
 import { watchScans } from "./watch";
+import { drainableTask } from "./drainableTask";
 
 import { log, recordHealth } from "@/lib/health";
 import { beat, emit, on } from "@/lib/intel/orchestrator";
@@ -31,8 +32,8 @@ import { closeInterrupted } from "@/lib/learning/validate";
 import { tickLab } from "@/lib/lab/sync";
 import { tickOperations } from "@/lib/ops/clock";
 import { tickResearch } from "@/lib/research/runner";
-import { startCandleStream, tickCandleStream } from "@/lib/stream/candleStream";
-import { setUrgentSymbols, startPriceHub, priceHubStats, tickPriceHub } from "@/lib/stream/priceHub";
+import { startCandleStream, stopCandleStream, tickCandleStream } from "@/lib/stream/candleStream";
+import { setUrgentSymbols, startPriceHub, stopPriceHub, priceHubStats, tickPriceHub } from "@/lib/stream/priceHub";
 
 export type ScheduleInfo = {
   now: number;
@@ -63,6 +64,11 @@ export type ScheduleInfo = {
 
 type SchedState = {
   timer?: ReturnType<typeof setInterval>;
+  stopping?: boolean;
+  scanTask?: ReturnType<typeof drainableTask>;
+  monitorTask?: ReturnType<typeof drainableTask>;
+  watchTask?: ReturnType<typeof drainableTask>;
+  startup?: Promise<unknown>;
   startedAt: number;
   lastScanStartedAt: number | null;
   lastScanCompletedAt: number | null;
@@ -162,17 +168,8 @@ async function follow(limit: number) {
   startCandleStream(["BTCUSDT", "ETHUSDT", ...ranked]);
 }
 
-async function loop() {
-  const s = state();
-  // Before the busy check: a scan that hangs is one of the things to notice.
-  void watchScans().catch((err) => log("error", "watch", { error: (err as Error).message }));
-  // Keeps the sockets alive and reconnects them, whether or not anyone has the page open.
-  tickPriceHub();
-  tickCandleStream();
-  // Open signals are followed during a scan too; a scan must not delay a stop.
-  const load = beat(LOOP_MS);
-  void tick(s).catch((err) => log("error", "tick", { error: (err as Error).message }));
-  if (s.busy) return;
+async function loop(s: SchedState, load: ReturnType<typeof beat>) {
+  if (s.stopping || s.busy) return;
   let settings;
   try {
     settings = await loadSettings();
@@ -195,7 +192,7 @@ async function loop() {
   }
 
   const scanDue = s.lastScanStartedAt === null || now >= (s.nextScanAt ?? 0);
-  if (scanDue && !isScanRunning()) {
+  if (!s.stopping && !s.busy && scanDue && !isScanRunning()) {
     s.busy = true;
     s.lastScanStartedAt = now;
     s.nextScanAt = nextAlignedScan(now, settings.scanIntervalSeconds);
@@ -247,23 +244,41 @@ async function tick(s: SchedState) {
 
 export function ensureScheduler() {
   const s = state();
-  if (s.timer || process.env.DISABLE_SCHEDULER === "1") return s;
+  if (s.stopping || s.timer || process.env.DISABLE_SCHEDULER === "1") return s;
   on("SIGNAL_ENDED", reviewEnded);
   on("SIGNAL_REVIEWED", adviseRollback);
+  const scan = s.scanTask = drainableTask();
+  const monitor = s.monitorTask = drainableTask();
+  const watch = s.watchTask = drainableTask();
+  const report = (event: string, err: unknown) => log("error", event, { error: (err as Error).message });
   s.timer = setInterval(() => {
-    void loop();
-  }, LOOP_MS);
-  void closeInterrupted().catch(() => undefined);
-  if (s.nextScanAt === null) s.nextScanAt = Date.now() + 5000;
-  // Start the price hub immediately (it does not wait for the first scan).
-  void (async () => {
+    if (s.stopping) return;
     try {
-      await follow(300);
-    } catch {
-      startPriceHub();
-    }
-  })();
+      tickPriceHub();
+      tickCandleStream();
+      const load = beat(LOOP_MS);
+      // Monitor and watchdog stay independent while the scan is busy.
+      void watch.run(async () => { await watchScans(); }).catch((err) => report("watch", err));
+      void monitor.run(() => tick(s)).catch((err) => report("tick", err));
+      void scan.run(() => loop(s, load)).catch((err) => report("scheduler-loop", err));
+    } catch (err) { report("scheduler-loop", err); }
+  }, LOOP_MS);
+  if (s.nextScanAt === null) s.nextScanAt = Date.now() + 5000;
+  s.startup = Promise.allSettled([
+    closeInterrupted().catch((err) => report("scheduler-recovery", err)),
+    follow(300).catch(() => { if (!s.stopping) startPriceHub(); }),
+  ]);
   return s;
+}
+
+export async function stopScheduler() {
+  const s = state();
+  s.stopping = true;
+  clearInterval(s.timer);
+  s.timer = undefined;
+  await Promise.allSettled([s.startup, s.scanTask?.stop(), s.monitorTask?.stop(), s.watchTask?.stop()]);
+  stopCandleStream();
+  stopPriceHub();
 }
 
 export function schedulerInfo() {

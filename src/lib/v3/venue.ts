@@ -115,7 +115,8 @@ export function checkVenueConsistency(
   const prices: Array<{ value: number; source: string; marketType: MarketType; observationMs: number | null }> = [];
   for (const s of sources) {
     if (s.source.includes("BOOK") || s.source.includes("DEPTH")) {
-      if (finite(s.observationMs) && opts.atMs - s.observationMs! > limits.orderBookMs) alarms.add("STALE_ORDER_BOOK");
+      if (!finite(s.observationMs) || opts.atMs - s.observationMs > limits.orderBookMs) alarms.add("STALE_ORDER_BOOK");
+      else if (s.observationMs > opts.atMs + limits.orderBookMs) alarms.add("CLOCK_SKEW");
       continue;
     }
     if (s.source.includes("FUNDING")) {

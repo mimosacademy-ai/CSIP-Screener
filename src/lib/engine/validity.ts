@@ -6,6 +6,7 @@
 import { TF_MS, type AppSettings, type Direction, type EntryStatus, type Timeframe } from "@/lib/config";
 import { fmtPrice } from "./confluence";
 import { newTrade, roundTripCostPct, stepTrade, stopNow, type TradePlan, type TradeState } from "./trade";
+import { projectSignalState, type SignalState } from "./signalState";
 
 /** The columns of a stored signal that define its trade. */
 export type StoredSignal = {
@@ -84,6 +85,10 @@ export type ValidityEvaluation = {
   /** The stop as it stands: the original one, entry, or the trailing stop. */
   stopNow: number;
   reason: string;
+  /** V3.2 P0-5 canonical lifecycle state. */
+  lifecycleState: SignalState;
+  /** True only for a fresh, valid entry with complete data and no recorded fill. */
+  actionable: boolean;
 };
 
 const REASONS: Record<EntryStatus, string> = {
@@ -113,6 +118,7 @@ export function evaluateEntryValidity(
   livePrice: number | null,
   s: AppSettings,
   now = Date.now(),
+  options: { criticalDataComplete?: boolean } = {},
 ): ValidityEvaluation {
   const plan = planOf(sig, s);
   const prev = stateOf(sig);
@@ -128,6 +134,22 @@ export function evaluateEntryValidity(
   const sign = plan.direction === "LONG" ? 1 : -1;
   const ageMs = Math.max(0, now - plan.confirmedMs);
   const risk = next.fill === null ? 0 : Math.abs(next.fill - plan.stop);
+  // Canonical lifecycle projection. A fill only counts as IN_POSITION when it
+  // is recorded on the stored signal (triggeredAt + entryPrice); a stored
+  // row still waiting for entry becomes ACTIVE (and actionable) only while
+  // fresh data shows price inside the valid entry zone.
+  const criticalComplete = options.criticalDataComplete ?? true;
+  const projection = projectSignalState({
+    entryStatus: status,
+    triggeredAt: sig.triggeredAt,
+    entryPrice: sig.entryPrice,
+    expiresAt: sig.expiresAt,
+    exitAt: sig.exitAt,
+    dataFresh: price !== null,
+    criticalDataComplete: criticalComplete,
+    inEntryZone: inside,
+    nowMs: now,
+  });
   return {
     entryStatus: status,
     next,
@@ -137,12 +159,20 @@ export function evaluateEntryValidity(
     ageMs,
     openR: price !== null && next.phase === "OPEN" && risk > 0 ? (sign * (price - (next.fill as number))) / risk : null,
     stopNow: stopNow(plan, next),
+    lifecycleState: projection.state,
+    actionable: projection.actionable,
     reason:
-      price === null && prev.phase !== "CLOSED"
-        ? "No live price for this pair right now."
-        : status === "WAITING_FOR_ENTRY"
-          ? `Waiting for price to trade between ${fmtPrice(plan.zoneLow)} and ${fmtPrice(plan.zoneHigh)}.`
-          : REASONS[status],
+      projection.state === "EXPIRED"
+        ? REASONS.EXPIRED
+        : !criticalComplete && prev.phase !== "CLOSED"
+          ? "Critical data is missing; the signal is not actionable."
+          : price === null && prev.phase !== "CLOSED"
+            ? "No live price for this pair right now."
+            : status === "WAITING_FOR_ENTRY"
+              ? projection.actionable
+                ? "Fresh price is inside the entry zone."
+                : `Waiting for price to trade between ${fmtPrice(plan.zoneLow)} and ${fmtPrice(plan.zoneHigh)}.`
+              : REASONS[status],
   };
 }
 

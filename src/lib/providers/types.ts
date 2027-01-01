@@ -17,12 +17,16 @@ export type Candle = {
   inProgress?: boolean;
 };
 
+export type QuantityRules = { step: number; min: number; max: number; minNotional?: number };
+
 export type InstrumentInfo = {
   symbol: string; // canonical form, e.g. BTCUSDT
   providerSymbol: string;
   baseCoin: string;
   quoteCoin: string;
   tickSize: number;
+  /** Native market-order lot constraints, absent when not supplied. */
+  quantityRules?: QuantityRules;
   pricePrecision: number;
   status: string;
   listedAt?: number | null;

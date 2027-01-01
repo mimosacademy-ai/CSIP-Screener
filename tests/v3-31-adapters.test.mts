@@ -33,7 +33,7 @@ const bybitBook = {
 // 1. Valid Binance microstructure
 {
   const { fn, calls } = mockTransport((c) => {
-    if (c.path.endsWith("openInterestHist")) return [{ t: NOW - 3_600_000, sumOpenInterest: "1000", sumOpenInterestValue: "50000000" }, { t: NOW - 1000, sumOpenInterest: "1100", sumOpenInterestValue: "55000000" }];
+    if (c.path === "/futures/data/openInterestHist") return [{ symbol: "BTCUSDT", timestamp: NOW - 3_600_000, sumOpenInterest: "1000" }, { symbol: "BTCUSDT", timestamp: NOW - 1000, sumOpenInterest: "1100" }, { symbol: "ETHUSDT", timestamp: NOW - 1000, sumOpenInterest: "1" }];
     if (c.path.endsWith("aggTrades")) return [{ a: 1, p: "50000", q: "3", T: NOW - 2000, m: false }, { a: 2, p: "50000", q: "1", T: NOW - 1000, m: true }];
     if (c.path.endsWith("depth")) return binanceBook;
     if (c.path.endsWith("allForceOrders")) return [{ side: "SELL", origQty: "2", averagePrice: "50000", time: NOW - 1000, status: "FILLED" }];
@@ -124,8 +124,8 @@ const bybitBook = {
   });
   stream.start("BTCUSDT");
   sockets[0].onopen?.();
-  sockets[0].onmessage?.({ data: JSON.stringify({ topic: "allLiquidation.BTCUSDT", data: [{ S: "Sell", v: "1200", p: "50000", T: NOW - 1000 }] }) });
-  t.check("WS liquidation captured", stream.snapshot()?.length === 1);
+  sockets[0].onmessage?.({ data: JSON.stringify({ topic: "allLiquidation.BTCUSDT", data: [{ s: "BTCUSDT", S: "Buy", v: "2", p: "50000", T: NOW - 1000 }] }) });
+  t.check("WS liquidation uses position side and converts base size to USD", stream.snapshot()?.[0].longLiquidationUsd === 100_000);
   sockets[0].onmessage?.({ data: "not-json" });
   t.check("malformed WS frame ignored", stream.snapshot()?.length === 1);
   sockets[0].onclose?.({});
@@ -142,7 +142,7 @@ const bybitBook = {
   let hits = 0;
   globalThis.fetch = (async () => {
     hits++;
-    return new Response(JSON.stringify([{ t: Date.now() - 1000, sumOpenInterest: "42", sumOpenInterestValue: "100" }]), { status: 200, headers: { "x-mbx-used-weight-1m": "2" } });
+    return new Response(JSON.stringify([{ symbol: "BTCUSDT", timestamp: Date.now() - 1000, sumOpenInterest: "42" }]), { status: 200, headers: { "x-mbx-used-weight-1m": "2" } });
   }) as never;
   const a = createBinanceV3Adapter(); // default governed transport
   const oi = await a.getOpenInterestHistory({ symbol: "BTCUSDT" });
@@ -177,3 +177,5 @@ const bybitBook = {
   setGovernedHook(null);
   resetGovernor(); resetLimits();
 }
+
+t.done();

@@ -138,20 +138,21 @@ export function createBinanceV3Adapter(config: V3AdapterConfig = {}) {
       timeoutMs: 12_000, maxAttempts: 3,
     });
 
-  /** Binance USD-M historical OI: /fapi/v1/openInterestHist (weight 1). */
+  /** Binance USD-M historical OI: /futures/data/openInterestHist (weight 1). */
   async function getOpenInterestHistory(args: { symbol: string; limit?: number }): Promise<TimestampedValue[]> {
     const limit = Math.max(1, Math.min(500, Math.floor(args.limit ?? 100)));
     const key = `oi:${args.symbol}:${limit}`;
     const hit = cache.get(key) as OpenInterestResult | undefined;
     if (hit) return hit.rows;
-    const rows = await call<Array<{ t: number; sumOpenInterest: string; sumOpenInterestValue: string }>>(
-      "/fapi/v1/openInterestHist",
+    const rows = await call<Array<{ symbol: string; timestamp: number; sumOpenInterest: string }>>(
+      "/futures/data/openInterestHist",
       { symbol: args.symbol, period: BINANCE_OI_PERIOD["1h"], limit },
       "openInterestHist",
     );
     const received = now();
     const parsed = (Array.isArray(rows) ? rows : [])
-      .map((r) => ({ value: Number(r.sumOpenInterest), timestampMs: Number(r.t) }))
+      .filter((r) => r.symbol === args.symbol)
+      .map((r) => ({ value: Number(r.sumOpenInterest), timestampMs: Number(r.timestamp) }))
       .filter((r) => finite(r.value) && r.value > 0 && finite(r.timestampMs))
       .sort((a, b) => a.timestampMs - b.timestampMs);
     if (parsed.length) checkSkew(parsed.at(-1)!.timestampMs, received);
@@ -325,7 +326,10 @@ export class BybitLiquidationStream {
   }
 
   start(symbol: string): void {
+    if (this.socket || this.reconnectTimer) return;
     this.closed = false;
+    this.buffer = [];
+    this.lastMessageMs = null;
     const socket = this.socketFactory(this.url);
     this.socket = socket;
     socket.onopen = () => {
@@ -336,16 +340,18 @@ export class BybitLiquidationStream {
     socket.onmessage = (event) => {
       try {
         const msg = JSON.parse(String(event.data)) as {
-          topic?: string; data?: Array<{ S?: string; v?: string; p?: string; T?: number }>;
+          topic?: string; data?: Array<{ s?: string; S?: string; v?: string; p?: string; T?: number }>;
         };
         if (msg.topic !== `allLiquidation.${symbol}` || !Array.isArray(msg.data)) return;
-        this.lastMessageMs = this.now();
+        const received = this.now();
         for (const d of msg.data) {
-          const qtyUsd = Number(d.v), px = Number(d.p), ts = Number(d.T);
-          if (!finite(qtyUsd) || qtyUsd <= 0 || !finite(ts)) continue;
-          const long = d.S === "Sell" ? qtyUsd : 0;
-          const short = d.S === "Buy" ? qtyUsd : 0;
-          this.buffer.push({ timestampMs: ts, price: finite(px) && px > 0 ? px : undefined, longLiquidationUsd: long, shortLiquidationUsd: short });
+          const qty = Number(d.v), px = Number(d.p), ts = Number(d.T);
+          const usd = qty * px;
+          if (d.s !== symbol || (d.S !== "Buy" && d.S !== "Sell") || !(qty > 0 && px > 0 && finite(usd))
+            || !finite(ts) || ts <= 0 || ts > received) continue;
+          this.lastMessageMs = received;
+          // Bybit S is the liquidated position side, not the closing order side.
+          this.buffer.push({ timestampMs: ts, price: px, longLiquidationUsd: d.S === "Buy" ? usd : 0, shortLiquidationUsd: d.S === "Sell" ? usd : 0 });
         }
         // Bounded ring buffer; drop oldest observations.
         if (this.buffer.length > 500) this.buffer = this.buffer.slice(-500);
@@ -355,12 +361,13 @@ export class BybitLiquidationStream {
     };
     socket.onerror = () => { /* close event drives reconnect */ };
     socket.onclose = () => {
+      if (this.socket !== socket) return;
       this.socket = null;
       this.connectedAtMs = null;
       if (this.closed) return;
       this.attempts++;
       const backoff = Math.min(60_000, 1000 * 2 ** Math.min(this.attempts, 6)) * (0.8 + Math.random() * 0.4);
-      this.reconnectTimer = setTimeout(() => { if (!this.closed) this.start(symbol); }, backoff);
+      this.reconnectTimer = setTimeout(() => { this.reconnectTimer = null; if (!this.closed) this.start(symbol); }, backoff);
       this.reconnectTimer.unref?.();
     };
   }
@@ -370,13 +377,18 @@ export class BybitLiquidationStream {
     const cutoff = this.now() - maxAgeMs;
     const fresh = this.buffer.filter((r) => r.timestampMs >= cutoff);
     if (fresh.length < this.buffer.length && this.lastMessageMs !== null && this.now() - this.lastMessageMs > maxAgeMs) return null;
-    return fresh;
+    return fresh.length ? fresh : null;
   }
 
   stop(): void {
     this.closed = true;
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
-    this.socket?.close();
+    this.reconnectTimer = null;
+    if (this.socket) {
+      const socket = this.socket;
+      socket.onopen = socket.onmessage = socket.onclose = socket.onerror = null;
+      socket.close();
+    }
     this.socket = null;
     this.connectedAtMs = null;
   }
