@@ -124,7 +124,7 @@ const tick = (): Promise<void> => {
           throw new Error(`Monitor adapter is not implemented for venue ${exchange}`);
         }
         const symbol = (process.env.V3_MONITOR_SYMBOL ?? "BTCUSDT").toUpperCase();
-        const [{ createBinanceV3Adapter, createBybitV3Adapter }, { evaluateVenueHealth }, { governorDiagnostics }] = await Promise.all([
+        const [{ createBinanceV3Adapter, createBybitV3Adapter }, { evaluateVenueHealth, isValidTopOfBook, parseMonitorMaxSpreadPct }, { governorDiagnostics }] = await Promise.all([
           import("../src/lib/providers/v3Exchange"),
           import("../src/lib/v3/venue"),
           import("../src/lib/providers/v3Governor"),
@@ -148,8 +148,10 @@ const tick = (): Promise<void> => {
         const governor = governorDiagnostics().exchanges[exchange as "BINANCE" | "BYBIT"];
         const topBid = book?.bids[0]?.price ?? null;
         const topAsk = book?.asks[0]?.price ?? null;
-        const spreadPct = topBid !== null && topAsk !== null && topBid > 0
+        const validTopOfBook = isValidTopOfBook(topBid, topAsk);
+        const spreadPct = validTopOfBook
           ? ((topAsk - topBid) / ((topAsk + topBid) / 2)) * 100 : null;
+        const maxSpreadPct = parseMonitorMaxSpreadPct(process.env.V3_MONITOR_MAX_SPREAD_PCT);
         const observationTimes = [bookObservedAt, flowObservedAt].filter((v): v is number => typeof v === "number" && Number.isFinite(v));
         const crossSourceSkewMs = observationTimes.length > 1 ? Math.abs(observationTimes[0] - observationTimes[1]) : null;
         const providerUnavailable = !bookTimestamped && !flowFresh;
@@ -161,9 +163,10 @@ const tick = (): Promise<void> => {
           clockSkewMs,
           crossSourceSkewMs,
           spreadPct,
-          maxSpreadPct: Number(process.env.V3_MONITOR_MAX_SPREAD_PCT ?? 1),
+          maxSpreadPct,
           missingFamilies: [
             !bookTimestamped ? "TIMESTAMPED_ORDER_BOOK" : null,
+            !validTopOfBook ? "VALID_ORDER_BOOK" : null,
             !flowFresh ? "FRESH_AGGRESSOR_FLOW" : null,
           ].filter((v): v is string => v !== null),
         });
