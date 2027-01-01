@@ -1,14 +1,14 @@
 # Checkpoint
 
-Updated: 2027-01-01 (third session, P0-A to P0-D)
-Reviewed commit: c53748a2e1a6c4459f70d00371cad6a75386f75c
+Updated: 2027-01-01 (fourth session, SR_REACTION study)
+Reviewed commit: 99b46475582fd6b58d872a474e7d79346351cd4a
 Development branch: `development/v3.2-reliability` (pushed; not merged to `main`, which is production).
 
 **Next action:** decide with the user how to measure the two publication limits (score ceiling, H4 funding charge) in [V3_2_P0_REMEDIATION_REPORT.md](../v3/V3_2_P0_REMEDIATION_REPORT.md): run the V3 approval in shadow on recorded live setups and count which veto stops them, before any threshold is discussed. Waits for the user for hosted staging, Aiven and any push to `main`.
 
 ## Completed and tested
 
-On the reviewed commit, with disposable loopback PostgreSQL 16:
+On c53748a (merged as PR 27), with disposable loopback PostgreSQL 16:
 
 - `npm run test:e2e` exit 0, 78 of 78; `npm run test:e2e:race` exit 0, 7 of 7; `npm run test:e2e:worker-recovery` exit 0, 7 of 7.
 - All 32 commands of `npm test` pass; typecheck, lint and build exit 0.
@@ -21,6 +21,7 @@ On the reviewed commit, with disposable loopback PostgreSQL 16:
 - V3 score ceilings with perfect evidence: TREND 73.5, HIGH_VOL_PANIC 73.1, LOW_VOL_SQUEEZE 70.3, CHOP 66.1, against a threshold of 70.
 - H4 is charged about 1.76% stress funding for its 72-bar maximum hold, so its own targets need a stop of about 5.6%.
 - A proposed learning version can never collect its 100 paper trades: only the active version writes them.
+- H1 without SR_REACTION on history: −0.059R against −0.063R, still a loss; no setting changed (Kajian 10 in `docs/KAJIAN-STRATEGI.md`).
 - Live app, 2027-01-01: no Claude key is configured (0 model calls), all agents run on rules. Lab: 3 studies, 0 passed; no proposals.
 
 ## Reported, not reproduced
