@@ -41,10 +41,15 @@ t.check("same order: Binance VIP3 taker cheaper than public baseline", qBinanceV
 t.check("same order differs by venue", qBinanceVip.fee.ratePct !== qBybit.fee.ratePct);
 t.check("marketable LIMIT classified as TAKER, not maker", classifyOrder({ rawType: "LIMIT", crossesSpread: true }).classification === "MARKETABLE_LIMIT" && isTakerOrder(classifyOrder({ rawType: "LIMIT", crossesSpread: true }).classification));
 t.check("passive LIMIT classified as MAKER and cheaper", qBinanceMaker.classification === "PASSIVE_RESTING_LIMIT" && qBinanceMaker.fee.ratePct < qBinanceVip.fee.ratePct);
-t.check("unknown tier quoted conservatively", feeFor(staleTier.schedule, { exchange: "BINANCE", instrumentId: "BTCUSDT", classification: "TAKER", tierId: "VIP9" }).provenance === "CONSERVATIVE_TAKER");
+t.check("unknown tier quoted conservatively", feeFor(staleTier.schedule, { exchange: "BINANCE", instrumentId: "BTCUSDT", classification: "MARKET", tierId: "VIP9" }).provenance === "CONSERVATIVE_TAKER");
 const publicUnknownTier = feeFor(byb.schedule, { exchange: "BYBIT", instrumentId: "BTCUSDT", classification: "PASSIVE_RESTING_LIMIT" });
 t.check("public baseline without verified account tier uses taker rate conservatively",
   publicUnknownTier.provenance === "CONSERVATIVE_TAKER" && near(publicUnknownTier.ratePct, byb.schedule.defaultTier.takerPct));
+const perQuoteA = provider.load({ exchange: "BYBIT", instrumentId: "BTCUSDT", overrides: { MARKET: 0.09 } });
+const perQuoteB = provider.load({ exchange: "BYBIT", instrumentId: "BTCUSDT", overrides: { MARKET: 0.12 } });
+t.check("fee schedule cache separates distinct per-quote overrides",
+  feeFor(perQuoteA.schedule, { exchange: "BYBIT", instrumentId: "BTCUSDT", classification: "MARKET" }).ratePct === 0.09
+  && feeFor(perQuoteB.schedule, { exchange: "BYBIT", instrumentId: "BTCUSDT", classification: "MARKET" }).ratePct === 0.12);
 
 let rejected = false;
 try { validateFeeConfig({ accountTiers: { BINANCE: { tierId: "X", makerPct: -0.1, takerPct: 0.04 } } }); } catch { rejected = true; }
