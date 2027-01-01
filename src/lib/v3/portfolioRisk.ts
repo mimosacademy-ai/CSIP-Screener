@@ -337,7 +337,10 @@ export function portfolioExposure(
       residuals.set(p.symbol, ret!.slice(0, est.samples).map((v, i) =>
         v - (est.alpha + est.betaBtc * winBtc[i] + est.betaEth * winEth[i])));
     } else if (ret) {
-      warnings.push(`${p.symbol}: insufficient aligned returns for beta estimation (${ret.length} < ${minSamples})`);
+      const aligned = Math.min(ret.length, factors.btc.length, factors.eth.length);
+      warnings.push(aligned < minSamples
+        ? `${p.symbol}: insufficient aligned returns for beta estimation (${aligned} < ${minSamples})`
+        : `${p.symbol}: BTC and ETH returns are too alike over ${aligned} bars to estimate beta`);
     }
     btcBetaExposure += sign * notional * betaBtc;
     ethBetaExposure += sign * notional * betaEth;
