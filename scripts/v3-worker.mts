@@ -139,6 +139,8 @@ const tick = (): Promise<void> => {
         const flow = flowResult.status === "fulfilled" ? flowResult.value : null;
         const flowObservedAt = flow?.length ? flow[flow.length - 1].timestampMs : null;
         const bookObservedAt = book?.observationMs ?? null;
+        const flowFresh = flowObservedAt !== null && nowMs - flowObservedAt <= 60_000;
+        const bookTimestamped = book !== null && bookObservedAt !== null;
         const governor = governorDiagnostics().exchanges[exchange as "BINANCE" | "BYBIT"];
         const topBid = book?.bids[0]?.price ?? null;
         const topAsk = book?.asks[0]?.price ?? null;
@@ -150,12 +152,15 @@ const tick = (): Promise<void> => {
         const health = evaluateVenueHealth(exchange as "BINANCE" | "BYBIT", nowMs, {
           providerUnavailable,
           circuitOpen: governor.circuit === "OPEN",
-          lastSuccessMs: Math.max(book?.meta.receivedAtMs ?? 0, flow ? nowMs : 0) || null,
-          lastBookMs: bookObservedAt,
+          lastSuccessMs: Math.max(book?.meta.receivedAtMs ?? 0, flowFresh ? nowMs : 0) || null,
+          lastBookMs: bookTimestamped ? bookObservedAt : null,
           crossSourceSkewMs,
           spreadPct,
           maxSpreadPct: Number(process.env.V3_MONITOR_MAX_SPREAD_PCT ?? 1),
-          missingFamilies: [!book ? "ORDER_BOOK" : null, !flow ? "AGGRESSOR_FLOW" : null].filter((v): v is string => v !== null),
+          missingFamilies: [
+            !bookTimestamped ? "TIMESTAMPED_ORDER_BOOK" : null,
+            !flowFresh ? "FRESH_AGGRESSOR_FLOW" : null,
+          ].filter((v): v is string => v !== null),
         });
         marketHealth = { ...health, symbol, flowObservedAtMs: flowObservedAt, lastCandleMs: null,
           checks: { orderBook: bookResult.status, aggressorFlow: flowResult.status } };
