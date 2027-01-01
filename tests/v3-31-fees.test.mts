@@ -42,6 +42,9 @@ t.check("same order differs by venue", qBinanceVip.fee.ratePct !== qBybit.fee.ra
 t.check("marketable LIMIT classified as TAKER, not maker", classifyOrder({ rawType: "LIMIT", crossesSpread: true }).classification === "MARKETABLE_LIMIT" && isTakerOrder(classifyOrder({ rawType: "LIMIT", crossesSpread: true }).classification));
 t.check("passive LIMIT classified as MAKER and cheaper", qBinanceMaker.classification === "PASSIVE_RESTING_LIMIT" && qBinanceMaker.fee.ratePct < qBinanceVip.fee.ratePct);
 t.check("unknown tier quoted conservatively", feeFor(staleTier.schedule, { exchange: "BINANCE", instrumentId: "BTCUSDT", classification: "TAKER", tierId: "VIP9" }).provenance === "CONSERVATIVE_TAKER");
+const publicUnknownTier = feeFor(byb.schedule, { exchange: "BYBIT", instrumentId: "BTCUSDT", classification: "PASSIVE_RESTING_LIMIT" });
+t.check("public baseline without verified account tier uses taker rate conservatively",
+  publicUnknownTier.provenance === "CONSERVATIVE_TAKER" && near(publicUnknownTier.ratePct, byb.schedule.defaultTier.takerPct));
 
 let rejected = false;
 try { validateFeeConfig({ accountTiers: { BINANCE: { tierId: "X", makerPct: -0.1, takerPct: 0.04 } } }); } catch { rejected = true; }
