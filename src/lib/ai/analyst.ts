@@ -35,6 +35,9 @@ export type AiConfig = {
   enabled: boolean;
   disabledByEnv: boolean;
   model: string;
+  provider: AiProvider;
+  baseUrl: string;
+  apiKey: string;
   maxOutputTokens: number;
   timeoutMs: number;
   maxToolRoundTrips: number;
@@ -45,10 +48,14 @@ export type AiConfig = {
 };
 
 export function aiConfig(): AiConfig {
+  const provider = aiProviderConfig();
   return {
     disabledByEnv: process.env.AI_ANALYST_DISABLED === "1",
-    enabled: (process.env.OPENAI_API_KEY ?? "") !== "" && process.env.AI_ANALYST_DISABLED !== "1",
-    model: process.env.OPENAI_MODEL ?? "gpt-4o-mini",
+    enabled: provider.apiKey !== "" && process.env.AI_ANALYST_DISABLED !== "1",
+    model: provider.model,
+    provider: provider.provider,
+    baseUrl: provider.baseUrl,
+    apiKey: provider.apiKey,
     maxOutputTokens: Number(process.env.AI_MAX_OUTPUT_TOKENS ?? 900),
     timeoutMs: Number(process.env.AI_TIMEOUT_MS ?? 45_000),
     maxToolRoundTrips: Number(process.env.AI_MAX_TOOL_ROUNDS ?? 4),
@@ -109,7 +116,7 @@ type OpenAiResponse = {
 
 /** `mayUseTools` is false for the last round, which has to end in text. */
 async function callOpenAi(cfg: AiConfig, messages: ChatMessage[], mayUseTools: boolean): Promise<OpenAiResponse> {
-  const key = process.env.OPENAI_API_KEY;
+  const key = cfg.apiKey;
   if (!key) throw new Error("OPENAI_API_KEY is not configured");
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), cfg.timeoutMs);

@@ -56,4 +56,9 @@ try { validateFeeConfig({ accountTiers: { BINANCE: { tierId: "X", makerPct: -0.1
 t.check("negative fee rates rejected", rejected);
 
 provider.invalidate("BINANCE");
-t.check("invalidate clears venue cache only", provider.stats.size < 5);
+t.check("invalidate clears only Binance cache entries", provider.stats.size === 5);
+const reloadedBinance = provider.load({ exchange: "BINANCE", accountTierId: "VIP3" });
+t.check("invalidated Binance schedule reloads without disturbing Bybit override entries",
+  reloadedBinance.origin === "CONFIGURED_ACCOUNT_TIER"
+  && feeFor(perQuoteA.schedule, { exchange: "BYBIT", instrumentId: "BTCUSDT", classification: "MARKET" }).ratePct === 0.09
+  && feeFor(perQuoteB.schedule, { exchange: "BYBIT", instrumentId: "BTCUSDT", classification: "MARKET" }).ratePct === 0.12);
