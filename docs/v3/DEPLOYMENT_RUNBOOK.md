@@ -7,7 +7,9 @@
 1. Obtain explicit authorisation and a dedicated always-on hosting account/plan (Render Free sleeps after 15 minutes and its free database expires after 30 days — it cannot guarantee 24/7 scanning).
 2. Provision a **new** database. Before any migration or write, prove its identity from non-secret metadata: project identifier, hostname and database name. Never print credentials or connection strings. Do not target `mimos-chief-of-staff` or `emdvvvwnhnjmdwiylwkd`.
 3. Confirm `tests/test-db-guard.mts`: ordinary databases must end in `_test`; Supabase requires `ALLOW_TEST_DB_NAME=1` plus an exact `SUPABASE_TEST_PROJECT_REF` match on host/pooler username.
-4. Supply real venue fee schedules, account tiers and microstructure adapter implementations before trusting V3 scores in a live paper account.
+4. Apply the additive migration `drizzle/0001_v3_venue_pin_and_kill_switch.sql` to the verified dedicated database (all new columns nullable; no existing rows rewritten).
+5. Supply explicit operator account tiers via `V3_FEE_TIERS_JSON` and enable `V3_GOVERNOR_ENABLED=1` after reviewing budgets; otherwise public baseline/conservative fee fallbacks and ungoverned legacy HTTP apply.
+6. Verify real Binance USD-M and Bybit linear public feeds in staging before trusting V3 scores in a live paper account.
 
 ## 2. Configuration to review
 
@@ -39,7 +41,8 @@ Web/API: `npm start` with `DISABLE_SCHEDULER=1` when dedicated scanner workers r
 
 - Exactly one `scanner` role may run at a time; the existing scheduler's run lock prevents overlapping full scans.
 - `monitor` and `maintenance` roles are idempotent and may be restarted freely.
-- Kill-switch state must be durable across restarts: use a shared transactional store for multi-replica deployments (local `FileKillSwitchStore` is single-host only).
+- `scripts/v3-worker.mts` acquires a per-role PostgreSQL advisory lock on a dedicated client; a second worker of the same role fails startup (`/ready` never becomes 200). Do not disable this lock.
+- Kill-switch state must use `PostgresKillSwitchStore` backed by `v3_kill_switch_state` (atomic activation, CAS reset, fail-closed `loadStrict()`); local `FileKillSwitchStore` is single-host only and must not be used with multiple replicas. New entries fail closed when kill-switch state is unknown; protective exits and monitoring remain available.
 - Graceful shutdown window is 8 seconds; orchestrator should wait for `/ready` to return 200 before routing traffic.
 
 ## 5. Monitoring and alerts
@@ -48,4 +51,4 @@ Alert on: `/api/health` and worker `/ready` failures, missing heartbeats, `PROVI
 
 ## 6. Rollback
 
-Rollback is a redeploy of the previous commit on the isolated branch/environment; no schema changes were introduced by V3, so no database rollback is required. Preserve kill-switch state and do not auto-reset it during rollback. If a bad setting is suspected, revert V3 candidates to legacy `decideRisk` / `engine/replay.ts` paths, which remain intact.
+Rollback is a redeploy of the previous commit on the isolated branch/environment. V3.1 introduced additive nullable venue-pin columns and the `v3_kill_switch_state` table; leave them in place during rollback (no destructive DROP), preserve kill-switch state and do not auto-reset it. Preserve kill-switch state and do not auto-reset it during rollback. If a bad setting is suspected, revert V3 candidates to legacy `decideRisk` / `engine/replay.ts` paths, which remain intact.

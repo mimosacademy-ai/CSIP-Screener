@@ -155,6 +155,13 @@ export class RequestGovernor {
     if (s.circuit === "HALF_OPEN") s.probeInFlight = true;
   }
 
+  /** Release an in-flight slot without recording a failure (used between bounded transient retries). */
+  releaseInFlight(exchange: ExchangeId): void {
+    const s = this.state(exchange);
+    s.inFlight = Math.max(0, s.inFlight - 1);
+    if (s.circuit === "HALF_OPEN") s.probeInFlight = false;
+  }
+
   /** Record the outcome and update circuit/health state. */
   complete(
     exchange: ExchangeId,

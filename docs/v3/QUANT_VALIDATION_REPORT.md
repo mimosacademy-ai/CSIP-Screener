@@ -10,11 +10,12 @@ This report separates engineering correctness from quantitative trading evidence
 |---|---|---|
 | Baseline automated unit/integration test suites | Yes (offline) | 15 scripts, all passed |
 | V3 automated unit/offline integration/regression suites | Yes (deterministic fixtures) | 182 assertions, all passed |
+| V3.1 adapter/governor/fee/PGLite/replay suites | Yes (mocked feeds, real PGLite engine) | 72 assertions, all passed |
 | Historical OOS trade results from real candles | **No** | 0 |
 | Forward paper trades | **No** | 0 |
 | Forward paper observation days | **No** | 0 |
 | Distinct regimes in real OOS data | **No** | 0 |
-| Real venue fee tiers / order-book depth / funding history | **No** | 0 |
+| Real venue fee tiers / order-book depth / funding history | **No** (operator tier config supported; live egress blocked) | 0 |
 
 The deterministic synthetic trade sequence in `tests/v3-integration.test.mts` validates the *statistical machinery* (bootstrap CI, folds, ablation, subgrouping, insufficient-data gate) and is explicitly excluded from performance reporting.
 
@@ -43,15 +44,15 @@ The deterministic synthetic trade sequence in `tests/v3-integration.test.mts` va
 
 ## 4. Cost assumptions used by the implemented machinery (not calibrated)
 
-- Fee schedule: fallback 0.02% maker / 0.06% taker when no venue tier is supplied (`fees.ts:fallbackSchedule`).
+- Fee schedules (`venueFees.ts`): explicit operator-configured account tiers (`CONFIGURED_ACCOUNT_TIER`), documented public baselines with effective dates (`PUBLIC_SCHEDULE`), or conservative 0.10% taker fallback (`CONSERVATIVE_FALLBACK`) when venue/tier is unknown. `fees.ts:fallbackSchedule` (0.02% maker / 0.06% taker) remains for direct legacy callers.
 - Dynamic slippage: spread capture, square-root impact (`impactCoefficient 0.25`), adverse selection (`0.02`), stop gap (`0.03% + 0.06% × volatility`), capped at 2% per leg (`executionV3.ts:DEFAULT_EXECUTION_MODEL`).
 - Funding: venue 8-hour schedules with ACTUAL first window and 95th-percentile adverse stress fallback (minimum 0.05% per 8h) for later windows (`fundingV3.ts`).
 - Blended R:R: default scenario weights and `[0.5, 0.25, 0.25]` exit fractions (`blendedRR.ts`). These are starting assumptions, **not** calibrated probabilities.
 
 ## 5. Distinction of readiness dimensions
 
-- **Code correctness:** TypeScript compiles, lints and passes 182 V3 assertions plus all baseline suites.
-- **Simulation correctness:** deterministic event ordering, no look-ahead filtering, shared approval gates and cost decomposition are implemented and unit-tested; real-data reconciliation is pending.
+- **Code correctness:** TypeScript compiles, lints and passes 182 V3 assertions plus 68 V3.1 assertions and all baseline suites.
+- **Simulation correctness:** deterministic multi-position event ordering, no look-ahead filtering, shared approval gates, DB-level venue pin preservation and real-adapter-driven cost decomposition are implemented and unit-tested; real-data reconciliation is pending.
 - **Historical statistical evidence:** none.
 - **Forward paper evidence:** none.
 - **Operational readiness:** partial — worker blueprint and health/alarm primitives exist, but always-on infrastructure is not deployed.

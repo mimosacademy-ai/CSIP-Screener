@@ -1,98 +1,192 @@
 /**
- * V3 always-on worker supervisor (reviewed configuration; NOT deployed here).
+ * V3.1 worker operational supervisor (reviewed configuration; NOT deployed here).
  *
- * Roles, selected by V3_WORKER_ROLE:
+ * Roles selected by V3_WORKER_ROLE:
  *   scanner      — starts the existing authoritative scheduler (ensureScheduler)
  *   maintenance  — runs idempotent operations clock ticks (workOnce)
  *   monitor      — emits health/heartbeat and evaluates venue health alarms
  *
- * Graceful shutdown on SIGTERM/SIGINT, bounded heartbeat interval, readiness
- * and liveness endpoints bound to 0.0.0.0 for container orchestrators.
- * No exchange orders and no production database writes are initiated by this
- * script beyond the existing application's read/write paths.
+ * Startup validates env/role/DB identity, acquires a per-role PostgreSQL
+ * advisory lock (duplicate-job prevention), enforces single-flight ticks,
+ * exposes /health (liveness), /ready (readiness) and /diagnostics (secret-free
+ * governor metrics), bounds memory and HTTP load, and closes DB connections on
+ * graceful SIGTERM/SIGINT shutdown. No exchange orders are sent.
  */
-import { createServer } from "node:http";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import "dotenv/config";
+import { createHash } from "node:crypto";
 
+const ROLES = new Set(["scanner", "maintenance", "monitor"]);
 const ROLE = (process.env.V3_WORKER_ROLE ?? "scanner").toLowerCase();
 const PORT = Number.parseInt(process.env.V3_WORKER_PORT ?? "3100", 10);
 const HEARTBEAT_MS = Math.max(1000, Number.parseInt(process.env.V3_HEARTBEAT_MS ?? "15000", 10));
 const SHUTDOWN_GRACE_MS = 8000;
+const MAX_LOG_ERRORS = 25;
+const MAX_HTTP_CONCURRENT = 32;
+const MAX_DIAGNOSTICS_REQUESTS_PER_MINUTE = 30;
 
 let stopping = false;
 let ready = false;
+let dbConnected = false;
+let leaseHeld = false;
+let tickInFlight: Promise<void> | null = null;
 let lastTickMs: number | null = null;
 let ticks = 0;
 let errors = 0;
+const recentErrors: Array<{ at: string; error: string }> = [];
 let lastError: string | null = null;
+let httpInFlight = 0;
+let diagnosticsWindowStart = Date.now();
+let diagnosticsRequests = 0;
+let tickTimer: ReturnType<typeof setInterval> | null = null;
 
 const log = (event: string, data: Record<string, unknown> = {}) =>
   console.log(JSON.stringify({ at: new Date().toISOString(), level: "info", event, role: ROLE, ...data }));
 
-const tick = async () => {
-  if (stopping) return;
-  try {
-    if (ROLE === "maintenance") {
-      const { DEFAULT_SETTINGS } = await import("../src/lib/config");
-      const { workOnce } = await import("../src/lib/ops/clock");
-      await workOnce(DEFAULT_SETTINGS);
-    } else if (ROLE === "monitor") {
-      const { evaluateVenueHealth } = await import("../src/lib/v3/venue");
-      const health = evaluateVenueHealth(process.env.V3_PRIMARY_VENUE ?? "BINANCE", Date.now(), {
-        lastCandleMs: lastTickMs,
-      });
-      if (health.alarms.length) log("venue-alarms", { alarms: health.alarms, status: health.status });
-    }
-    lastTickMs = Date.now();
-    ticks++;
-    log("heartbeat", { ticks, errors, lastTickMs });
-  } catch (err) {
-    errors++;
-    lastError = (err as Error).message.slice(0, 300);
-    console.error(JSON.stringify({ at: new Date().toISOString(), level: "error", event: "worker-tick-failed", role: ROLE, error: lastError }));
+function validateStartup(): void {
+  if (!ROLES.has(ROLE)) throw new Error(`Invalid V3_WORKER_ROLE: ${ROLE}`);
+  if (!Number.isInteger(PORT) || PORT < 1 || PORT > 65535) throw new Error(`Invalid V3_WORKER_PORT: ${PORT}`);
+  if ((ROLE === "scanner" || ROLE === "maintenance") && process.env.DISABLE_SCHEDULER === "1" && ROLE === "scanner") {
+    log("scheduler-disabled", { detail: "DISABLE_SCHEDULER=1; scanner role is passive" });
   }
+}
+
+const PROTECTED_DB_MARKERS = ["emdvvvwnhnjmdwiylwkd", "mimos-chief-of-staff", "supabase"];
+
+/** Verify database identity and acquire an exclusive per-role advisory lock. */
+async function acquireLease(): Promise<void> {
+  const g = globalThis as typeof globalThis & { __v3WorkerLeaseRole?: string };
+  if (g.__v3WorkerLeaseRole) throw new Error(`Duplicate worker in process: lease already held by ${g.__v3WorkerLeaseRole}`);
+  if (!process.env.DATABASE_URL) throw new Error("DATABASE_URL is required for worker startup");
+  const { pool } = await import("../src/db/index");
+  const client = await pool.connect();
+  try {
+    const id = await client.query<{ database: string; user: string }>("SELECT current_database() AS database, current_user AS user");
+    const identity = `${id.rows[0]?.database ?? ""} ${id.rows[0]?.user ?? ""}`.toLowerCase();
+    if (PROTECTED_DB_MARKERS.some((m) => identity.includes(m))) throw new Error("Refusing protected database project");
+    const lockKey = Number.parseInt(createHash("sha256").update(`v3-worker:${ROLE}`).digest("hex").slice(0, 8), 16);
+    const lock = await client.query<{ acquired: boolean }>("SELECT pg_try_advisory_lock($1) AS acquired", [lockKey]);
+    if (!lock.rows[0]?.acquired) throw new Error(`Duplicate ${ROLE} worker already holds the advisory lease`);
+    g.__v3WorkerLeaseRole = ROLE;
+    dbConnected = true;
+    leaseHeld = true;
+    log("lease-acquired", { database: id.rows[0]?.database, role: ROLE });
+  } finally {
+    // Advisory session lock persists on this dedicated client until shutdown.
+    if (!leaseHeld) client.release();
+    else (globalThis as typeof globalThis & { __v3WorkerClient?: unknown }).__v3WorkerClient = client;
+  }
+}
+
+function releaseLease(): void {
+  const client = (globalThis as typeof globalThis & { __v3WorkerClient?: { query(s: string): Promise<unknown>; release(): void } }).__v3WorkerClient;
+  if (client) {
+    void client.query("SELECT pg_advisory_unlock_all()").catch(() => {}).finally(() => client.release());
+    delete (globalThis as typeof globalThis & { __v3WorkerClient?: unknown }).__v3WorkerClient;
+  }
+  delete (globalThis as typeof globalThis & { __v3WorkerLeaseRole?: string }).__v3WorkerLeaseRole;
+  leaseHeld = false;
+}
+
+/** Single-flight bounded heartbeat tick. */
+const tick = (): Promise<void> => {
+  if (stopping || tickInFlight) return tickInFlight ?? Promise.resolve();
+  tickInFlight = (async () => {
+    try {
+      if (ROLE === "maintenance") {
+        const { DEFAULT_SETTINGS } = await import("../src/lib/config");
+        const { workOnce } = await import("../src/lib/ops/clock");
+        await workOnce(DEFAULT_SETTINGS);
+      } else if (ROLE === "monitor") {
+        const { evaluateVenueHealth } = await import("../src/lib/v3/venue");
+        const health = evaluateVenueHealth(process.env.V3_PRIMARY_VENUE ?? "BINANCE", Date.now(), { lastCandleMs: lastTickMs });
+        if (health.alarms.length) log("venue-alarms", { alarms: health.alarms, status: health.status });
+      }
+      lastTickMs = Date.now();
+      ticks++;
+      log("heartbeat", { ticks, errors, lastTickMs });
+    } catch (err) {
+      errors++;
+      lastError = (err as Error).message.slice(0, 300);
+      recentErrors.push({ at: new Date().toISOString(), error: lastError });
+      if (recentErrors.length > MAX_LOG_ERRORS) recentErrors.shift();
+      console.error(JSON.stringify({ at: new Date().toISOString(), level: "error", event: "worker-tick-failed", role: ROLE, error: lastError }));
+    }
+  })().finally(() => { tickInFlight = null; });
+  return tickInFlight;
 };
 
-const http = createServer((req, res) => {
+function send(res: ServerResponse, status: number, body: Record<string, unknown>): void {
+  res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" });
+  res.end(JSON.stringify(body));
+}
+
+const http = createServer(async (req: IncomingMessage, res: ServerResponse) => {
+  if (httpInFlight >= MAX_HTTP_CONCURRENT) return send(res, 503, { status: "UNAVAILABLE", reason: "HTTP concurrency cap" });
+  httpInFlight++;
+  let released = false;
+  const release = () => { if (!released) { released = true; httpInFlight--; } };
+  res.on("finish", release);
+  res.on("close", release);
   const path = (req.url ?? "/").split("?")[0];
   const alive = !stopping;
-  const ok = path === "/health" ? alive : path === "/ready" ? alive && ready : false;
-  res.writeHead(ok ? 200 : 503, { "content-type": "application/json" });
-  res.end(JSON.stringify({
-    status: ok ? "OK" : "UNAVAILABLE",
-    role: ROLE,
-    ready,
-    ticks,
-    errors,
-    lastTickMs,
-    lastError,
-  }));
+  if (path === "/health") return send(res, alive ? 200 : 503, { status: alive ? "OK" : "UNAVAILABLE", role: ROLE, ticks, errors, leaseHeld });
+  if (path === "/ready") {
+    const ok = alive && ready && leaseHeld && dbConnected;
+    return send(res, ok ? 200 : 503, { status: ok ? "OK" : "UNAVAILABLE", role: ROLE, ready, leaseHeld, dbConnected, lastTickMs, lastError });
+  }
+  if (path === "/diagnostics") {
+    const now = Date.now();
+    if (now - diagnosticsWindowStart > 60_000) { diagnosticsWindowStart = now; diagnosticsRequests = 0; }
+    if (++diagnosticsRequests > MAX_DIAGNOSTICS_REQUESTS_PER_MINUTE) return send(res, 429, { status: "RATE_LIMITED" });
+    // Secret-free governance diagnostics only: no DATABASE_URL, tokens or headers.
+    try {
+      const { governorDiagnostics } = await import("../src/lib/providers/v3Governor");
+      return send(res, 200, { role: ROLE, ticks, errors, recentErrors, governance: governorDiagnostics() });
+    } catch (err) { return send(res, 503, { status: "UNAVAILABLE", error: (err as Error).message }); }
+  }
+  return send(res, 404, { status: "NOT_FOUND" });
 });
 
 async function shutdown(signal: string) {
   if (stopping) return;
   stopping = true;
+  if (tickTimer) clearInterval(tickTimer);
   log("shutdown-started", { signal, ticks, errors });
   const timer = setTimeout(() => process.exit(0), SHUTDOWN_GRACE_MS);
   timer.unref();
-  http.close(() => { clearTimeout(timer); process.exit(0); });
+  http.close(async () => {
+    releaseLease();
+    try {
+      if (dbConnected) {
+        const { pool } = await import("../src/db/index");
+        await pool.end();
+      }
+    } catch (err) { console.error("db close failed:", (err as Error).message); }
+    clearTimeout(timer);
+    process.exit(0);
+  });
 }
 
 process.on("SIGTERM", () => void shutdown("SIGTERM"));
 process.on("SIGINT", () => void shutdown("SIGINT"));
 
-http.listen(PORT, "0.0.0.0", async () => {
-  log("worker-started", { port: PORT, heartbeatMs: HEARTBEAT_MS });
-  if (ROLE === "scanner") {
-    if (process.env.DISABLE_SCHEDULER === "1") {
-      log("scheduler-disabled", { detail: "DISABLE_SCHEDULER=1; scanner role is passive" });
-    } else {
+try {
+  validateStartup();
+  await acquireLease();
+  http.listen(PORT, "0.0.0.0", async () => {
+    log("worker-started", { port: PORT, heartbeatMs: HEARTBEAT_MS });
+    if (ROLE === "scanner" && process.env.DISABLE_SCHEDULER !== "1") {
       const { ensureScheduler } = await import("../src/lib/engine/scheduler");
       ensureScheduler();
       log("scheduler-enabled");
     }
-  }
-  ready = true;
-  await tick();
-  setInterval(() => void tick(), HEARTBEAT_MS);
-});
+    await tick();
+    ready = true;
+    tickTimer = setInterval(() => void tick(), HEARTBEAT_MS);
+  });
+} catch (err) {
+  console.error(JSON.stringify({ at: new Date().toISOString(), level: "error", event: "startup-failed", role: ROLE, error: (err as Error).message }));
+  releaseLease();
+  process.exit(1);
+}
