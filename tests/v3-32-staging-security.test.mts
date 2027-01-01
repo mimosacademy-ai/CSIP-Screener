@@ -114,6 +114,41 @@ test("full rebuild denies Data API roles but preserves direct owner operations a
   });
 });
 
+test("objects created after the rebuild are closed to the Data API roles without an explicit revoke", async () => {
+  await withDb(async (db, run) => {
+    await rebuildStaging(run);
+    const create = "CREATE TABLE public.future_t(id int); CREATE SEQUENCE public.future_s; CREATE FUNCTION public.future_f() RETURNS int LANGUAGE sql AS 'SELECT 1';";
+    const denied = async () => {
+      for (const role of ["anon", "authenticated", "service_role", "authenticator"]) {
+        await db.exec(`SET ROLE ${role}`);
+        for (const sql of ["SELECT * FROM public.future_t", "INSERT INTO public.future_t VALUES (1)", "SELECT nextval('public.future_s')", "SELECT public.future_f()"]) {
+          await assert.rejects(db.query(sql), { code: "42501" }, `${role}: ${sql}`);
+        }
+        await db.exec("RESET ROLE");
+      }
+    };
+    await db.exec(create);
+    await denied();
+    // The two layers hold on their own. First the object grants, with the schema opened again:
+    await db.exec("GRANT USAGE ON SCHEMA public TO PUBLIC");
+    await denied();
+    // then the schema, for objects that another administrator creates with open defaults.
+    await db.exec(`REVOKE USAGE ON SCHEMA public FROM PUBLIC; DROP TABLE public.future_t; DROP SEQUENCE public.future_s; DROP FUNCTION public.future_f();
+      CREATE ROLE other_admin; GRANT USAGE, CREATE ON SCHEMA public TO other_admin;
+      ALTER DEFAULT PRIVILEGES FOR ROLE other_admin IN SCHEMA public GRANT ALL ON TABLES TO anon, authenticated, service_role, authenticator;
+      SET ROLE other_admin; ${create} RESET ROLE;`);
+    await denied();
+  });
+});
+
+test("an API role that can act as the owner fails the rebuild", async () => {
+  await withDb(async (db, run) => {
+    await db.exec("GRANT postgres TO authenticated");
+    await assert.rejects(rebuildStaging(run), /private_access_ready/);
+    assert.deepEqual((await db.query("SELECT to_regclass('public.signals') AS app_table")).rows, [{ app_table: null }]);
+  });
+});
+
 test("a mismatched database identity is refused before any schema changes", async () => {
   const queries: string[] = [];
   await assert.rejects(rebuildStaging(async (sql) => {

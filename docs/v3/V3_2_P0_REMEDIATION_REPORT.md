@@ -51,9 +51,61 @@ The final `npm test` run was executed after all runtime, test, package, migratio
 
 ## Remaining blockers before staging acceptance
 
+Items 1, 2 and 4 (monitor role) are closed locally; see the update below.
+
 1. Provision an authorized disposable local/loopback PostgreSQL `_test` database and a separate empty `_race_test` database; run the updated E2E and multi-session race/rollback suite.
 2. Resolve positive H1/H4 E2E evidence fixtures without weakening the 70 threshold or fabricating live evidence. Use recorded, provenanced observations or a dedicated deterministic evidence seam.
 3. Run the ordered baseline → `0001` → `0002` → verification rebuild on the authorized Supabase staging project only, then verify catalog grants and actual Data API denial.
 4. Test real worker process kill/restart, lease loss, duplicate-worker prevention, and persistent kill-switch behavior against PostgreSQL.
 5. Measure live paper-only approval/rejection distributions and full scanner/replay parity from identical recorded observations.
 6. Verify hosted TLS/network reachability and Render dashboard command overrides outside the repository.
+
+## Update 2027-01-01: local P0 evidence
+
+PostgreSQL 16, disposable loopback databases. Market data in these tests is synthetic
+or labelled as such; none of it says anything about profitability.
+
+| Check | Command | Result |
+| --- | --- | --- |
+| H1/H4 publication to closed paper trade, reviews, versions, backup, reconnection | `npm run test:e2e` | PASS, 78 of 78 |
+| Multi-session race and rollback | `npm run test:e2e:race` | PASS, 7 of 7 |
+| Monitor worker: lease, duplicate, SIGKILL and restart, lease loss, kill switch across restarts, clean stop | `npm run test:e2e:worker-recovery` | PASS, 7 of 7 |
+| Adapter and replay give the same status, score, vetoes and missing inputs over 13 observation envelopes | `npm run test:v3-32` | PASS |
+| Rebuild closes current and future objects to the Data API roles | `npm run test:v3-32-staging-security` | PASS, 9 of 9 |
+| The same rebuild by a non-superuser owner, with open defaults of a second administrator | scratch script, real PostgreSQL | PASS |
+
+The E2E replaces the structure readings of the entry candle and uses wide synthetic
+targets, because generated candles alone do not reach the 70 threshold. Score, costs,
+risk, kill switch and database writes are the production code.
+
+NOT TESTED: full scanner-process parity on recorded live observations, scanner and
+maintenance worker recovery, hosted staging (needs authorization), and whether Supabase
+lets `postgres` revoke every grant on `public`. If it does not, verification fails and
+the rebuild rolls back.
+
+### Defect fixed: ATR rank read in the wrong unit
+
+`features.atrRank` is a fraction from 0 to 1. V3 compared it with 20 and 90. Every setup
+therefore counted as abnormal volatility (-0.15 instead of +0.25) and as a low-volatility
+squeeze, and `HIGH_VOL_PANIC` could not be reached through ATR. Test fixtures used 50, which
+hid it. The conversion is now made once, in `productionApproval.ts`. Thresholds and weights
+are unchanged. `main` does not contain this code.
+
+### Open findings, not changed: V3 may publish almost nothing
+
+These need a decision backed by recorded data, so nothing was tuned.
+
+1. **Score ceiling.** The order book family always contributes 0 and volatility at most
+   0.25, while their weights stay in the denominator. With every other family at its
+   maximum the score is at most 73.5 in TREND, 73.1 in HIGH_VOL_PANIC, 70.3 in
+   LOW_VOL_SQUEEZE and 66.1 in CHOP. The threshold is 70, so CHOP can never pass and the
+   others only with near-perfect evidence.
+2. **Funding for the whole maximum hold.** All settlements after the first are charged at
+   the 0.05% stress rate for `maxHoldBars` (72): about 1.76% of notional on H4 and 0.41%
+   on H1. With estimated fees and slippage of 0.085% a side, the swing preset's own ladder
+   (1.5/3/4.5R, floor 2.5) then needs a stop of about 5.6% or wider and the intraday one
+   (1/2/3R, floor 2) about 3.7%.
+3. **Learning versions cannot collect evidence.** A proposed version needs 100 closed paper
+   trades of its own, but the scanner writes paper trades only for the active version
+   (`v3scanner.ts`). The gate is right; the path that feeds it is missing. The lab's shadow
+   configurations do not have this problem.

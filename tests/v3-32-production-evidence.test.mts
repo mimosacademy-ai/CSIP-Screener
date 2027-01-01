@@ -15,7 +15,7 @@ const facts = {
   leg: {
     close: 50000, ema: { side: 1 }, smc: { trendAgrees: true, choch: true },
     macd: { agrees: true, expanding: true }, asi: { agrees: true, rising: true },
-    features: { swing: "HH_HL", rangePos: 0.2, emaStack: 1, slopeAtr: 2, rsi: 70, atrRank: 50, volumeBalance: 1 },
+    features: { swing: "HH_HL", rangePos: 0.2, emaStack: 1, slopeAtr: 2, rsi: 70, atrRank: 0.5, volumeBalance: 1 },
   } as ProductionApprovalFacts["leg"],
   flow: {
     exchange: "BINANCE", symbol: "BTCUSDT", instrument: "USDT_PERPETUAL", bid: 49999, ask: 50001,

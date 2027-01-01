@@ -3,6 +3,7 @@
  * Covers P0.1 drawdown units, P0.2 fail-closed portfolio risk, P0.3 independence
  * scoring and P0.4 unified approval in the production workflow.
  */
+import { featureSeries } from "../src/lib/indicators/features";
 import "./env.mts";
 import { suite, near } from "./v3-helpers.mts";
 import { makeLiveCostQuote } from "../src/lib/engine/liveCosting";
@@ -192,7 +193,7 @@ async function makeFacts(): Promise<ProductionApprovalFacts> {
     asi: { value: 1, average: 0.5, agrees: true, rising: true },
     features: {
       ema20: entry * 0.998, ema50: entry * 0.995, ema200: entry * 0.99, emaStack: 1, slopeAtr: 2, rsi: 70,
-      bbPos: 0.8, bbWidthPct: 2, relVolume: 1.3, volumeBalance: 1, atrRank: 50, swing: "HH_HL", rangePos: 0.2, stretchAtr: 0.5,
+      bbPos: 0.8, bbWidthPct: 2, relVolume: 1.3, volumeBalance: 1, atrRank: 0.5, swing: "HH_HL", rangePos: 0.2, stretchAtr: 0.5,
     },
     turned: false,
   };
@@ -229,6 +230,16 @@ async function makeFacts(): Promise<ProductionApprovalFacts> {
   const production = await evaluateProductionApproval({ ...facts, mode: "PRODUCTION" });
   t.check("P0.4 synthetic provider fixture cannot approve in production", !production.approved && !isPublishableApproval(production)
     && production.result.score.families.find((f) => f.family === "LIQUIDATION_STRESS")?.provenance === "ESTIMATED", production.vetoes);
+  // The indicator reports the ATR rank as a fraction; the V3 regime and score rules are written in percent.
+  const atRank = async (atrRank: number) => {
+    const ranked = { ...facts, leg: { ...facts.leg, features: { ...facts.leg.features, atrRank } } };
+    return { volatility: productionFamilyEvidence(ranked).find((e) => e.family === "VOLATILITY_REGIME")!.value, percent: buildProductionApprovalInput(ranked).regimeEvidence.atrPercentile };
+  };
+  const [middle, panic, quiet] = [await atRank(0.5), await atRank(0.97), await atRank(0.05)];
+  t.check("P0.4 an ordinary ATR rank counts as normal volatility, and both extremes do not",
+    middle.volatility === 0.25 && panic.volatility === -0.15 && quiet.volatility === -0.15 && middle.percent === 50 && panic.percent === 97, { middle, panic, quiet });
+  const real = featureSeries(facts.closedCandles.concat(makeCandles(150)), { lastSwingHigh: [], lastSwingLow: [] }).atrRank.filter(Number.isFinite);
+  t.check("P0.4 the indicator's own ATR rank is a fraction from 0 to 1", real.length > 0 && real.every((v) => v >= 0 && v <= 1), real.slice(-3));
   // Replay/production equivalence: the mutated production input evaluated directly gives the same verdict.
   const direct = await evaluateApproval(buildProductionApprovalInput(facts));
   t.check("P0.4 production path and direct shared-engine path agree exactly", direct.status === outcome.status && near(direct.score.score, outcome.result.score.score) && direct.vetoes.length === outcome.vetoes.length);
@@ -407,16 +418,32 @@ async function makeFacts(): Promise<ProductionApprovalFacts> {
 // a publication or market-performance test: source messages are synthetic.
 {
   const fixture = await makeFacts();
-  const cases = [
+  const flow = fixture.flow!, leg = fixture.leg, evidence = fixture.venueEvidence!;
+  const HOUR = TF_MS["1h"];
+  // One long sequence rather than a few happy cases: each input is weakened,
+  // removed, aged or dated in the future on its own.
+  const cases: Array<{ id: string; patch: Partial<ProductionApprovalFacts>; status: "APPROVED" | "REJECTED" | "UNKNOWN"; latched?: boolean }> = [
     { id: "complete", patch: {}, status: "APPROVED" },
+    { id: "complete-labelled-recorded", patch: { venueEvidence: { ...evidence, origin: "RECORDED_PROVIDER" } }, status: "APPROVED" },
     { id: "missing-factors", patch: { factors: { btc: [], eth: [] } }, status: "UNKNOWN" },
     { id: "missing-returns", patch: { series: [] }, status: "UNKNOWN" },
     { id: "future-history", patch: { riskHistoryAsOfMs: AT + 1 }, status: "UNKNOWN" },
-  ] as const;
-  for (const { id, patch, status } of cases) {
+    { id: "missing-book-and-funding", patch: { flow: null }, status: "REJECTED" },
+    { id: "missing-venue-evidence", patch: { venueEvidence: null }, status: "REJECTED" },
+    { id: "stale-book", patch: { flow: { ...flow, exchangeTimeMs: AT - HOUR, fundingObservationMs: AT - HOUR, receivedAtMs: AT - HOUR } }, status: "REJECTED" },
+    { id: "future-book", patch: { flow: { ...flow, exchangeTimeMs: AT + HOUR, fundingObservationMs: AT + HOUR, receivedAtMs: AT + HOUR } }, status: "REJECTED" },
+    { id: "weak-structure", patch: { leg: { ...leg, smc: { ...leg.smc, trendAgrees: false, choch: false }, features: { ...leg.features, swing: "MIXED", emaStack: 0 } } }, status: "REJECTED" },
+    { id: "opposing-structure", patch: { leg: { ...leg, ema: { ...leg.ema, side: -1 }, macd: { ...leg.macd, agrees: false }, features: { ...leg.features, swing: "LH_LL", emaStack: -1, slopeAtr: -2, rsi: 30 } } }, status: "REJECTED" },
+    { id: "short-against-long-evidence", patch: { rec: { ...fixture.rec, direction: "SHORT", stopLoss: fixture.rec.entryPrice * 1.03, invalidationLevel: fixture.rec.entryPrice * 1.04,
+      tp1: fixture.rec.entryPrice * 0.95, tp2: fixture.rec.entryPrice * 0.9, tp3: fixture.rec.entryPrice * 0.84 } }, status: "REJECTED" },
+    { id: "kill-switch", patch: {}, status: "REJECTED", latched: true },
+  ];
+  for (const { id, patch, status, latched } of cases) {
     const { killSwitchStore: _fixtureStore, ...serialized } = fixture;
     const envelope = JSON.stringify({ ...serialized, ...patch });
-    const read = (): ProductionApprovalFacts => ({ ...JSON.parse(envelope), killSwitchStore: new MemoryKillSwitchStore() });
+    const store = new MemoryKillSwitchStore();
+    if (latched) await store.save({ active: true, dayUtc: Math.floor(AT / 86_400_000) * 86_400_000, reason: "parity fixture", activatedAtMs: AT, triggeringEquity: null, resetAtMs: null, resetAuthorisedBy: null });
+    const read = (): ProductionApprovalFacts => ({ ...JSON.parse(envelope), killSwitchStore: store });
     const production = await evaluateProductionApproval(read());
     const observations = read();
     const { rec } = observations;
@@ -430,11 +457,13 @@ async function makeFacts(): Promise<ProductionApprovalFacts> {
         quantity: production.input.blended.quantity, forwardBars: [], regime: production.result.regime.regime,
         costPct: production.input.risk.config.costPerTradePct }],
       datasetId: "v3.2-synthetic-observation-parity", initialEquity: observations.account.equity, mode: "RESEARCH",
-      minBlendedNetRR: production.input.minBlendedNetRR, endMs: AT, nowMs: AT,
+      minBlendedNetRR: production.input.minBlendedNetRR, endMs: AT, nowMs: AT, killSwitchStore: store,
     });
     const decision = replay.decisions[0];
+    const reasons = (list: ReadonlyArray<{ gate: string; reason: string }>) => JSON.stringify(list.map((v) => `${v.gate}: ${v.reason}`).sort());
     t.check(`adapter and portfolio replay agree on ${id}`,
       production.status === status && decision?.status === status &&
+      decision.score === production.result.score.score && reasons(production.vetoes) === reasons(replay.vetoes) &&
       JSON.stringify(production.result.missingInputs) === JSON.stringify(decision.missingInputs) &&
       replay.ledger.length === (status === "APPROVED" ? 1 : 0), { decision, scanner: production.vetoes, replay: replay.vetoes });
     if (process.env.CSIP_STAGING_DIAGNOSTICS === "1") console.log(`STAGING_DIAGNOSTICS ${JSON.stringify({

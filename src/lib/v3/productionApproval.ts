@@ -291,7 +291,7 @@ export function productionFamilyEvidence(facts: EvidenceFacts): FamilyEvidence[]
 
   // 8. VOLATILITY_REGIME: context, not a directional prediction.
   {
-    const rank = isNum(f.atrRank) ? f.atrRank : null;
+    const rank = isNum(f.atrRank) ? f.atrRank * 100 : null;
     if (rank !== null) {
       const normal = rank >= 20 && rank <= 90;
       add("VOLATILITY_REGIME", normal ? 0.25 : -0.15, "MEASURED", `atrRank=${rank}`);
@@ -358,7 +358,7 @@ export function buildProductionApprovalInput(facts: ProductionApprovalFacts): Ap
   }
 
   // Regime from closed candles only; never use an in-progress bar.
-  const regimeEvidence: RegimeEvidence = regimeEvidenceFromCandles(closed, leg.features.atrRank, null);
+  const regimeEvidence: RegimeEvidence = regimeEvidenceFromCandles(closed, isNum(leg.features.atrRank) ? leg.features.atrRank * 100 : null, null);
   const micro: MicrostructureFeatures | null = null;
   const familyEvidence = productionFamilyEvidence({ ...facts, pin });
 

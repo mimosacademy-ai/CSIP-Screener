@@ -119,7 +119,7 @@ export type ReplayReport = {
   events: ReplayEvent[];
   ledger: ReplayLedgerRow[];
   vetoes: Array<{ id: string; atMs: number; gate: string; reason: string }>;
-  decisions: Array<{ id: string; atMs: number; status: ApprovalStatus; missingInputs: string[] }>;
+  decisions: Array<{ id: string; atMs: number; status: ApprovalStatus; /** Absent when the engine could not run. */ score?: number; missingInputs: string[] }>;
   equityCurve: Array<{ timestampMs: number; equity: number; drawdownPct: number }>;
   metrics: {
     trades: number;
@@ -259,7 +259,7 @@ export async function runPortfolioReplay(input: PortfolioReplayInput): Promise<R
     };
     events.push({ timestampMs: cand.atMs, type: "ORDER_SUBMISSION", tieKey: cand.id, symbol: cand.pin.symbol, venue: cand.pin.exchange });
     const result = await evaluateApproval(approvalInput);
-    decisions.push({ id: cand.id, atMs: cand.atMs, status: result.status, missingInputs: result.missingInputs });
+    decisions.push({ id: cand.id, atMs: cand.atMs, status: result.status, score: result.score.score, missingInputs: result.missingInputs });
     if (!result.approved) {
       for (const v of result.vetoes) vetoes.push({ id: cand.id, atMs: cand.atMs, gate: v.gate, reason: v.reason });
       events.push({ timestampMs: cand.atMs, type: "RISK_LIMIT_BREACH", tieKey: cand.id, symbol: cand.pin.symbol, venue: cand.pin.exchange, detail: result.vetoes.map((v) => `${v.gate}: ${v.reason}`).join("; ") });
