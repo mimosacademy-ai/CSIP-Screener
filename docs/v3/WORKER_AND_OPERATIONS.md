@@ -19,7 +19,7 @@ All roles bind an HTTP health/readiness server (`/health`, `/ready`) to `0.0.0.0
 
 ## 3. Request governance
 
-`RequestGovernor` implements per-venue weighted minute budgets, endpoint-specific limits, in-flight caps, exponential backoff with jitter, `Retry-After` handling, HTTP 418/429 cooldown (418 base 5 minutes, capped at 24h), circuit breaker (`CLOSED|OPEN|HALF_OPEN`), failure classification, a single recovery probe in `HALF_OPEN`, and a `healthScore`. It is pure and injectable; it does not send requests. The existing `providers/http.ts` token bucket, `x-mbx-used-weight-1m` accounting and persisted pauses remain active. **The new governor is not yet wired into the exchange adapters** (see `KNOWN_LIMITATIONS.md`).
+`RequestGovernor` implements per-venue weighted minute budgets, endpoint-specific limits, in-flight caps, exponential backoff with jitter, `Retry-After` handling, HTTP 418/429 cooldown (418 base 5 minutes, capped at 24h), circuit breaker (`CLOSED|OPEN|HALF_OPEN`), failure classification, a single recovery probe in `HALF_OPEN`, and a `healthScore`. It is pure and injectable; it does not send requests. The existing `providers/http.ts` token bucket, `x-mbx-used-weight-1m` accounting and persisted pauses remain active. The governor is wired through `providers/http.ts` and the Binance provider when `V3_GOVERNOR_ENABLED=1` (or when the hook is explicitly set). The V3 Binance/Bybit adapters use the governed transport directly. This is opt-in by default; mocked transport tests verify routing, retry ownership, 418/429 cooldown and diagnostics. Live exchange behaviour remains unverified in this sandbox.
 
 ## 4. Scanner efficiency and benchmark
 
