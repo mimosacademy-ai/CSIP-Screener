@@ -24,7 +24,8 @@ export type AlertType =
   | "RESEARCH_CANDIDATE"
   | "ROLLBACK_ADVISED"
   | "CONFIG_CHANGED"
-  | "LAB_RESULT";
+  | "LAB_RESULT"
+  | "WEEKLY_REPORT";
 
 export type CreateAlertInput = {
   type: AlertType;
