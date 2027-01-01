@@ -8,6 +8,10 @@ real-PostgreSQL H1/H4 E2E is still red. Do not claim staging acceptance and do n
 push/merge/deploy without explicit user approval. Push only
 `development/v3.2-reliability`, never `main`.**
 
+**Update 2027-01-01 (Claude Code):** §5-A, §5-B, §5-C and §5-D are done; results and
+new findings are in [V3_2_P0_REMEDIATION_REPORT.md](V3_2_P0_REMEDIATION_REPORT.md).
+The state described below is the one before that work.
+
 ---
 
 ## 1. Hard constraints (unchanged)
