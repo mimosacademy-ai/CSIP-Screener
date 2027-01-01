@@ -139,8 +139,12 @@ const tick = (): Promise<void> => {
         const flow = flowResult.status === "fulfilled" ? flowResult.value : null;
         const flowObservedAt = flow?.length ? flow[flow.length - 1].timestampMs : null;
         const bookObservedAt = book?.observationMs ?? null;
-        const flowFresh = flowObservedAt !== null && nowMs - flowObservedAt <= 60_000;
-        const bookTimestamped = book !== null && bookObservedAt !== null;
+        const flowAgeMs = flowObservedAt === null ? null : nowMs - flowObservedAt;
+        const flowFresh = flowAgeMs !== null && flowAgeMs >= -30_000 && flowAgeMs <= 60_000;
+        const bookTimestamped = book !== null && bookObservedAt !== null && Number.isFinite(bookObservedAt);
+        const bookAgeMs = bookObservedAt === null ? null : nowMs - bookObservedAt;
+        const clockSkewMs = Math.max(0, ...[bookAgeMs, flowAgeMs]
+          .filter((v): v is number => typeof v === "number" && v < -30_000).map((v) => -v));
         const governor = governorDiagnostics().exchanges[exchange as "BINANCE" | "BYBIT"];
         const topBid = book?.bids[0]?.price ?? null;
         const topAsk = book?.asks[0]?.price ?? null;
@@ -148,12 +152,13 @@ const tick = (): Promise<void> => {
           ? ((topAsk - topBid) / ((topAsk + topBid) / 2)) * 100 : null;
         const observationTimes = [bookObservedAt, flowObservedAt].filter((v): v is number => typeof v === "number" && Number.isFinite(v));
         const crossSourceSkewMs = observationTimes.length > 1 ? Math.abs(observationTimes[0] - observationTimes[1]) : null;
-        const providerUnavailable = !book && !flow;
+        const providerUnavailable = !bookTimestamped && !flowFresh;
         const health = evaluateVenueHealth(exchange as "BINANCE" | "BYBIT", nowMs, {
           providerUnavailable,
           circuitOpen: governor.circuit === "OPEN",
-          lastSuccessMs: Math.max(book?.meta.receivedAtMs ?? 0, flowFresh ? nowMs : 0) || null,
+          lastSuccessMs: bookTimestamped ? book!.meta.receivedAtMs : null,
           lastBookMs: bookTimestamped ? bookObservedAt : null,
+          clockSkewMs,
           crossSourceSkewMs,
           spreadPct,
           maxSpreadPct: Number(process.env.V3_MONITOR_MAX_SPREAD_PCT ?? 1),
@@ -196,8 +201,13 @@ const http = createServer(async (req: IncomingMessage, res: ServerResponse) => {
   const alive = !stopping;
   if (path === "/health") return send(res, alive ? 200 : 503, { status: alive ? "OK" : "UNAVAILABLE", role: ROLE, ticks, errors, leaseHeld });
   if (path === "/ready") {
-    const ok = alive && ready && leaseHeld && dbConnected;
-    return send(res, ok ? 200 : 503, { status: ok ? "OK" : "UNAVAILABLE", role: ROLE, ready, leaseHeld, dbConnected, lastTickMs, marketHealth, lastError });
+    const mh = marketHealth as { status?: string; atMs?: number } | null;
+    const marketReady = ROLE !== "monitor" || Boolean(
+      mh && mh.status === "HEALTHY" && typeof mh.atMs === "number"
+      && Date.now() - mh.atMs <= HEARTBEAT_MS * 2 && mh.atMs <= Date.now() + 30_000,
+    );
+    const ok = alive && ready && leaseHeld && dbConnected && marketReady;
+    return send(res, ok ? 200 : 503, { status: ok ? "OK" : "UNAVAILABLE", role: ROLE, ready, marketReady, leaseHeld, dbConnected, lastTickMs, marketHealth, lastError });
   }
   if (path === "/diagnostics") {
     const now = Date.now();
