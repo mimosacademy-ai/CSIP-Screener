@@ -150,6 +150,19 @@ export function checkVenueConsistency(
   return [...alarms].sort();
 }
 
+/** A monitor is ready only while its latest market snapshot is healthy and recent. */
+export function isVenueSnapshotReady(
+  snapshot: Pick<VenueHealthSnapshot, "status" | "atMs"> | null | undefined,
+  nowMs: number,
+  maxAgeMs: number,
+): boolean {
+  if (!snapshot || snapshot.status !== "HEALTHY" || !finite(snapshot.atMs) || !finite(nowMs) || !finite(maxAgeMs) || maxAgeMs < 0) {
+    return false;
+  }
+  const ageMs = nowMs - snapshot.atMs;
+  return ageMs >= -30_000 && ageMs <= maxAgeMs;
+}
+
 /** Evaluate venue health from local observations and circuit/pause state. */
 export function evaluateVenueHealth(
   exchange: ExchangeId,
