@@ -19,7 +19,8 @@
 import { db } from "@/db";
 import { aiMessages, aiToolAudit } from "@/db/schema";
 import { desc, eq, sql } from "drizzle-orm";
-import { callTool, openAiToolDefinitions, toolNames } from "./mcp";\nimport { aiProviderConfig, type AiProvider } from "./config";
+import { callTool, openAiToolDefinitions, toolNames } from "./mcp";
+import { aiProviderConfig, type AiProvider } from "./config";
 
 const globalForAi = globalThis as typeof globalThis & { __aiCalls?: { n: number; hour: number; tokensIn: number; tokensOut: number } };
 
@@ -71,7 +72,9 @@ export function aiStatus() {
   const u = usage();
   return {
     enabled: cfg.enabled,
-    configured: cfg.apiKey !== "",\n    provider: cfg.provider,\n    baseUrl: cfg.baseUrl,
+    configured: cfg.apiKey !== "",
+    provider: cfg.provider,
+    baseUrl: cfg.baseUrl,
     disabledByEnv: process.env.AI_ANALYST_DISABLED === "1",
     model: cfg.model,
     tools: toolNames(),
