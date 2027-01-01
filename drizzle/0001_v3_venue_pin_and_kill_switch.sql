@@ -63,6 +63,11 @@ CREATE TABLE IF NOT EXISTS "v3_kill_switch_state" (
   "updated_at_ms" bigint NOT NULL
 );
 
+-- A strict reader must distinguish an inactive switch from a missing table/row.
+INSERT INTO "v3_kill_switch_state" ("id", "active", "updated_at_ms")
+VALUES (1, FALSE, 0)
+ON CONFLICT ("id") DO NOTHING;
+
 CREATE OR REPLACE FUNCTION v3_kill_switch_touch() RETURNS trigger AS $$
 BEGIN
   NEW."version" := OLD."version" + 1;
