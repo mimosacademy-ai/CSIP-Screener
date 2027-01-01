@@ -141,8 +141,8 @@ const tick = (): Promise<void> => {
         const bookObservedAt = book?.observationMs ?? null;
         const flowAgeMs = flowObservedAt === null ? null : nowMs - flowObservedAt;
         const flowFresh = flowAgeMs !== null && flowAgeMs >= -30_000 && flowAgeMs <= 60_000;
-        const bookTimestamped = book !== null && bookObservedAt !== null && Number.isFinite(bookObservedAt);
         const bookAgeMs = bookObservedAt === null ? null : nowMs - bookObservedAt;
+        const bookTimestamped = book !== null && bookAgeMs !== null && bookAgeMs >= -30_000;
         const clockSkewMs = Math.max(0, ...[bookAgeMs, flowAgeMs]
           .filter((v): v is number => typeof v === "number" && v < -30_000).map((v) => -v));
         const governor = governorDiagnostics().exchanges[exchange as "BINANCE" | "BYBIT"];
