@@ -36,7 +36,7 @@ const configView = (c: ConfigRow) => {
   const { patch, error } = readPatch(c.patch), tf = c.tf as SignalTimeframe;
   return {
     id: c.id, tf, stage: c.stage, verdict: c.verdict, reason: c.reason, createdAt: c.createdAt, activatedAt: c.activatedAt, retiredAt: c.retiredAt, runId: c.runId, replacedId: c.replacedId, readable: !error && c.rules === LAB_RULES,
-    changes: describe(patch, baseSettings(tf)), only: patch.only ?? [], skip: patch.skip ?? [], evidence: c.evidence as LabConfig["evidence"],
+    patch, changes: describe(patch, baseSettings(tf)), only: patch.only ?? [], skip: patch.skip ?? [], evidence: c.evidence as LabConfig["evidence"],
   };
 };
 

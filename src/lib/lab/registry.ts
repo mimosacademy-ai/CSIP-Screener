@@ -112,6 +112,7 @@ export type Guards = Pick<AppSettings["lab"], "minShadowDays" | "minShadowTrades
 export function promotionProblem(c: Pick<ConfigRow, "stage" | "rules" | "verdict">, f: Forward | null, guard: Guards, actor: ConfigActor): string | null {
   if (c.stage !== "SHADOW") return `Only a configuration that is being watched can be activated; this one is ${c.stage.toLowerCase()}`;
   if (c.rules !== LAB_RULES) return "It was measured with older rules";
+  if (c.verdict === "WATCH_ONLY") return "It is followed to collect evidence only; it has not passed a study on sealed data";
   if (c.verdict !== "VALIDATED" && !(c.verdict === "LOSES_LESS" && actor === "USER")) return "Its study did not find it good enough";
   if (!f) return "It has no results on new candles yet";
   if (f.days < guard.minShadowDays) return `Watched for ${Math.floor(f.days)} of ${guard.minShadowDays} days`;
