@@ -124,6 +124,14 @@ const pin = pinVenue({
   try { await exec.query(`UPDATE paper_trades SET v3_exchange = 'BYBIT' WHERE signal_id = 'sig-pinned'`); }
   catch { scalarMutationBlocked = true; }
   t.check("database trigger blocks scalar venue identity mutation", scalarMutationBlocked);
+  let symbolMutationBlocked = false;
+  try { await exec.query(`UPDATE paper_trades SET symbol = 'ETHUSDT' WHERE signal_id = 'sig-pinned'`); }
+  catch { symbolMutationBlocked = true; }
+  t.check("database trigger blocks symbol mutation after pinning", symbolMutationBlocked);
+  let candidateExchangeBlocked = false;
+  try { await exec.query(`UPDATE signal_candidates SET exchange = 'BYBIT' WHERE signal_id = 'sig-pinned'`); }
+  catch { candidateExchangeBlocked = true; }
+  t.check("database trigger blocks candidate exchange mutation after pinning", candidateExchangeBlocked);
 }
 
 // Full pipeline: real adapter payload → fee provider → score/approval → paper → partial exit → funding → kill switch → outage → replay
