@@ -12,7 +12,7 @@ import { type Diagnosis, diagnose, type Trade } from "./diagnose";
 import { activateConfig, compareForward, promotionProblem, rollBack, rollbackReason, runningConfigs, takeIn } from "./registry";
 import { FRAME_NAME, LAB_RULES, type LabRun, type LabState, stateSchema } from "./report";
 import seed from "./seed.json";
-import { withOwnTrials } from "./trials";
+import { OWN_WATCHED, withOwnTrials } from "./trials";
 
 /** Written by .github/workflows/lab.yml. Public, like the repository, so the server needs no key to read it. */
 export const STATE_URL = process.env.LAB_STATE_URL ?? "https://raw.githubusercontent.com/mimosacademy-ai/csip-screener/lab/lab/state.json";
@@ -52,8 +52,8 @@ export async function accept(raw: unknown, watchNew = true): Promise<{ added: st
   const now = await labState();
   if (state.updatedAt < now.updatedAt) return { added: [], dropped: [] };
   await keep(state);
-  mind().state = withOwnTrials(state);
-  return takeIn(watchNew ? state.configs : state.configs.filter((c) => c.status !== "SHADOW"));
+  const { configs } = (mind().state = withOwnTrials(state));
+  return takeIn(watchNew ? configs : configs.filter((c) => c.status !== "SHADOW"));
 }
 
 async function fetchState(): Promise<unknown> {
@@ -81,7 +81,8 @@ export async function labRound(s: AppSettings, load: () => Promise<unknown> = fe
       // Nothing there yet is not an error, but it is not a result either.
       if (raw !== null) m.readAt = now;
       m.error = null;
-      if (added.length) await tell("LAB_RESULT", added.join(", "), `${added.length} new configuration${added.length === 1 ? "" : "s"} to watch`, `${added.join(", ")} did better than the running rules on data it was not chosen with. It is watched beside them on new candles. Nothing changes until you approve it on the Intelligence page.`);
+      const ideas = added.filter((id) => OWN_WATCHED.some((c) => c.id === id)), studied = added.filter((id) => !ideas.includes(id));
+      if (added.length) await tell("LAB_RESULT", added.join(", "), `${added.length} new configuration${added.length === 1 ? "" : "s"} to watch`, `${[...studied.length ? [`${studied.join(", ")} did better than the running rules on data it was not chosen with.`] : [], ...ideas.length ? [`${ideas.join(", ")} is followed to collect evidence only and cannot be approved.`] : []].join(" ")} Watched beside the running rules on new candles. Nothing changes until you approve it on the Intelligence page.`);
     } catch (err) {
       m.error = (err as Error).message.slice(0, 300);
       log("warn", "lab-sync", { error: m.error });
