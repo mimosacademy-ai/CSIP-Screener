@@ -115,6 +115,15 @@ const pin = pinVenue({
   await exec.query(`UPDATE paper_trades SET quantity = 50, status = 'PARTIAL', v3_venue_pin = $1::jsonb WHERE signal_id = 'sig-pinned'`, [JSON.stringify(pin)]);
   const row = await exec.query<{ v3_venue_pin: typeof pin; quantity: number }>("SELECT v3_venue_pin, quantity FROM paper_trades WHERE signal_id = 'sig-pinned'");
   t.check("partial exit updates size while DB pin stays immutable", row.rows[0].quantity === 50 && row.rows[0].v3_venue_pin.exchange === "BINANCE" && row.rows[0].v3_venue_pin.signalCreatedAtMs === at);
+  let directPinMutationBlocked = false;
+  try {
+    await exec.query(`UPDATE paper_trades SET v3_venue_pin = jsonb_set(v3_venue_pin, '{exchange}', '"BYBIT"') WHERE signal_id = 'sig-pinned'`);
+  } catch { directPinMutationBlocked = true; }
+  t.check("database trigger blocks direct SQL venue-pin mutation", directPinMutationBlocked);
+  let scalarMutationBlocked = false;
+  try { await exec.query(`UPDATE paper_trades SET v3_exchange = 'BYBIT' WHERE signal_id = 'sig-pinned'`); }
+  catch { scalarMutationBlocked = true; }
+  t.check("database trigger blocks scalar venue identity mutation", scalarMutationBlocked);
 }
 
 // Full pipeline: real adapter payload → fee provider → score/approval → paper → partial exit → funding → kill switch → outage → replay
