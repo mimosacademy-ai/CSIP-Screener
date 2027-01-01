@@ -180,6 +180,7 @@ export function evaluateVenueHealth(
   if (candleAge !== null && candleAge > limits.candleMs) alarms.add("STALE_CANDLE");
   if (bookAge !== null && bookAge > limits.orderBookMs) alarms.add("STALE_ORDER_BOOK");
   if (fundingAge !== null && fundingAge > limits.fundingMs) alarms.add("STALE_FUNDING");
+  if ([candleAge, bookAge, fundingAge].some((v) => v !== null && v < -limits.clockSkewMs)) alarms.add("CLOCK_SKEW");
   if (input.clockSkewMs !== null && input.clockSkewMs !== undefined && Math.abs(input.clockSkewMs) > limits.clockSkewMs) alarms.add("CLOCK_SKEW");
   if (input.crossSourceSkewMs !== null && input.crossSourceSkewMs !== undefined && input.crossSourceSkewMs > limits.crossSourceSkewMs) alarms.add("CROSS_SOURCE_SKEW");
   if (input.spreadPct !== null && input.spreadPct !== undefined && input.maxSpreadPct !== undefined && input.spreadPct > input.maxSpreadPct) alarms.add("ABNORMAL_SPREAD");
