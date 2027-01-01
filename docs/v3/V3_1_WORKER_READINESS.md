@@ -44,3 +44,5 @@ The monitor worker now polls the configured Binance or Bybit V3 adapter for a ti
 - The migration seeds the singleton inactive row so strict reads can distinguish a known inactive state from a missing table/row.
 - PostgreSQL activation uses an atomic conflict update only when the existing row is inactive, allowing a later breach to reactivate the switch after an authorised CAS reset.
 - PostgreSQL reads fail closed when the row/table is missing or malformed; reset writes require the current activation token and explicit recovery metadata.
+
+- Venue pinning is enforced at the database layer as well: CHECK constraints validate JSON/scalar consistency, and update triggers prevent changing or clearing an assigned pin or its scalar identity columns across signals, candidates and paper trades. The PGLite integration suite includes direct-SQL mutation attempts.
