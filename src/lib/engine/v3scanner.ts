@@ -17,7 +17,7 @@
  */
 import { and, desc, eq, inArray, lt, or, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { marketSnapshots, paperTrades, riskDecisions, scanJobs, scanTasks, signalCandidates, signalIndicatorSnapshots, signals as signalsTable, tfAnalyses } from "@/db/schema";
+import { marketSnapshots, paperTrades, scanJobs, scanTasks, signalCandidates, signalIndicatorSnapshots, signals as signalsTable, tfAnalyses } from "@/db/schema";
 import {
   type AppSettings,
   type Direction,
@@ -36,7 +36,7 @@ import { historicalReference } from "./backtest";
 import { BTC_SYMBOL, btcAlignment, btcCorrelationGuard, type BtcAlignment, type BtcCorrelationGuard, type BtcPortfolioPosition } from "./btc";
 import { flushCandles, getCandles, pruneCandles } from "./candles";
 import { fmtPrice } from "./confluence";
-import { decideRisk, MAX_RISK_PCT, type AccountState, onlyOverLimit, type RiskCheck } from "@/lib/agents/risk";
+import { decideRisk } from "@/lib/agents/risk";
 import { diagnose, mustJudge, type PairReading, type ScanReport } from "./diagnostics";
 import { HTF_CONTEXT } from "./confluence";
 import type { Snapshot } from "@/lib/agents/types";
@@ -48,20 +48,23 @@ import { emit } from "@/lib/intel/orchestrator";
 import type { MarketRegime } from "@/lib/intel/regime";
 import { recordSignalLatency } from "@/lib/metrics";
 import type { MarketFlow } from "@/lib/providers/flow";
-import { buildSnapshot, consider, expireCandidates, marketView } from "./candidates";
+import { executableQuantity } from "@/lib/providers/linearIntegrity";
+import { buildSnapshot, consider, dataProblems, expireCandidates, marketView } from "./candidates";
 import { advance, statesOf } from "./lifecycle";
-import { accountState, OVER_LIMIT, syncPaper } from "./paper";
-import { evaluateBtcGuard } from "./btcGuard";
+import { decideMonitorSnapshot, indexMonitorSnapshots, SNAPSHOT_UNAVAILABLE_FROM, type MonitorSnapshot } from "./monitorSnapshot";
+import { accountState, invalidPaperCommitment, OVER_LIMIT, paperFillVeto, readAccountCommitments, syncPaper, withPaperAccount } from "./paper";
+import { evaluateBtcGuard, evaluatePreparedBtcGuard, prepareBtcGuard } from "./btcGuard";
 import { renewRecent, setupId } from "./recent";
-import { levelProblem, type PositionSize, stepTrade, stopNow, type PriceBar, type TradeCost, type TradeState } from "./trade";
-import { quoteFromSnapshot } from "./liveCosting";
+import { levelProblem, stepTrade, stopNow, type PriceBar, type TradeState } from "./trade";
 import { markHistoryOk, refreshUniverse, type UniverseRow } from "./universe";
 import { evidenceEn } from "@/lib/evidence";
 import { createAlert, type AlertType } from "./alerts";
-import { followElsewhere, livePrice, livePriceOn, setUrgentSymbols, takeRanges } from "@/lib/stream/priceHub";
+import { followElsewhere, livePriceOn, setUrgentSymbols, takeRanges } from "@/lib/stream/priceHub";
 import { pooledMap } from "@/lib/providers/http";
 import { getProvider } from "@/lib/providers";
 import { providerById } from "@/lib/providers/registry";
+import { evaluateSignalApproval, prepareSignalApproval, productionKillSwitchStore } from "./approvalPipeline";
+import { buildDecisionContext, persistIfApproved } from "@/lib/v3/productionApproval";
 
 const globalForV3 = globalThis as typeof globalThis & {
   __v3ScanRunning?: boolean;
@@ -512,8 +515,8 @@ async function endTurned(row: UniverseRow, mtf: MtfResult, tf: Timeframe) {
 
 /** Closes a signal that has not been entered. False when it was entered or ended in the meantime. */
 export async function endWaiting(signalId: string, status: "INVALIDATED" | "CANCELLED", reason: string): Promise<boolean> {
-  const now = new Date();
-  return db.transaction(async (tx) => {
+  return withPaperAccount(async (tx) => {
+    const now = new Date();
     const [sig] = await tx
       .update(signalsTable)
       .set({ entryStatus: status, status, exitAt: now, exitReason: reason, lastUpdatedAt: now })
@@ -614,7 +617,7 @@ async function readBtcAlignment(symbol: string, direction: Direction, tf: Timefr
  */
 const signalIdOf = (row: UniverseRow, tf: Timeframe, rec: CandidateEvaluation) => setupId(row, tf, rec.direction, rec.anchorMs);
 
-export async function publishSignal(ctx: SignalContext, rec: CandidateEvaluation, tf: Timeframe, flow: MarketFlow | null): Promise<"NEW" | "PUBLISHED"> {
+export async function publishSignal(ctx: SignalContext, rec: CandidateEvaluation, tf: Timeframe, flow: MarketFlow | null): Promise<"NEW" | "PUBLISHED" | "NOT_APPROVED"> {
   if (!isActiveSignalTimeframe(tf) || !ctx.settings.signalTimeframes.includes(tf)) {
     throw new Error(`Not published: ${tf} is not an active production signal timeframe`);
   }
@@ -625,31 +628,86 @@ export async function publishSignal(ctx: SignalContext, rec: CandidateEvaluation
   const direction = rec.direction;
   const id = signalIdOf(row, tf, rec);
 
-  const now = new Date();
   const confirmedMs = analysis.closeTimeMs + 1;
-  const history = await historicalReference(row.symbol, direction, tf, settings.strategyVersion, presetId);
   const stop = rec.stopLoss as number;
   const fundingRate = flow?.fundingRate ?? null;
-  const [risk] = await db.select().from(riskDecisions).where(eq(riskDecisions.signalId, id)).orderBy(desc(riskDecisions.id)).limit(1);
-  const size = risk?.size as PositionSize | null | undefined;
-  // The account may be full. The signal then stands on its own and the account does not trade it.
-  const overLimit = risk ? !risk.allowed && onlyOverLimit(risk.checks as RiskCheck[]) : false;
-  if (!(risk?.allowed || overLimit) || !size) throw new Error("There is no risk decision for this setup");
-  const account = risk.account as AccountState;
-  const btcGuard = await evaluateBtcGuard({
-    symbol: row.symbol, direction, tf, signalCloseMs: analysis.closeTimeMs,
-    settings, provider: ctx.provider, candidateNotional: size.notional, equity: account.equity,
-  });
-  if (btcGuard.decision === "VETO" || btcGuard.decision === "INSUFFICIENT_DATA") {
-    throw new Error(`Not published: BTC guard ${btcGuard.decision}: ${btcGuard.reason}`);
-  }
-  // Keep the legacy label even when the optional guard is switched off.
-  const btc = btcGuard.alignment ?? await readBtcAlignment(row.symbol, direction, tf, analysis.closeTimeMs, settings);
-  const [candidate] = await db.select({ regime: signalCandidates.regime }).from(signalCandidates).where(eq(signalCandidates.signalId, id));
   const trail = settings.trailAtr > 0 ? settings.trailAtr * rec.atr : null;
-  // The signal, its state and its paper position are stored together or not at all.
-  const inserted = await db.transaction(async (tx) => {
-    const made = await tx
+  const expiresAtMs = confirmedMs + settings.entryExpiryCandles * TF_MS[tf];
+  const sameSetup = or(eq(signalsTable.signalId, id), and(eq(signalsTable.symbol, row.symbol), eq(signalsTable.exchange, row.exchange), eq(signalsTable.entryTf, tf), eq(signalsTable.direction, direction), eq(signalsTable.anchorTimeMs, rec.anchorMs as number)));
+  const [known] = await db.select({ id: signalsTable.id }).from(signalsTable).where(sameSetup).limit(1);
+  if (known) return "PUBLISHED";
+  const observed = await readAccountCommitments(); // prefetch hint only
+  const btcRequest = { symbol: row.symbol, direction, tf, signalCloseMs: analysis.closeTimeMs, settings, provider: ctx.provider };
+  const [history, market, btcHistory, fallbackAlignment] = await Promise.all([
+    historicalReference(row.symbol, direction, tf, settings.strategyVersion, presetId),
+    prepareSignalApproval(ctx, tf, observed.filter((r) => r.paperStatus !== OVER_LIMIT).map((r) => r.symbol), Date.now()),
+    prepareBtcGuard(btcRequest, observed),
+    readBtcAlignment(row.symbol, direction, tf, analysis.closeTimeMs, settings),
+  ]);
+  const inserted = await withPaperAccount(async (tx) => {
+    const [publishedAlready] = await tx.select({ id: signalsTable.id }).from(signalsTable).where(sameSetup).limit(1);
+    if (publishedAlready) return { kind: "PUBLISHED" } as const;
+    const [candidate] = await tx.select({ state: signalCandidates.state, regime: signalCandidates.regime, snapshotId: signalCandidates.snapshotId })
+      .from(signalCandidates).where(eq(signalCandidates.signalId, id)).for("update");
+    if (!candidate || candidate.state !== "APPROVED" || !candidate.snapshotId) return null;
+    const [saved] = await tx.select({ data: marketSnapshots.data }).from(marketSnapshots)
+      .where(and(eq(marketSnapshots.id, candidate.snapshotId), eq(marketSnapshots.signalId, id)));
+    const snapshot = saved?.data as Snapshot | undefined;
+    if (decideMonitorSnapshot({ state: candidate.state, data: saved?.data ?? null, ownerSignalId: id }, null, { expected: {
+      signalId: id, snapshotId: candidate.snapshotId, symbol: row.symbol, exchange: row.exchange,
+      timeframe: tf, direction, strategyVersion: settings.strategyVersion,
+    } }).action !== "PROCESS") return null;
+    // The panel's approval and immutable cost basis must belong to the plan actually being published.
+    if (!snapshot?.setup || !snapshot.basis || snapshot.id !== candidate.snapshotId || snapshot.symbol !== row.symbol || snapshot.exchange !== row.exchange ||
+        snapshot.tf !== tf || snapshot.direction !== direction || snapshot.strategyVersion !== settings.strategyVersion || snapshot.candleCloseMs !== analysis.legs[direction].closeTimeMs ||
+        snapshot.setup.entry !== rec.entryPrice || snapshot.setup.stop !== stop || snapshot.setup.zoneLow !== rec.entryZoneLow || snapshot.setup.zoneHigh !== rec.entryZoneHigh ||
+        snapshot.setup.tp1 !== rec.tp1 || snapshot.setup.tp2 !== rec.tp2 || snapshot.setup.tp3 !== rec.tp3 || snapshot.setup.invalidation !== rec.invalidationLevel) return null;
+    const now = new Date();
+    if (now.getTime() >= expiresAtMs) return null;
+    const commitments = await readAccountCommitments(tx);
+    if (commitments.some(invalidPaperCommitment)) {
+      log("warn", "v3-account-commitment-invalid", { signalId: id });
+      return null;
+    }
+    const account = await accountState(settings, tx, now.getTime(), commitments);
+    // The panel's stored risk decision is historical evidence, not an account reservation.
+    const risk = decideRisk({ ...snapshot, flow, price: {
+      last: flow?.bid != null && flow.ask != null ? (flow.bid + flow.ask) / 2 : null,
+      exchange: flow?.exchange ?? null,
+      ageMs: flow ? now.getTime() - flow.receivedAtMs : null,
+    }, problems: dataProblems(tf, mtf, flow, row.exchange, now.getTime()) }, account, settings);
+    const overLimit = risk.overLimit;
+    if ((!risk.allowed && !overLimit) || !risk.size) return null;
+    const quantity = row.exchange === "BINANCE" || row.exchange === "BYBIT"
+      ? executableQuantity(risk.size.quantity, rec.entryPrice, row.quantityRules) : risk.size.quantity;
+    if (quantity === null || !Number.isFinite(quantity) || quantity <= 0) {
+      log("warn", "venue-quantity-unavailable", { symbol: row.symbol, exchange: row.exchange, tf });
+      return null;
+    }
+    // Reserve notional for the full approved entry zone, not just its reference price.
+    const notional = quantity * Math.max(rec.entryPrice, rec.entryZoneHigh);
+    if (!Number.isFinite(notional) || notional <= 0) return null;
+    const btcGuard = evaluatePreparedBtcGuard({ ...btcRequest, candidateNotional: notional, equity: account.equity }, btcHistory, commitments);
+    if (btcGuard.decision === "VETO" || btcGuard.decision === "INSUFFICIENT_DATA") {
+      log("warn", "v3-btc-guard-withheld", { signalId: id, decision: btcGuard.decision, reason: btcGuard.reason });
+      return null;
+    }
+    const btc = btcGuard.alignment ?? fallbackAlignment;
+    const approval = await evaluateSignalApproval({ ctx, rec, tf, flow, quantity, notional, account, atMs: now.getTime(), commitments, market, tx });
+    const published = await persistIfApproved(approval.outcome, async (approvalResult) => {
+      const commitAt = Date.now();
+      if (commitAt >= expiresAtMs || !flow || flow.exchangeTimeMs === null || commitAt - flow.exchangeTimeMs > 30_000) {
+        log("warn", "v3-approval-aged-before-write", { signalId: id, expiresAtMs, bookAtMs: flow?.exchangeTimeMs ?? null });
+        return null;
+      }
+      const referencePrice = (flow.bid! + flow.ask!) / 2; // approved venue book
+      const decision = buildDecisionContext({
+        atMs: now.getTime(), exchange: row.exchange, symbol: row.symbol, direction, strategyVersion: settings.strategyVersion,
+        referencePrice, rec, flow, closedCandles: approval.candles, mtfRows: mtf.rows, status: "WAITING",
+        expiresAtMs, invalidationLevel: rec.invalidationLevel ?? stop, outcome: approval.outcome,
+      });
+      // The signal, its state and its paper position are stored together or not at all.
+      const made = await tx
     .insert(signalsTable)
     .values({
       signalId: id,
@@ -657,6 +715,12 @@ export async function publishSignal(ctx: SignalContext, rec: CandidateEvaluation
       exchange: row.exchange,
       provider: ctx.provider,
       marketType: "USDT_PERPETUAL_LINEAR",
+      v3Exchange: approval.pin.exchange,
+      v3InstrumentId: approval.pin.instrumentId,
+      v3MarketType: approval.pin.marketType,
+      v3QuoteCurrency: approval.pin.quoteCurrency,
+      v3VenuePin: approval.pin,
+      v3SignalCreatedAtMs: approval.pin.signalCreatedAtMs,
       direction,
       entryTf: tf,
       status: "SETUP_DETECTED",
@@ -667,13 +731,13 @@ export async function publishSignal(ctx: SignalContext, rec: CandidateEvaluation
       anchorTimeMs: rec.anchorMs,
       detectedAt: now,
       confirmedAt: new Date(confirmedMs),
-      expiresAt: new Date(confirmedMs + settings.entryExpiryCandles * TF_MS[tf]),
+      expiresAt: new Date(expiresAtMs),
       lastUpdatedAt: now,
       triggerType: rec.triggerType,
       triggerPrice: rec.triggerPrice,
       entryZoneLow: rec.entryZoneLow,
       entryZoneHigh: rec.entryZoneHigh,
-      currentPrice: livePrice(row.symbol)?.price ?? null,
+      currentPrice: referencePrice,
       stopLoss: stop,
       invalidationLevel: rec.invalidationLevel ?? stop,
       tp1: rec.tp1,
@@ -701,6 +765,19 @@ export async function publishSignal(ctx: SignalContext, rec: CandidateEvaluation
           decision: btcGuard.decision, reason: btcGuard.reason, correlation: btcGuard.correlation,
           samples: btcGuard.samples, projectedBtcBeta: btcGuard.projectedBtcBeta, btcExposurePct: btcGuard.btcExposurePct,
         },
+        decision,
+        v3Approval: {
+          status: approvalResult.status,
+          approved: approvalResult.approved,
+          v3Score: approvalResult.score.score,
+          rawScore: approvalResult.score.rawScore,
+          regime: approvalResult.regime.regime,
+          blendedNetRR: approvalResult.blended.blendedNetRR,
+          entrySlippagePct: approvalResult.entryExecution.slippagePct,
+          costPct: approvalResult.cost.totalPct,
+          fundingKind: approvalResult.funding.kind,
+          vetoes: approvalResult.vetoes,
+        },
       },
       scoreBreakdown: rec.breakdown,
       gates: rec.gates,
@@ -720,12 +797,28 @@ export async function publishSignal(ctx: SignalContext, rec: CandidateEvaluation
     if (!made.length) return made;
     await advance(tx, id, ["WAITING_ENTRY"], "Published; waiting for price to reach the entry zone", { zoneLow: rec.entryZoneLow, zoneHigh: rec.entryZoneHigh });
     await tx.insert(paperTrades).values({
-      signalId: id, strategyVersion: settings.strategyVersion, presetId, symbol: row.symbol, direction, tf, regime: candidate?.regime ?? null, status: overLimit ? OVER_LIMIT : "PLANNED",
-      equityBefore: (risk.account as AccountState).equity, riskPct: Math.min(MAX_RISK_PCT, settings.risk.riskPerTradePct), quantity: size.quantity, plannedEntry: rec.entryPrice, plannedStop: stop, plannedRr: rec.netRr,
+      signalId: id, strategyVersion: settings.strategyVersion, presetId, symbol: row.symbol, direction, tf, regime: candidate.regime, status: overLimit ? OVER_LIMIT : "PLANNED",
+      v3Exchange: approval.pin.exchange, v3InstrumentId: approval.pin.instrumentId, v3MarketType: approval.pin.marketType,
+      v3QuoteCurrency: approval.pin.quoteCurrency, v3VenuePin: approval.pin, v3SignalCreatedAtMs: approval.pin.signalCreatedAtMs,
+      equityBefore: account.equity, riskPct: risk.riskPct, quantity, plannedEntry: rec.entryPrice, plannedStop: stop, plannedRr: rec.netRr,
     });
     return made;
+    });
+    if (published === null) log("warn", "v3-publication-withheld", {
+      signalId: id, symbol: row.symbol, tf, status: approval.outcome.status,
+      approvalMode: approval.outcome.approvalMode, evidenceOrigin: approval.outcome.evidenceOrigin,
+      v3Score: approval.outcome.result?.score?.score ?? null,
+      measuredWeightPct: approval.outcome.result?.score
+        ? Math.round(approval.outcome.result.score.families.reduce((a, f) => a + (f.provenance === "MEASURED" ? f.weight : 0), 0))
+        : null,
+      families: approval.outcome.result?.score?.families.map((f) => `${f.family}:${f.provenance}${f.value === null ? "" : `=${f.value}`}`) ?? [],
+      vetoes: approval.outcome.vetoes.slice(0, 12).map((v) => `${v.gate}: ${v.reason}`),
+    });
+    return published === null ? null : published.length ? { kind: "NEW", overLimit } as const : { kind: "PUBLISHED" } as const;
   });
-  if (!inserted.length) return "PUBLISHED";
+  if (!inserted) return "NOT_APPROVED";
+  if (inserted.kind === "PUBLISHED") return "PUBLISHED";
+  const { overLimit } = inserted;
   recordSignalLatency(Date.now() - confirmedMs);
   emit("SIGNAL_PUBLISHED", id, `${row.symbol} ${tf} ${direction}`, { score: rec.score, rating: rec.rating, version: settings.strategyVersion, paper: !overLimit });
 
@@ -861,9 +954,15 @@ const DATA_LOST_AFTER_MS = 10 * 60_000;
 
 /** Records that a signal can no longer be followed. It continues from its own exchange's candles when they return. */
 async function markDataLost(signalId: string) {
-  await db.transaction(async (tx) => {
-    const [c] = await tx.select({ state: signalCandidates.state }).from(signalCandidates).where(eq(signalCandidates.signalId, signalId));
-    if (c && (c.state === "WAITING_ENTRY" || c.state === "ACTIVE")) await advance(tx, signalId, ["DATA_UNAVAILABLE"], "No price from this signal's exchange for ten minutes");
+  await markUnavailable(signalId, ["WAITING_ENTRY", "ACTIVE"], "No price from this signal's exchange for ten minutes");
+}
+
+async function markUnavailable(signalId: string, from: string[], reason: string, expectedSnapshotId?: string | null) {
+  return withPaperAccount(async (tx) => {
+    const [c] = await tx.select({ state: signalCandidates.state, snapshotId: signalCandidates.snapshotId }).from(signalCandidates).where(eq(signalCandidates.signalId, signalId)).for("update");
+    if (!c || !from.includes(c.state) || (expectedSnapshotId !== undefined && c.snapshotId !== expectedSnapshotId)) return false;
+    await advance(tx, signalId, ["DATA_UNAVAILABLE"], reason);
+    return true;
   });
 }
 
@@ -882,17 +981,31 @@ async function monitorOnce(settings?: AppSettings): Promise<MonitorCounts> {
   const s = settings ?? (await getEffectiveSettings());
   const takenAt = Date.now();
   const ranges = takeRanges();
-  const open = await db.select(signalLight).from(signalsTable).where(inArray(signalsTable.status, OPEN_SIGNAL_STATUSES));
+  const open = await db.select({ ...signalLight, revision: sql<string>`${signalsTable.lastUpdatedAt}::text` })
+    .from(signalsTable).where(inArray(signalsTable.status, OPEN_SIGNAL_STATUSES));
   // The approved snapshot is immutable. Reuse its quote for every missed bar;
   // never reconstruct a historical trade with today's flow or settings.
-  const snapshots = new Map<string, unknown>();
+  // The candidates LEFT JOIN keeps signals whose snapshot is missing (nullable
+  // snapshot_id or a dangling reference) visible instead of failing every pass;
+  // the snapshot query itself is isolated so a transient DB error cannot take
+  // down the whole monitor pass.
+  const snapshots = new Map<string, MonitorSnapshot>();
+  const snapshotIds = new Map<string, string | null>();
+  let snapshotQueryError: string | null = null;
   if (open.length) {
-    const rows = await db
-      .select({ signalId: signalCandidates.signalId, data: marketSnapshots.data })
-      .from(signalCandidates)
-      .innerJoin(marketSnapshots, eq(signalCandidates.snapshotId, marketSnapshots.id))
-      .where(inArray(signalCandidates.signalId, open.map((o) => o.signalId)));
-    for (const row of rows) snapshots.set(row.signalId, row.data);
+    try {
+      const rows = await db
+        .select({ signalId: signalCandidates.signalId, state: signalCandidates.state, snapshotId: signalCandidates.snapshotId,
+          ownerSignalId: marketSnapshots.signalId, data: marketSnapshots.data })
+        .from(signalCandidates)
+        .leftJoin(marketSnapshots, eq(signalCandidates.snapshotId, marketSnapshots.id))
+        .where(inArray(signalCandidates.signalId, open.map((o) => o.signalId)));
+      for (const [id, snap] of indexMonitorSnapshots(rows)) snapshots.set(id, snap);
+      for (const row of rows) snapshotIds.set(row.signalId, row.snapshotId);
+    } catch (err) {
+      snapshotQueryError = (err as Error).message;
+      log("error", "monitor-snapshots-failed", { signals: open.length, error: snapshotQueryError });
+    }
   }
   const counts = { checked: 0, changed: 0, noPrice: 0, errors: 0 };
   setUrgentSymbols(open.map((o) => o.symbol));
@@ -901,6 +1014,29 @@ async function monitorOnce(settings?: AppSettings): Promise<MonitorCounts> {
     const now = Date.now();
     const quote = livePriceOn(sig.symbol, sig.provider);
     const lp = quote && now - quote.updatedAt <= LIVE_PRICE_MAX_AGE_MS && (!sig.provider || quote.provider === sig.provider) ? quote : null;
+    // Costs are only ever taken from the immutable approved snapshot. A
+    // transient snapshot-query failure skips the pass; a missing snapshot is
+    // recorded once as DATA_UNAVAILABLE instead of failing every pass.
+    const decision = decideMonitorSnapshot(snapshots.get(sig.signalId), snapshotQueryError, { expected: {
+      signalId: sig.signalId, snapshotId: snapshotIds.get(sig.signalId), symbol: sig.symbol, exchange: sig.exchange,
+      timeframe: sig.entryTf, direction: sig.direction, strategyVersion: sig.strategyVersion,
+    } });
+    if (decision.action === "SKIP_TRANSIENT") {
+      counts.errors++;
+      continue;
+    }
+    if (decision.action === "SKIP_UNAVAILABLE") continue;
+    if (decision.action === "MARK_UNAVAILABLE") {
+      try {
+        const marked = decision.candidateState !== null && await markUnavailable(sig.signalId,
+          [...SNAPSHOT_UNAVAILABLE_FROM], decision.reason, snapshotIds.get(sig.signalId) ?? null);
+        if (marked) log("error", "monitor-invalid-basis", { signalId: sig.signalId, symbol: sig.symbol, reason: decision.reason });
+      } catch (err) {
+        log("error", "monitor-basis-mark-failed", { signalId: sig.signalId, error: (err as Error).message });
+      }
+      counts.errors++;
+      continue;
+    }
     try {
       const missed = await missedBars(sig, now);
       if (!lp && !missed.length) {
@@ -914,8 +1050,7 @@ async function monitorOnce(settings?: AppSettings): Promise<MonitorCounts> {
       const seenTo = lp ? Math.max(takenAt, sig.lastUpdatedAt.getTime()) : missed[missed.length - 1].closeMs + 1;
       const last = lp?.price ?? missed[missed.length - 1].close;
       const plan = planOf(sig, s);
-      if (!snapshots.has(sig.signalId)) throw new Error(`No approved cost-basis snapshot for signal ${sig.signalId}`);
-      const cost: TradeCost = quoteFromSnapshot(s, snapshots.get(sig.signalId), { requireSavedBasis: true }).quote;
+      const cost = decision.quote;
       const before = stateOf(sig);
       let st = before;
       const hits: Partial<Record<"tp1HitAt" | "tp2HitAt" | "tp3HitAt" | "slHitAt", Date>> = {};
@@ -929,11 +1064,41 @@ async function monitorOnce(settings?: AppSettings): Promise<MonitorCounts> {
         if (next.status === "STOP_LOSS_HIT" && st.status !== next.status) hits.slHitAt = new Date(bar.closeMs);
         st = next;
       }
-      const changed = st.status !== before.status || st.phase !== before.phase;
-      await db.transaction(async (tx) => {
-        const [current] = await tx
-        .update(signalsTable)
-        .set({
+      const applied = await withPaperAccount(async (tx) => {
+        // Candles were fetched outside the lock. Apply only to the exact signal
+        // revision and approved snapshot they were evaluated against.
+        const revision = and(eq(signalsTable.id, sig.id), eq(signalsTable.status, sig.status), sql`${signalsTable.lastUpdatedAt} = ${sig.revision}::timestamptz`);
+        const [current] = await tx.select({ id: signalsTable.id }).from(signalsTable).where(revision);
+        if (!current) return false;
+        const [candidate] = await tx.select({ state: signalCandidates.state, snapshotId: signalCandidates.snapshotId })
+          .from(signalCandidates).where(eq(signalCandidates.signalId, sig.signalId)).for("update");
+        if ((candidate?.snapshotId ?? null) !== (snapshotIds.get(sig.signalId) ?? null)) return false;
+        let riskReason: string | null = null;
+        if (before.phase === "PENDING" && st.fill !== null) {
+          const atMs = Date.now();
+          const commitments = await readAccountCommitments(tx);
+          const reservation = commitments.find((r) => r.id === sig.signalId);
+          const sameSymbol = (symbol: string) => symbol.trim().toUpperCase() === sig.symbol.trim().toUpperCase();
+          if (commitments.some((r) => r.id !== sig.signalId && (sameSymbol(r.symbol) || (r.paperSymbol != null && sameSymbol(r.paperSymbol))))) {
+            riskReason = "One position per pair";
+          } else if (reservation && reservation.paperStatus !== OVER_LIMIT && reservation.paperStatus !== null) {
+            if (commitments.some(invalidPaperCommitment)) riskReason = "Invalid paper account commitment";
+            else {
+              const account = await accountState(s, tx, atMs, commitments, sig.signalId);
+              riskReason = paperFillVeto(reservation, account, plan, st.fill, cost.totalPct, s);
+              if (!riskReason) {
+                const kill = await productionKillSwitchStore(tx).loadStrict();
+                if (kill.active) riskReason = "Paper account kill switch active";
+              }
+            }
+          }
+          if (riskReason) {
+            // Denial consumes no fill, including a catch-up bar that would fill
+            // and close in one step. Close only the unfilled reservation.
+            st = { ...before, phase: "CLOSED", status: "CANCELLED", closedMs: st.filledMs ?? atMs };
+          }
+        }
+        const [updated] = await tx.update(signalsTable).set({
           entryStatus: st.status,
           status: st.phase === "PENDING" ? "SETUP_DETECTED" : st.status === "ACTIVE" ? "ACTIVE_SIGNAL" : st.status,
           entryPrice: st.fill,
@@ -944,22 +1109,18 @@ async function monitorOnce(settings?: AppSettings): Promise<MonitorCounts> {
           exitAt: st.closedMs === null ? null : new Date(st.closedMs),
           exitPrice: st.exit,
           realizedR: st.r,
-          exitReason: st.phase === "CLOSED" ? statusReason(st.status) : null,
+          exitReason: st.phase === "CLOSED" ? riskReason ?? statusReason(st.status) : null,
           lastUpdatedAt: new Date(seenTo),
-          ...hits,
-        })
-        // Skipped when it was cancelled or invalidated since it was read.
-        .where(and(eq(signalsTable.id, sig.id), eq(signalsTable.status, sig.status)))
-        .returning({ id: signalsTable.id });
-        if (!current) return;
-        const [candidate] = await tx.select({ state: signalCandidates.state }).from(signalCandidates).where(eq(signalCandidates.signalId, sig.signalId));
-        if (!candidate) return; // from before the agent panel
+          ...(!riskReason ? hits : {}),
+        }).where(revision).returning({ id: signalsTable.id });
+        if (!updated) return false;
         const moves = statesOf(before, st);
-        if (candidate.state === "DATA_UNAVAILABLE") moves.unshift(before.phase === "OPEN" ? "ACTIVE" : "WAITING_ENTRY");
-        if (moves.length) await advance(tx, sig.signalId, moves, statusReason(st.status), { price: st.exit ?? st.fill ?? last, r: st.r, ambiguous: st.ambiguous }, new Date(st.closedMs ?? st.filledMs ?? now));
+        if (candidate?.state === "DATA_UNAVAILABLE") moves.unshift(before.phase === "OPEN" ? "IN_POSITION" : "WAITING_ENTRY");
+        if (candidate && moves.length) await advance(tx, sig.signalId, moves, riskReason ?? statusReason(st.status), { price: st.exit ?? st.fill ?? last, r: st.r, ambiguous: st.ambiguous }, new Date(st.closedMs ?? st.filledMs ?? now));
         await syncPaper(tx, sig.signalId, plan, st, s);
+        return true;
       });
-      if (!changed) continue;
+      if (!applied || (st.status === before.status && st.phase === before.phase)) continue;
       counts.changed++;
       forgetAnswers();
       const a = alertFor(st);

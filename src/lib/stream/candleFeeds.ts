@@ -5,7 +5,8 @@
  * for four hours and a UTC day. Subscribing to every timeframe would send each trade four times.
  */
 import { TF_MS, type Timeframe } from "@/lib/config";
-import { type Candle, validateCandles } from "@/lib/providers/types";
+import type { Candle } from "@/lib/providers/types";
+import { soundUtcCandle } from "@/lib/providers/linearIntegrity";
 
 export const BASE_TF = "15m" as const;
 const STEP = TF_MS[BASE_TF];
@@ -43,7 +44,7 @@ export const CANDLE_FEEDS: Record<string, CandleFeed> = {
     maxStreams: 1024,
     read: (text) => {
       const d = (JSON.parse(text) as BinanceKline).data;
-      if (d?.e !== "kline" || d.k.i !== BASE_TF) return [];
+      if (d?.e !== "kline" || d.k?.i !== BASE_TF || typeof d.k.x !== "boolean") return [];
       return [{ symbol: d.s, candle: make(d.k.t, d.k.o, d.k.h, d.k.l, d.k.c, d.k.v, d.k.q), closed: d.k.x }];
     },
   },
@@ -59,7 +60,8 @@ export const CANDLE_FEEDS: Record<string, CandleFeed> = {
       const m = JSON.parse(text) as BybitKline;
       if (!m.topic?.startsWith("kline.15.")) return [];
       const symbol = m.topic.slice("kline.15.".length);
-      return (m.data ?? []).map((d) => ({ symbol, candle: make(d.start, d.open, d.high, d.low, d.close, d.volume, d.turnover), closed: d.confirm }));
+      return (m.data ?? []).filter((d) => d.interval === "15" && typeof d.confirm === "boolean")
+        .map((d) => ({ symbol, candle: make(d.start, d.open, d.high, d.low, d.close, d.volume, d.turnover), closed: d.confirm }));
     },
   },
   // 480 subscription requests an hour and 64 KB each. Candles have their own address.
@@ -82,7 +84,7 @@ export const CANDLE_FEEDS: Record<string, CandleFeed> = {
 };
 
 /** The same checks a candle from REST goes through. */
-export const soundCandle = (c: Candle): boolean => validateCandles([c], BASE_TF).length === 1 && c.openTimeMs % STEP === 0 && c.volume >= 0;
+export const soundCandle = (c: Candle): boolean => soundUtcCandle(c, BASE_TF);
 
 /** Sums of prices like 0.1 and 0.2 carry noise that REST does not have. */
 const clean = (v: number) => Number(v.toPrecision(14));

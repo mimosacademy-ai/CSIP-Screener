@@ -9,7 +9,7 @@ import { lifecycleEvents, signalCandidates } from "@/db/schema";
 import type { TradeState } from "./trade";
 
 export const LIFECYCLE = [
-  "CANDIDATE", "EVALUATING", "APPROVED", "WAITING_ENTRY", "ACTIVE", "CLOSED", "REJECTED", "EXPIRED", "INVALIDATED", "CANCELLED", "DATA_UNAVAILABLE",
+  "CANDIDATE", "EVALUATING", "APPROVED", "WAITING_ENTRY", "ACTIVE", "IN_POSITION", "CLOSED", "REJECTED", "MISSED", "EXPIRED", "INVALIDATED", "CANCELLED", "DATA_UNAVAILABLE",
 ] as const;
 export type LifecycleState = (typeof LIFECYCLE)[number];
 
@@ -17,13 +17,17 @@ const MOVES: Record<LifecycleState, readonly LifecycleState[]> = {
   CANDIDATE: ["EVALUATING", "EXPIRED"],
   EVALUATING: ["APPROVED", "REJECTED", "EXPIRED", "INVALIDATED", "DATA_UNAVAILABLE"],
   APPROVED: ["WAITING_ENTRY", "CANCELLED"],
-  WAITING_ENTRY: ["ACTIVE", "EXPIRED", "INVALIDATED", "CANCELLED", "DATA_UNAVAILABLE"],
-  ACTIVE: ["CLOSED", "DATA_UNAVAILABLE"],
+  // ACTIVE is entry eligibility (fresh data + valid entry) before a fill is recorded.
+  WAITING_ENTRY: ["ACTIVE", "MISSED", "IN_POSITION", "EXPIRED", "INVALIDATED", "CANCELLED", "DATA_UNAVAILABLE"],
+  ACTIVE: ["IN_POSITION", "MISSED", "CLOSED", "EXPIRED", "INVALIDATED", "CANCELLED", "DATA_UNAVAILABLE"],
+  // IN_POSITION requires a recorded simulated fill; legacy rows stored this as ACTIVE.
+  IN_POSITION: ["CLOSED", "DATA_UNAVAILABLE"],
   // The state it was in before the interruption, or whatever the candles since then show.
-  DATA_UNAVAILABLE: ["EVALUATING", "WAITING_ENTRY", "ACTIVE", "CLOSED", "EXPIRED", "INVALIDATED", "CANCELLED"],
+  DATA_UNAVAILABLE: ["EVALUATING", "WAITING_ENTRY", "ACTIVE", "IN_POSITION", "CLOSED", "MISSED", "EXPIRED", "INVALIDATED", "CANCELLED"],
   // A rejected setup is looked at again when its next candle closes.
   REJECTED: ["EVALUATING", "EXPIRED"],
   CLOSED: [],
+  MISSED: [],
   EXPIRED: [],
   INVALIDATED: [],
   CANCELLED: [],
@@ -36,9 +40,18 @@ export const canMove = (from: LifecycleState | null, to: LifecycleState) => (fro
 /** The states a trade passes between two readings, in order. A gap can fill and close it at once. */
 export function statesOf(before: TradeState, after: TradeState): LifecycleState[] {
   const out: LifecycleState[] = [];
-  if (before.phase === "PENDING" && after.fill !== null) out.push("ACTIVE");
+  if (before.phase === "PENDING" && after.fill !== null) {
+    // Entry became valid (ACTIVE), then the simulated fill was recorded (IN_POSITION).
+    out.push("ACTIVE", "IN_POSITION");
+  }
   if (before.phase !== "CLOSED" && after.phase === "CLOSED") {
-    out.push(after.fill !== null ? "CLOSED" : after.status === "INVALIDATED" ? "INVALIDATED" : after.status === "CANCELLED" ? "CANCELLED" : "EXPIRED");
+    out.push(
+      after.fill !== null ? "CLOSED"
+        : after.status === "MISSED_ENTRY" ? "MISSED"
+          : after.status === "INVALIDATED" ? "INVALIDATED"
+            : after.status === "CANCELLED" ? "CANCELLED"
+              : "EXPIRED",
+    );
   }
   return out;
 }
@@ -66,7 +79,7 @@ export async function advance(tx: Tx, signalId: string, to: LifecycleState[], re
 /** The label the dashboard shows. It follows from the stored state and the live price, never from the score. */
 export type ValidityLabel = "VALID TO ENTER" | "WAITING FOR ENTRY" | "ENTRY MISSED" | "EXPIRED" | "INVALIDATED" | "CANCELLED" | "ACTIVE" | "CLOSED" | "NO LIVE DATA";
 
-export function validityOf(entryStatus: string, live: { fresh: boolean; inZone: boolean }): ValidityLabel {
+export function validityOf(entryStatus: string, live: { fresh: boolean; inZone: boolean }, dataComplete = true): ValidityLabel {
   switch (entryStatus) {
     case "MISSED_ENTRY":
       return "ENTRY MISSED";
@@ -76,7 +89,7 @@ export function validityOf(entryStatus: string, live: { fresh: boolean; inZone: 
       return entryStatus;
     case "WAITING_FOR_ENTRY":
     case "VALID_ENTRY":
-      return !live.fresh ? "NO LIVE DATA" : live.inZone ? "VALID TO ENTER" : "WAITING FOR ENTRY";
+      return !live.fresh || !dataComplete ? "NO LIVE DATA" : live.inZone ? "VALID TO ENTER" : "WAITING FOR ENTRY";
     case "TRIGGERED":
     case "ACTIVE":
     case "TP1_HIT":

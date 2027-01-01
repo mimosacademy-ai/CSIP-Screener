@@ -70,7 +70,7 @@ export function acceptFrame(text: string, now = Date.now()): void {
     return;
   }
   for (const u of updates) {
-    if (!soundCandle(u.candle)) {
+    if (!soundCandle(u.candle) || u.candle.openTimeMs > now || (u.closed && u.candle.closeTimeMs > now + 3_000)) {
       s.malformed++;
       continue;
     }
@@ -81,9 +81,12 @@ export function acceptFrame(text: string, now = Date.now()): void {
     s.pairs.set(u.symbol, p);
     p.at = now;
     if (!u.closed) {
-      if (!p.forming || u.candle.openTimeMs >= p.forming.openTimeMs) priceFromCandle(s.provider, u.symbol, u.candle.close);
-      // A late frame of a candle that has closed since says nothing new.
-      if (!p.closed.has(u.candle.openTimeMs) && (!p.forming || u.candle.openTimeMs >= p.forming.openTimeMs)) p.forming = u.candle;
+      // Late forming frames must not refresh the live price or replace the preview.
+      if (u.candle.openTimeMs <= now && u.candle.closeTimeMs >= now && !p.closed.has(u.candle.openTimeMs)
+        && (!p.forming || u.candle.openTimeMs >= p.forming.openTimeMs)) {
+        priceFromCandle(s.provider, u.symbol, u.candle.close);
+        p.forming = u.candle;
+      }
       continue;
     }
     // An exchange may confirm a candle a moment before its end by our clock; it is closed all the same.
@@ -168,6 +171,7 @@ async function connect() {
   s.connecting = true;
   try {
     const { active, activeStatus } = await getRegistry();
+    if (!s.started) return;
     if (s.provider !== active.id) leave(s, active.id);
     // Without REST there is no history to add a candle to.
     if (!s.feed || activeStatus === "DEGRADED" || activeStatus === "DISCONNECTED") return;

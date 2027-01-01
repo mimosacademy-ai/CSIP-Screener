@@ -1,0 +1,87 @@
+{
+  "schemaVersion": 1,
+  "verdict": "VERIFIED FAIL",
+  "stagingAccepted": false,
+  "evidence": {
+    "scope": "Synthetic approval adapter versus actual portfolio replay; not scanner end-to-end",
+    "datasetId": "v3.2-synthetic-approval-fixture",
+    "command": "Set CSIP_STAGING_DIAGNOSTICS=1 and run npm run test:v3-32; see STAGING_DIAGNOSTICS output",
+    "observationTimestampMs": 1798765200000,
+    "pair": "BTCUSDT",
+    "venue": "BINANCE",
+    "direction": "LONG",
+    "timeframe": "1h",
+    "regime": "TREND",
+    "forwardBarCount": 0
+  },
+  "cases": [
+    {
+      "id": "complete",
+      "productionStatus": "APPROVED",
+      "replayApproved": true,
+      "approvalParity": "VERIFIED PASS",
+      "productionRawScore": 77.56,
+      "productionAdjustedScore": 71.75,
+      "productionExecutionCostPct": 0.9764,
+      "replayVetoGates": [],
+      "replayLedgerStatus": "WAITING_FOR_ENTRY"
+    },
+    {
+      "id": "missing-book",
+      "productionStatus": "REJECTED",
+      "replayApproved": false,
+      "approvalParity": "VERIFIED PASS",
+      "productionRawScore": 57.04,
+      "productionAdjustedScore": 52.27,
+      "productionExecutionCostPct": 1.0524,
+      "replayVetoGates": ["VENUE", "SCORE"],
+      "replayLedgerStatus": null
+    },
+    {
+      "id": "missing-stress-history",
+      "productionStatus": "UNKNOWN",
+      "replayApproved": true,
+      "approvalParity": "VERIFIED FAIL",
+      "productionRawScore": 77.56,
+      "productionAdjustedScore": 71.75,
+      "productionExecutionCostPct": 0.9764,
+      "replayVetoGates": [],
+      "replayLedgerStatus": "WAITING_FOR_ENTRY",
+      "cause": "Portfolio replay builds a replacement risk input without the production stress budget, factor history or return series."
+    }
+  ],
+  "parityByDimension": {
+    "candidateDirection": "NOT TESTED",
+    "featureScores": "NOT TESTED",
+    "adjustedScores": "NOT TESTED",
+    "marketRegime": "NOT TESTED",
+    "executionCosts": "NOT TESTED",
+    "riskDecisions": "VERIFIED FAIL",
+    "approvalDecisions": "VERIFIED FAIL",
+    "entryConditions": "NOT TESTED",
+    "invalidationConditions": "NOT TESTED",
+    "finalSignalStates": "NOT TESTED",
+    "recordedObservationsThroughBothFullPaths": "BLOCKED"
+  },
+  "signalDiagnostics": {
+    "scope": "Synthetic diagnostic only; production candidate frequencies NOT TESTED",
+    "candidates": 3,
+    "approved": 1,
+    "rejected": 1,
+    "unknown": 1,
+    "rejectionReasons": { "STALE_ORDER_BOOK": 1, "V3 score 52.3 below 70": 1 },
+    "unknownReason": "Missing mandatory BTC/ETH factor history and BTCUSDT return series",
+    "adjustedScoreSamples": [71.75, 52.27, 71.75],
+    "rawScoreSamples": [77.56, 57.04, 77.56],
+    "byDirection": { "LONG": 3, "SHORT": 0 },
+    "byTimeframe": { "1h": 3, "4h": 0 },
+    "byPair": { "BTCUSDT": 3 },
+    "byRegime": { "TREND": 3 }
+  },
+  "productionScoreReachability": {
+    "status": "VERIFIED FAIL",
+    "requiredScore": 70,
+    "scope": "Conservative static bounds for the scanner's current inputs, before independence discounts. Not observed scores.",
+    "upperBoundsByRegime": { "TREND": 65.78, "CHOP": 59.69, "LOW_VOL_SQUEEZE": 64.39, "HIGH_VOL_PANIC": 39.52, "UNCERTAIN": 56.32 }
+  }
+}

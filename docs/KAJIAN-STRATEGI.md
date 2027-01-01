@@ -369,3 +369,19 @@ Sepanjang tempoh reka bentuk, short rugi 0.045R dan long rugi 0.112R bagi setiap
 - Semua masih rugi. Peraturan ini mengurangkan kerugian, bukan menghasilkan untung.
 - Dengan lima tempat, signal mana yang diambil sebahagiannya nasib. Dua belas pilihan rawak pada 30 x kos berakhir antara $4,765 dan $9,695, jadi beza antara 20 dan 30 dalam jadual di atas tidak bermakna.
 - Had: setiap signal dianggap dilihat tepat pada masanya, funding dianggarkan, dan limit dianggap terisi apabila harga menembusinya. Kajian strategi terdahulu pernah membaca tempoh pengesahan.
+
+## Kajian 10: H1 tanpa SR_REACTION (1 Januari 2027)
+
+Soalan dan syarat lulus ditulis sebelum keputusan dilihat. Data: 1 Januari 2023 hingga 25 Jun 2026, 50 pair paling aktif setiap bulan (349 pair), selepas kos 0.19%. Trade yang masih terbuka pada sempadan ditinggalkan. Tempoh terkunci selepas 25 Jun 2026 tidak dibuka.
+
+| H1 | Trade | Purata (julat 95%) | Separuh pertama | Separuh kedua |
+| --- | --- | --- | --- | --- |
+| Peraturan semasa | 56,828 | −0.063R (−0.080 hingga −0.047) | −0.072R | −0.054R |
+| Tanpa SR_REACTION | 53,098 | −0.059R (−0.076 hingga −0.042) | −0.068R | −0.050R |
+
+- **Lebih baik mengikut syarat, tetapi tipis:** mendahului dalam 95.7% sampel (perlu 95%) dan dalam kedua-dua separuh. Bezanya hanya 0.004R setiap trade. Syarat itu untuk satu ujian; dengan keyakinan yang dinaikkan mengikut bilangan ujian seperti Kajian 8, ia tidak lulus.
+- **Tidak untung:** seluruh julat kekal di bawah sifar.
+- SR_REACTION bukan strategi H1 yang paling lemah. Dalam peraturan semasa puratanya −0.055R (14,724 trade), lebih baik daripada purata keseluruhan. Rekod live −0.392R (132 isyarat, akhir Disember 2026) tidak kelihatan dalam mana-mana tahun data ini; purata tahunan terburuk ialah −0.079R (2024).
+- Apabila ia ditutup, strategi lain mengisi kebanyakan tempatnya: 14,724 trade hilang, tetapi jumlah hanya turun 3,730.
+- Tiada tetapan ditukar.
+- Semakan kaedah: kod sebelum `960a9dd` menghasilkan semula tepat 59,480 trade pada −0.062R daripada Kajian 8, dan perbandingan yang sama di situ mendahului 98.4%. Kod semasa memberi 56,828 trade kerana commit itu menutup strategi trend ketika pasaran mendatar. `main` dan cabang pembangunan memberi angka yang sama.

@@ -93,7 +93,7 @@ export type RankedRow = {
   rank: number | null; signalId: string; symbol: string; exchange: string; instrument: "USDT_PERPETUAL"; timeframe: string; direction: string; score: number; rating: string;
   /** Score less points for missing inputs and old prices. Orders signals inside one rating. */
   adjustedScore: number;
-  published: boolean; actionable: boolean; state: string; decision: string | null; validity: ValidityLabel | null; reason: string; entry: number | null; zoneLow: number | null; zoneHigh: number | null; stop: number | null;
+  published: boolean; actionable: boolean; state: string; /** V3.2 canonical lifecycle state for published signals (WAITING/ACTIVE/MISSED/INVALIDATED/EXPIRED/IN_POSITION). */ lifecycleState?: string | null; decision: string | null; validity: ValidityLabel | null; reason: string; entry: number | null; zoneLow: number | null; zoneHigh: number | null; stop: number | null;
   tp1: number | null; tp2: number | null; tp3: number | null; trail: number | null; netRr: number | null; fill: number | null; openR: number | null; resultR: number | null; price: number | null; priceAgeMs: number | null; ageMs: number; at: string;
   regime: string | null; consensus: Consensus | null; strategyVersion: string; btcAlignment: string | null;
   entryStatus: string | null; expiresAt: string | null; costPct: number; notes: PlainNotes;
@@ -124,7 +124,7 @@ export async function rankedSignals(filter: ListFilter = {}): Promise<RankedRow[
   if (filter.exchange) either(eq(signals.exchange, filter.exchange), eq(signalCandidates.exchange, filter.exchange));
   if (filter.tf) either(eq(signals.entryTf, filter.tf), eq(signalCandidates.tf, filter.tf));
   const rows = await db
-    .select({ sig: { ...signalLight, gates: signals.gates }, c: signalCandidates, setup: sql<Snapshot["setup"] | null>`${marketSnapshots.data} -> 'setup'`, paper: paperTrades.status })
+    .select({ sig: { ...signalLight, gates: signals.gates }, c: signalCandidates, snapId: marketSnapshots.id, setup: sql<Snapshot["setup"] | null>`${marketSnapshots.data} -> 'setup'`, paper: paperTrades.status })
     .from(signals)
     .fullJoin(signalCandidates, eq(signalCandidates.signalId, signals.signalId))
     .leftJoin(marketSnapshots, eq(marketSnapshots.id, signalCandidates.snapshotId))
@@ -134,21 +134,23 @@ export async function rankedSignals(filter: ListFilter = {}): Promise<RankedRow[
     .limit(status === "OPEN" || status === "RECENT" ? 2_000 : PAST_ROWS);
   const now = Date.now();
   const costPct = roundTripCostPct(settings);
-  const list = rows.map(({ sig, c, setup, paper }): RankedRow => {
+  const list = rows.map(({ sig, c, snapId, setup, paper }): RankedRow => {
     const symbol = (sig?.symbol ?? c?.symbol) as string;
     const exchange = (sig?.exchange ?? c?.exchange) as string;
     const quote = livePriceOn(symbol, exchange);
     const mine = quote && quote.provider === exchange ? quote : null;
     // After a sleep a signal counts as live only once the candles it missed have been checked: its stop may have been hit meanwhile.
     const fresh = Boolean(mine && now - mine.updatedAt <= LIVE_MS && (!sig || sig.exitAt || now - sig.lastUpdatedAt.getTime() <= CAUGHT_UP_MS));
-    const v = sig ? evaluateEntryValidity(sig, fresh && mine ? mine.price : null, settings, now) : null;
-    const validity = v ? validityOf(v.entryStatus, { fresh, inZone: v.insideEntryZone }) : null;
+    // Missing critical data (no approved snapshot, or the monitor recorded DATA_UNAVAILABLE) prevents an actionable state.
+    const criticalComplete = snapId !== null && c?.state !== "DATA_UNAVAILABLE";
+    const v = sig ? evaluateEntryValidity(sig, fresh && mine ? mine.price : null, settings, now, { criticalDataComplete: criticalComplete }) : null;
+    const validity = v ? validityOf(v.entryStatus, { fresh, inZone: v.insideEntryZone }, criticalComplete) : null;
     const score = (sig?.score ?? c?.score) as number;
     const at = (sig?.detectedAt ?? c?.createdAt) as Date;
     return {
       rank: null, signalId: (sig?.signalId ?? c?.signalId) as string, symbol, exchange, instrument: "USDT_PERPETUAL", timeframe: (sig?.entryTf ?? c?.tf) as string, direction: (sig?.direction ?? c?.direction) as string, score,
       rating: (sig?.rating ?? c?.rating) as string, adjustedScore: Math.max(0, score - 2 * (setup?.missing.length ?? 0) - (sig && !fresh ? 10 : 0)),
-      published: Boolean(sig), actionable: validity === "VALID TO ENTER", state: c?.state ?? (sig?.exitAt ? "CLOSED" : "ACTIVE"), decision: c?.decision ?? null, validity,
+      published: Boolean(sig), actionable: validity === "VALID TO ENTER" && v?.actionable === true, state: c?.state ?? (sig?.exitAt ? "CLOSED" : "ACTIVE"), lifecycleState: v?.lifecycleState ?? null, decision: c?.decision ?? null, validity,
       reason: v?.reason ?? ((c?.reasons as string[] | null)?.[0] ?? "The panel has not looked at it yet"),
       entry: sig?.triggerPrice ?? setup?.entry ?? null, zoneLow: sig?.entryZoneLow ?? setup?.zoneLow ?? null, zoneHigh: sig?.entryZoneHigh ?? setup?.zoneHigh ?? null, stop: v?.stopNow ?? setup?.stop ?? null,
       tp1: sig?.tp1 ?? setup?.tp1 ?? null, tp2: sig?.tp2 ?? setup?.tp2 ?? null, tp3: sig?.tp3 ?? setup?.tp3 ?? null, trail: sig?.trailDistance ?? null, netRr: sig?.netRr ?? setup?.netRr ?? null,

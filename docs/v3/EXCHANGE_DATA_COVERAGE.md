@@ -1,6 +1,6 @@
 # V3.1 Exchange Data Coverage (P0-A / P0-B / P0-C)
 
-**Status:** implemented and unit-tested; **live feeds unverified in this sandbox** (public read-only endpoints `fapi.binance.com` and `api.bybit.com` unreachable). No market data has been fabricated.
+**Status:** implemented and unit-tested. The V3.2 public read-only smoke check reached Binance and Bybit REST and connected to both WS routes without observing a liquidation event in the brief check. No market data has been fabricated. See [V3.2 evidence](V3_2_PRODUCTION_EVIDENCE.md) for the distinction between fixture and live verification.
 
 ## 1. Real public microstructure adapters
 
@@ -8,14 +8,14 @@
 
 | Family | Binance USD-M Futures | Bybit V5 Linear Perps | Notes |
 |---|---|---|---|
-| Open interest | `GET /fapi/v1/openInterestHist` (CONTRACTS) | `GET /v5/market/open-interest` (USD) | `unit` explicit; never infer direction from OI alone |
+| Open interest | `GET /futures/data/openInterestHist` (contract quantity) | `GET /v5/market/open-interest` (linear base quantity via `openInterest`) | Never infer direction from OI alone |
 | Aggressor flow | `GET /fapi/v1/aggTrades` (`m` flag) | `GET /v5/market/recent-trade` (`Buy`/`Sell`) | Native taker buy/sell; CVD never fabricated |
 | Multi-level book | `GET /fapi/v1/depth` | `GET /v5/market/orderbook` | Crossed/one-sided books rejected |
 | Spot reference | `GET /api/v3/ticker/24hr` (explicit SPOT host) | `GET /v5/market/kline?category=spot` | Explicit `marketType: "SPOT"`; never relabel perp as spot |
-| Liquidations | `GET /fapi/v1/allForceOrders` (`FILLED` force orders) | Public `allLiquidation` WebSocket (`BybitLiquidationStream`) | Bybit REST has no liquidation history → returns `null` until WS data arrives |
+| Liquidations | Public `/market/ws/!forceOrder@arr` sampled `FILLED` force orders | Public linear `allLiquidation` WebSocket | No REST fallback; returns `null` before usable observations or after a disconnect. See [V3.2 evidence](V3_2_PRODUCTION_EVIDENCE.md). |
 | Price / funding | Existing provider klines / `premiumIndex` / `fundingRate` | Existing provider klines / `funding/history` | Exact source strings pinned in `VenuePin` |
 
-Every observation carries `V3ObservationMeta`: `exchange`, `instrumentId`, `marketType`, `source`, `receivedAtMs`, `observationMs`, `stale`, `maxAgeMs`. Future timestamp skew >120s is rejected; stale observations are flagged and bounded per-feature caches (`BoundedCache`) deduplicate repeated calls. Bybit's WebSocket buffer is bounded (500 rows) with exponential reconnect backoff and drops stale/disconnected snapshots rather than emitting synthetic liquidations.
+Every V3 observation bundle carries `V3ObservationMeta`: `exchange`, `instrumentId`, `marketType`, `source`, `receivedAtMs`, `observationMs`, `stale`, `maxAgeMs`. Production scoring disallows future observations and receipts, and checks staleness at decision time. Bounded caches avoid repeating recent REST calls. The liquidation receivers use one socket per supported venue, bounded instrument/row retention, and exponential reconnect backoff; a disconnect clears that venue’s buffered evidence.
 
 Other venues (OKX, BITGET, GATE, PIONEX) retain their existing market providers and have **no V3 microstructure adapters** — their absence is reported as `MISSING_MICROSTRUCTURE`, not filled with placeholder values.
 
@@ -44,4 +44,4 @@ Marketable limit orders are classified `MARKETABLE_LIMIT` (taker), passive resti
 
 ## 4. Validation performed
 
-`tests/v3-31-adapters.test.mts` covers mocked valid/empty/malformed/stale/skew/missing-endpoint responses, WebSocket malformed frame and disconnect, 418 IP ban, 429 cooldown, and proof that real `fetchJson` calls from the Binance adapter pass through `RequestGovernor`. `tests/v3-31-fees.test.mts` proves identical orders cost differently by venue, tier and classification. Live feed smoke tests attempted once (read-only `/fapi/v1/time`, `/v5/market/time`): both unreachable from this sandbox.
+`tests/v3-31-adapters.test.mts` covers mocked valid/empty/malformed/stale/skew/missing-endpoint responses, WebSocket malformed frame and disconnect, 418 IP ban, 429 cooldown, and proof that real `fetchJson` calls from the Binance adapter pass through `RequestGovernor`. `tests/v3-31-fees.test.mts` proves identical orders cost differently by venue, tier and classification. See [V3.2 evidence](V3_2_PRODUCTION_EVIDENCE.md) for the latest public endpoint smoke results and the offline score-decomposition test.

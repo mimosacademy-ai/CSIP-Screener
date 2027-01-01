@@ -51,8 +51,14 @@ export type ApprovalInput = {
   };
 };
 
+export type ApprovalStatus = "APPROVED" | "REJECTED" | "UNKNOWN";
+
 export type ApprovalResult = {
+  /** True only when every gate passes; UNKNOWN is never approved. */
   approved: boolean;
+  status: ApprovalStatus;
+  /** Mandatory risk inputs that were missing or malformed; non-empty implies UNKNOWN. */
+  missingInputs: string[];
   vetoes: ApprovalVeto[];
   timeframeCheck: ReturnType<typeof checkTimeframe>;
   venueAlarms: string[];
@@ -96,6 +102,9 @@ export async function evaluateApproval(input: ApprovalInput): Promise<ApprovalRe
     config: input.scoreConfig,
   });
   for (const reason of score.vetoes) vetoes.push({ gate: "SCORE", reason });
+  if (score.direction !== input.blended.direction) {
+    vetoes.push({ gate: "SCORE", reason: `Adjusted evidence supports ${score.direction}, not ${input.blended.direction}` });
+  }
 
   // Cost & funding must be based on the exact pinned venue and instrument.
   const entryExecution = quoteExecutionLeg({ ...input.entryLeg, exchange: input.pin.exchange, instrumentId: input.pin.instrumentId, atMs: input.atMs });
@@ -146,10 +155,21 @@ export async function evaluateApproval(input: ApprovalInput): Promise<ApprovalRe
   for (const v of risk.vetoes.filter((x) => !x.pass)) {
     vetoes.push({ gate: "RISK", reason: `${v.rule}: measured ${v.measured}, threshold ${v.threshold}` });
   }
+  if (risk.status === "UNKNOWN") {
+    vetoes.push({
+      gate: "RISK_DATA",
+      reason: `Mandatory risk inputs unavailable or malformed; decision UNKNOWN (never actionable): ${risk.missingInputs.join("; ")}`,
+    });
+  }
   for (const w of risk.exposure.warnings) vetoes.push({ gate: "RISK_DATA", reason: w });
 
+  const status: ApprovalStatus = risk.status === "UNKNOWN"
+    ? "UNKNOWN"
+    : vetoes.length === 0 ? "APPROVED" : "REJECTED";
   return {
-    approved: vetoes.length === 0,
+    approved: status === "APPROVED",
+    status,
+    missingInputs: risk.missingInputs,
     vetoes,
     timeframeCheck: tf,
     venueAlarms,

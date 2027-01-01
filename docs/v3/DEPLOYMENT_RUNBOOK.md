@@ -6,8 +6,8 @@
 
 1. Obtain explicit authorisation and a dedicated always-on hosting account/plan (Render Free sleeps after 15 minutes and its free database expires after 30 days — it cannot guarantee 24/7 scanning).
 2. Provision a **new** database. Before any migration or write, prove its identity from non-secret metadata: project identifier, hostname and database name. Never print credentials or connection strings. Do not target `mimos-chief-of-staff` or `emdvvvwnhnjmdwiylwkd`.
-3. Confirm `tests/test-db-guard.mts`: ordinary databases must end in `_test`; Supabase requires `ALLOW_TEST_DB_NAME=1` plus an exact `SUPABASE_TEST_PROJECT_REF` match on host/pooler username.
-4. Apply the additive migration `drizzle/0001_v3_venue_pin_and_kill_switch.sql` to the verified dedicated database (all new columns nullable; no existing rows rewritten).
+3. E2E setup is separate: its destructive guard requires an explicitly authorized disposable `_test` database and matching connected identity. Do not run it against the Supabase staging `/postgres` database.
+4. Apply reviewed migrations outside build and startup. The [V3.2 rebuild](../../deploy/v3/rebuild/README.md) applies baseline, venue pinning/kill switch and backend-only access controls only to the allowlisted empty Supabase staging database. It is not an upgrade path for a populated database.
 5. Supply explicit operator account tiers via `V3_FEE_TIERS_JSON` and enable `V3_GOVERNOR_ENABLED=1` after reviewing budgets; otherwise public baseline/conservative fee fallbacks and ungoverned legacy HTTP apply.
 6. Verify real Binance USD-M and Bybit linear public feeds in staging before trusting V3 scores in a live paper account.
 

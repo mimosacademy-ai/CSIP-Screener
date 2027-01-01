@@ -7,8 +7,11 @@
  * decision timestamp (no look-ahead, no future funding or regime leakage).
  */
 import { newTrade, stepTradeWithOrdering, type PriceBar, type TradePlan, type TradeState } from "@/lib/engine/trade";
-import { evaluateApproval, type ApprovalInput } from "./approval";
+import { DEFAULT_SETTINGS } from "@/lib/config";
+import { evaluateApproval, type ApprovalInput, type ApprovalStatus } from "./approval";
 import { markToMarket, type KillSwitchStore, MemoryKillSwitchStore, type OpenMarkPosition } from "./portfolioRisk";
+import { buildCanonicalRiskInput, riskPolicyFromSettings, type RiskHistory, type RiskPolicy } from "./riskInput";
+import { buildProductionApprovalInput, type ProductionApprovalFacts } from "./productionApproval";
 import { settlementTimes, FUNDING_SCHEDULES } from "./fundingV3";
 import type { VenuePin } from "./types";
 
@@ -63,13 +66,18 @@ export type ReplayCandidate = {
   atMs: number;
   timeframe: string;
   pin: VenuePin;
-  approval: Omit<ApprovalInput, "atMs" | "risk" | "funding"> & {
+  approval?: Omit<ApprovalInput, "atMs" | "risk" | "funding"> & {
     funding: Omit<ApprovalInput["funding"], "expectedExitMs">;
   };
+  /** Feed the same observation envelope through the production adapter before replay. */
+  observations?: ProductionApprovalFacts;
   /** Exact plan used to simulate entry/exits after approval. */
   plan: TradePlan;
-  quantity: number;
-  /** Closed bars strictly after `atMs`, in chronological order. */
+  /** Recorded executable quantity, if supplied; otherwise use the replay sizing policy. */
+  quantity?: number;
+  riskHistory?: RiskHistory;
+  riskPolicy?: RiskPolicy;
+  /** Closed bars after `atMs`, in chronological order. */
   forwardBars: readonly ReplayBar[];
   /** Expected holding duration for funding projection (not max hold). */
   expectedHoldingMs?: number;
@@ -111,6 +119,7 @@ export type ReplayReport = {
   events: ReplayEvent[];
   ledger: ReplayLedgerRow[];
   vetoes: Array<{ id: string; atMs: number; gate: string; reason: string }>;
+  decisions: Array<{ id: string; atMs: number; status: ApprovalStatus; /** Absent when the engine could not run. */ score?: number; missingInputs: string[] }>;
   equityCurve: Array<{ timestampMs: number; equity: number; drawdownPct: number }>;
   metrics: {
     trades: number;
@@ -160,47 +169,97 @@ export async function runPortfolioReplay(input: PortfolioReplayInput): Promise<R
   const events: ReplayEvent[] = [];
   const ledger: ReplayLedgerRow[] = [];
   const vetoes: ReplayReport["vetoes"] = [];
-  const positions: OpenMarkPosition[] = [];
-  const reservations: ApprovalInput["risk"]["reservations"] = [];
+  const decisions: ReplayReport["decisions"] = [];
+  const positions = new Map<string, OpenMarkPosition>();
+  const reservations = new Map<string, ApprovalInput["risk"]["candidate"]>();
+  const changes: Array<{ at: number; apply: () => void }> = [];
+  const dayMs = 86_400_000;
   let cash = input.initialEquity;
   let dayStartEquity = input.initialEquity;
   let realisedDayPnl = 0;
+  let day = -Infinity;
+  const setDay = (at: number) => {
+    const next = Math.floor(at / dayMs);
+    if (next > day) { day = next; dayStartEquity = cash; realisedDayPnl = 0; }
+  };
+  const advance = (at: number) => {
+    changes.sort((a, b) => a.at - b.at);
+    while (changes.length && changes[0].at <= at) {
+      const change = changes.shift()!;
+      setDay(change.at);
+      change.apply();
+    }
+    setDay(at);
+  };
   let peak = input.initialEquity;
   let maxDrawdownPct = 0;
   const equityCurve: ReplayReport["equityCurve"] = [];
 
-  const sortedCandidates = [...input.candidates].sort((a, b) => a.atMs - b.atMs || a.id.localeCompare(b.id));
+  const sortedCandidates = [...input.candidates].filter((c) => c.atMs <= input.endMs).sort((a, b) => a.atMs - b.atMs || a.id.localeCompare(b.id));
+  let nextEquitySample = Math.floor((sortedCandidates[0]?.atMs ?? input.endMs) / dayMs) * dayMs;
+  const sample = (at: number) => {
+    advance(at);
+    const { equity } = markToMarket({ dayStartEquity, realisedPnlUtcDay: realisedDayPnl, positions: [...positions.values()] }, at);
+    peak = Math.max(peak, equity);
+    const drawdownPct = peak > 0 ? (peak - equity) * 100 / peak : 0;
+    maxDrawdownPct = Math.max(maxDrawdownPct, drawdownPct);
+    equityCurve.push({ timestampMs: at, equity: Number(equity.toFixed(4)), drawdownPct: Number(drawdownPct.toFixed(4)) });
+  };
+  const sampleThrough = (at: number) => {
+    while (nextEquitySample <= at) { sample(nextEquitySample); nextEquitySample += dayMs; }
+  };
   const riskPct = input.riskPerTradePct ?? 0.5;
-  const riskCashPerTrade = (input.initialEquity * riskPct) / 100;
   for (const cand of sortedCandidates) {
+    sampleThrough(cand.atMs);
+    advance(cand.atMs);
+    const obs = cand.observations;
+    const validEnvelope = !obs || (obs.atMs === cand.atMs && obs.leg.closeTimeMs <= cand.atMs && obs.symbol === cand.pin.symbol &&
+      obs.exchange === cand.pin.exchange && obs.timeframe === cand.timeframe && obs.rec.direction === cand.plan.direction &&
+      obs.rec.entryPrice === cand.plan.entry && obs.rec.stopLoss === cand.plan.stop &&
+      obs.rec.tp1 === cand.plan.tp[0] && obs.rec.tp2 === cand.plan.tp[1] && obs.rec.tp3 === cand.plan.tp[2]);
+    if (!validEnvelope || (!cand.approval && !obs)) {
+      const reason = "Missing or mismatched replay observation envelope";
+      decisions.push({ id: cand.id, atMs: cand.atMs, status: "UNKNOWN", missingInputs: [reason] });
+      vetoes.push({ id: cand.id, atMs: cand.atMs, gate: "PIPELINE", reason });
+      continue;
+    }
     const riskPerUnit = Math.abs(cand.plan.entry - cand.plan.stop);
-    const sizedQuantity = riskPerUnit > 0 ? riskCashPerTrade / riskPerUnit : 0;
-    const sizedNotional = cand.plan.entry * sizedQuantity;
+    const sizedQuantity = cand.quantity ?? obs?.quantity ?? (riskPerUnit > 0 ? (cash * riskPct) / (100 * riskPerUnit) : 0);
+    const sizedNotional = obs?.notional ?? cand.plan.entry * sizedQuantity;
+    const mapped = obs && buildProductionApprovalInput({ ...obs, pin: cand.pin, quantity: sizedQuantity, notional: sizedNotional,
+      // Recorded provider data can be scored in replay, never in the live loader.
+      mode: obs.venueEvidence?.origin === "RECORDED_PROVIDER" ? "RESEARCH" : input.mode,
+    });
+    const supplied = mapped || cand.approval!;
+    const riskHistory = cand.riskHistory ?? (obs && { asOfMs: obs.riskHistoryAsOfMs ?? obs.atMs, series: obs.series, factors: obs.factors });
     // Only history available at cand.atMs is passed into the approval gates.
     const approvalInput: ApprovalInput = {
-      ...cand.approval,
-      blended: { ...cand.approval.blended, quantity: sizedQuantity },
+      ...supplied,
+      pin: cand.pin,
+      mode: input.mode,
+      timeframe: cand.timeframe,
+      entryLeg: { ...supplied.entryLeg, atMs: cand.atMs, notionalUsd: sizedNotional },
+      exitLeg: { ...supplied.exitLeg, atMs: cand.atMs, notionalUsd: sizedNotional },
+      blended: { ...supplied.blended, quantity: sizedQuantity },
       atMs: cand.atMs,
-      funding: { ...cand.approval.funding, expectedExitMs: cand.atMs + (cand.expectedHoldingMs ?? 4 * 3_600_000) },
-      risk: {
-        config: {
-          equity: cash,
-          maxConcurrent: 4, maxTotalRiskPct: 2, maxSameSide: 2, costPerTradePct: cand.costPct,
-          dailyLoss: { dailyLossLimitPct: 2 },
-        },
+      funding: { ...supplied.funding, expectedExitMs: cand.expectedHoldingMs !== undefined ? cand.atMs + cand.expectedHoldingMs : (mapped ? mapped.funding.expectedExitMs : cand.atMs + 4 * 3_600_000) },
+      risk: buildCanonicalRiskInput({
+        atMs: cand.atMs,
+        policy: cand.riskPolicy ?? (mapped ? mapped.risk.config : riskPolicyFromSettings(DEFAULT_SETTINGS, cand.costPct)),
+        account: { equity: cash, dayStartEquity, dayPnl: realisedDayPnl },
         candidate: {
           id: cand.id, symbol: cand.pin.symbol, direction: cand.plan.direction,
-          riskCash: riskCashPerTrade,
-          notional: sizedNotional, kind: "RESERVATION", pin: cand.pin,
+          entry: cand.plan.entry, stop: cand.plan.stop, quantity: sizedQuantity, notional: sizedNotional, kind: "RESERVATION", pin: cand.pin,
         },
-        positions,
-        reservations,
-        markInput: { dayStartEquity, realisedPnlUtcDay: realisedDayPnl, positions },
+        positions: [...positions.values()],
+        reservations: [...reservations.values()],
         killSwitchStore: store,
-      },
+        history: riskHistory,
+      }),
     };
     events.push({ timestampMs: cand.atMs, type: "ORDER_SUBMISSION", tieKey: cand.id, symbol: cand.pin.symbol, venue: cand.pin.exchange });
     const result = await evaluateApproval(approvalInput);
+    decisions.push({ id: cand.id, atMs: cand.atMs, status: result.status, score: result.score.score, missingInputs: result.missingInputs });
     if (!result.approved) {
       for (const v of result.vetoes) vetoes.push({ id: cand.id, atMs: cand.atMs, gate: v.gate, reason: v.reason });
       events.push({ timestampMs: cand.atMs, type: "RISK_LIMIT_BREACH", tieKey: cand.id, symbol: cand.pin.symbol, venue: cand.pin.exchange, detail: result.vetoes.map((v) => `${v.gate}: ${v.reason}`).join("; ") });
@@ -208,15 +267,33 @@ export async function runPortfolioReplay(input: PortfolioReplayInput): Promise<R
       continue;
     }
     events.push({ timestampMs: cand.atMs, type: "ORDER_ACCEPTANCE", tieKey: cand.id, symbol: cand.pin.symbol, venue: cand.pin.exchange });
-    reservations.push(approvalInput.risk.candidate);
+    reservations.set(cand.id, approvalInput.risk.candidate);
 
-    // Deterministic forward simulation with conservative STOP_FIRST ordering.
+    // Compute the single-trade timeline, but expose fills, marks and cash to the
+    // portfolio only after the corresponding bar was available to replay.
     let st: TradeState = { ...newTrade(), costPct: cand.costPct, fundingPct: result.funding.costPct };
     const costFor = () => cand.costPct;
-    for (const b of cand.forwardBars) {
-      events.push({ timestampMs: b.openTimeMs, type: "MARKET_OBSERVATION", tieKey: `${cand.id}:${b.openTimeMs}`, symbol: cand.pin.symbol, venue: cand.pin.exchange });
+    let settlementAt = cand.atMs;
+    const bars = cand.forwardBars.map((b) => ({ ...b, openMs: b.openMs ?? b.openTimeMs, closeMs: b.closeMs ?? b.closeTimeMs }))
+      .filter((b) => b.openMs >= cand.atMs && b.closeMs > b.openMs && b.closeMs <= input.endMs)
+      .sort((a, b) => a.closeMs - b.closeMs);
+    for (const b of bars) {
+      events.push({ timestampMs: b.openMs, type: "MARKET_OBSERVATION", tieKey: `${cand.id}:${b.openMs}`, symbol: cand.pin.symbol, venue: cand.pin.exchange });
       if (st.phase !== "CLOSED") {
         st = stepTradeWithOrdering(cand.plan, st, b, costFor, "STOP_FIRST");
+        const observed = st;
+        changes.push({ at: b.closeMs, apply: () => {
+          if (observed.phase !== "PENDING") reservations.delete(cand.id);
+          if (observed.phase === "OPEN" && observed.fill !== null) {
+            // Reserve the entire original position until settlement; conservative
+            // while replay does not carry separately settled partial-exit cash.
+            positions.set(cand.id, {
+              id: cand.id, symbol: cand.pin.symbol, direction: cand.plan.direction,
+              entryPrice: observed.fill, markPrice: b.close, quantity: sizedQuantity,
+              riskCash: approvalInput.risk.candidate.riskCash,
+            });
+          } else positions.delete(cand.id);
+        } });
         if (st.phase === "OPEN" && st.filledMs === b.openMs) {
           events.push({ timestampMs: b.openMs, type: "FULL_FILL", tieKey: cand.id, symbol: cand.pin.symbol, venue: cand.pin.exchange, detail: `fill ${st.fill}` });
         }
@@ -230,9 +307,10 @@ export async function runPortfolioReplay(input: PortfolioReplayInput): Promise<R
           events.push({ timestampMs: st.closedMs ?? b.closeMs, type: "POSITION_CLOSE", tieKey: cand.id, detail: st.status });
         }
       }
-      events.push({ timestampMs: b.closeTimeMs, type: "CANDLE_CLOSE", tieKey: `${cand.id}:${b.closeTimeMs}`, symbol: cand.pin.symbol, venue: cand.pin.exchange });
+      events.push({ timestampMs: b.closeMs, type: "CANDLE_CLOSE", tieKey: `${cand.id}:${b.closeMs}`, symbol: cand.pin.symbol, venue: cand.pin.exchange });
+      if (st.phase === "CLOSED") { settlementAt = b.closeMs; break; }
     }
-    reservations.splice(reservations.findIndex((r) => r.id === cand.id), 1);
+    changes.push({ at: Math.max(cand.atMs, cand.plan.entryExpiresMs), apply: () => { reservations.delete(cand.id); } });
     const entry = st.fill;
     const exit = st.exit;
     const netR = st.r ?? 0;
@@ -242,9 +320,11 @@ export async function runPortfolioReplay(input: PortfolioReplayInput): Promise<R
     const slippageCash = notional * ((result.entryExecution.slippagePct + result.exitExecution.slippagePct) / 100);
     const netPnl = netR * Math.abs(cand.plan.entry - cand.plan.stop) * sizedQuantity;
     if (entry !== null && exit !== null) {
-      cash += netPnl;
-      const dayUtc = Math.floor((st.closedMs ?? cand.atMs) / 86_400_000) * 86_400_000;
-      events.push({ timestampMs: dayUtc, type: "POSITION_UPDATE", tieKey: `equity:${cand.id}`, detail: `cash ${cash.toFixed(2)}` });
+      changes.push({ at: settlementAt, apply: () => {
+        cash += netPnl;
+        realisedDayPnl += netPnl;
+        events.push({ timestampMs: settlementAt, type: "POSITION_UPDATE", tieKey: `equity:${cand.id}`, detail: `cash ${cash.toFixed(2)}` });
+      } });
     }
     ledger.push({
       id: cand.id, symbol: cand.pin.symbol, venue: cand.pin.exchange,
@@ -264,26 +344,10 @@ export async function runPortfolioReplay(input: PortfolioReplayInput): Promise<R
       events.push({ timestampMs: at, type: "FUNDING_SETTLEMENT", tieKey: venue, venue, detail: "Scheduled settlement" });
     }
   }
+  sampleThrough(input.endMs);
+  if (equityCurve.at(-1)?.timestampMs !== input.endMs) sample(input.endMs);
+  else advance(input.endMs);
   const orderedEvents = sortEvents(events);
-
-  // Daily mark-to-market equity curve.
-  const dayStart = sortedCandidates.length
-    ? Math.floor(sortedCandidates[0].atMs / 86_400_000) * 86_400_000
-    : Math.floor(input.endMs / 86_400_000) * 86_400_000;
-  for (let day = dayStart; day <= input.endMs; day += 86_400_000) {
-    const mtm = markToMarket({
-      dayStartEquity, realisedPnlUtcDay: realisedDayPnl, positions,
-    }, day);
-    peak = Math.max(peak, mtm.equity);
-    maxDrawdownPct = Math.max(maxDrawdownPct, peak > 0 ? ((peak - mtm.equity) / peak) * 100 : 0);
-    equityCurve.push({
-      timestampMs: day,
-      equity: Number(mtm.equity.toFixed(4)),
-      drawdownPct: Number((peak > 0 ? ((peak - mtm.equity) / peak) * 100 : 0).toFixed(4)),
-    });
-    dayStartEquity = mtm.equity;
-    realisedDayPnl = 0;
-  }
 
   const wins = ledger.filter((r) => r.r > 0).length;
   const losses = ledger.filter((r) => r.r < 0).length;
@@ -310,11 +374,12 @@ export async function runPortfolioReplay(input: PortfolioReplayInput): Promise<R
     events: orderedEvents,
     ledger,
     vetoes,
+    decisions,
     equityCurve,
     metrics: {
       trades: ledger.length,
-      approved: sortedCandidates.length - new Set(vetoes.map((v) => v.id)).size,
-      rejected: new Set(vetoes.map((v) => v.id)).size,
+      approved: decisions.filter((d) => d.status === "APPROVED").length,
+      rejected: decisions.filter((d) => d.status !== "APPROVED").length,
       wins, losses,
       netR: Number(ledger.reduce((a, r) => a + r.r, 0).toFixed(6)),
       netPnlCash: Number(ledger.reduce((a, r) => a + r.netPnl, 0).toFixed(4)),

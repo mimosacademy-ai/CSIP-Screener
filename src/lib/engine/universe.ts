@@ -21,6 +21,7 @@ export type UniverseRow = {
   provider: string;
   exchange: string;
   tickSize: number;
+  quantityRules?: InstrumentInfo["quantityRules"];
   pricePrecision: number;
   status: string;
   turnover24h: number;
@@ -140,6 +141,7 @@ export async function refreshUniverse(settings: AppSettings): Promise<{
     provider: provider.id,
     exchange: provider.exchange,
     tickSize: c.tickSize,
+    quantityRules: c.quantityRules,
     pricePrecision: c.pricePrecision,
     status: c.status,
     turnover24h: c.turnover,
@@ -156,7 +158,7 @@ export async function refreshUniverse(settings: AppSettings): Promise<{
     const updatedAt = new Date();
     await db
       .insert(instruments)
-      .values(rows.map(({ hold: _hold, ...r }) => ({ ...r, quoteCoin: "USDT", updatedAt })))
+      .values(rows.map(({ hold: _hold, quantityRules: _quantityRules, ...r }) => ({ ...r, quoteCoin: "USDT", updatedAt })))
       .onConflictDoUpdate({
         target: instruments.symbol,
         set: {

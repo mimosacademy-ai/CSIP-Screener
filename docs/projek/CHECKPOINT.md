@@ -1,0 +1,59 @@
+# Checkpoint
+
+Updated: 2027-01-01 (fourth session, SR_REACTION study)
+Reviewed commit: 99b46475582fd6b58d872a474e7d79346351cd4a
+Development branch: `development/v3.2-reliability` (pushed; not merged to `main`, which is production).
+
+**Next action:** decide with the user how to measure the two publication limits (score ceiling, H4 funding charge) in [V3_2_P0_REMEDIATION_REPORT.md](../v3/V3_2_P0_REMEDIATION_REPORT.md): run the V3 approval in shadow on recorded live setups and count which veto stops them, before any threshold is discussed. Waits for the user for hosted staging, Aiven and any push to `main`.
+
+## Completed and tested
+
+On c53748a (merged as PR 27), with disposable loopback PostgreSQL 16:
+
+- `npm run test:e2e` exit 0, 78 of 78; `npm run test:e2e:race` exit 0, 7 of 7; `npm run test:e2e:worker-recovery` exit 0, 7 of 7.
+- All 32 commands of `npm test` pass; typecheck, lint and build exit 0.
+- Weekly report of the agents (phase 1 of agent reports to presets, approved by the user 2027-01-01): `src/lib/ops/digest.ts`, `/api/weekly`, Research page. `npm run test:ops` 91 of 91 on loopback PostgreSQL. First stored report: Monday 2027-01-04 once deployed. Phase 2, feeding live ideas to the lab, not started.
+- Rebuild SQL also run by a non-superuser owner on real PostgreSQL: committed, and later tables stay closed to API roles.
+
+## Verified facts
+
+- V3 read the ATR rank (0 to 1) as a percentage. Fixed in `productionApproval.ts`; not in `main`.
+- V3 score ceilings with perfect evidence: TREND 73.5, HIGH_VOL_PANIC 73.1, LOW_VOL_SQUEEZE 70.3, CHOP 66.1, against a threshold of 70.
+- H4 is charged about 1.76% stress funding for its 72-bar maximum hold, so its own targets need a stop of about 5.6%.
+- A proposed learning version can never collect its 100 paper trades: only the active version writes them.
+- H1 without SR_REACTION on history: −0.059R against −0.063R, still a loss; no setting changed (Kajian 10 in `docs/KAJIAN-STRATEGI.md`).
+- Live app, 2027-01-01: no Claude key is configured (0 model calls), all agents run on rules. Lab: 3 studies, 0 passed; no proposals.
+
+## Reported, not reproduced
+
+- Staging Supabase project `zloevqdrrbenvzorzzgb` has no application tables while its V3.1 migration is recorded; rebuild not run (needs explicit authorization).
+- Render staging service suspended on an old branch; live Render dashboard overrides unverified from the repo.
+- OpenCode's synthetic reachability score 71.65 shows the threshold is reachable, not profitability.
+
+## Blockers
+
+| Priority | Item | Status |
+| --- | --- | --- |
+| P0 | PG race, H1/H4 E2E, monitor recovery, default privileges | PASS locally |
+| P0 | Scanner/replay parity | 13 envelopes PASS; full scanner process on recorded observations NOT TESTED |
+| P0 | Scanner and maintenance worker recovery | NOT TESTED |
+| P1 | Hosted staging rebuild, grants, Data API denial, Render branch/commands | Needs explicit authorization |
+| P2 | Walk-forward, calibration, net-of-cost, 500 OOS + 200 forward paper trades / 90 days / 3 regimes | Not started |
+| P3 | Agent/worker/schedule/integration inventory | Not started |
+| P4 | Go/no-go; live trading NOT APPROVED | Not started |
+
+## Open questions
+
+- 2027-01-01 live app: 13 charts showed two same-direction open signals. The concurrency mechanism is now verified by the real PG race suite (shared advisory key 724004 + locked recheck); whether the live duplicates came from the older scan-only path or another source remains unconfirmed.
+
+## Assumptions
+
+- `docs/projek/KEMAJUAN.md` and `BACKLOG.md` describe pre-V3 history.
+- The local PG databases are disposable test infrastructure, not staging.
+
+## Decisions
+
+- Development stays on `development/v3.2-reliability`; no merge to `main`, deployment, hosted migration or live trading without explicit approval.
+- PR 24 closed 2027-01-01: every file it adds already exists here in a later form.
+- Fixture evidence must stay labelled synthetic/recorded; never lower a threshold to force a pass.
+- Routing uses the four `csip-*` agents; the main session coordinates and writes this file. See `CLAUDE.md`.

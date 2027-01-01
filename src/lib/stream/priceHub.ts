@@ -191,9 +191,13 @@ export function livePriceOn(symbol: string, provider: string | null | undefined)
 }
 
 /** Every pair's last price in one request. */
-async function allPrices(id: string): Promise<Array<{ symbol: string; price: number }>> {
+async function allPrices(id: string): Promise<Array<{ symbol: string; price: number; time?: number }>> {
   if (id === "BINANCE") return restPrices(); // far lighter than the 24-hour tickers
-  return ((await providerById(id)?.listTickers()) ?? []).map((t) => ({ symbol: t.symbol, price: t.lastPrice }));
+  return ((await providerById(id)?.listTickers()) ?? []).map((t) => ({ symbol: t.symbol, price: t.lastPrice, time: id === "BYBIT" ? t.ts : undefined }));
+}
+
+function acceptablePriceTime(at: number | undefined, now: number): boolean {
+  return at === undefined || (Number.isFinite(at) && at > 0 && at <= now + 30_000);
 }
 
 const pointFrom = (symbol: string, price: number, before: LivePricePoint | undefined, now: number, provider: string): LivePricePoint => {
@@ -218,7 +222,13 @@ export async function followElsewhere(open: Array<{ symbol: string; provider: st
     try {
       const rows = await allPrices(id);
       const now = Date.now();
-      for (const r of rows) if (symbols.has(r.symbol) && r.price > 0) side.prices.set(r.symbol, pointFrom(r.symbol, r.price, side.prices.get(r.symbol), now, id));
+      for (const r of rows) {
+        if (!symbols.has(r.symbol) || !Number.isFinite(r.price) || r.price <= 0 || !acceptablePriceTime(r.time, now)) continue;
+        const before = side.prices.get(r.symbol);
+        const at = Math.min(now, r.time ?? now);
+        if (before && at < before.updatedAt) continue;
+        side.prices.set(r.symbol, pointFrom(r.symbol, r.price, before, at, id));
+      }
     } catch {
       /* the last price grows old, and the signal is then followed from candles */
     }
@@ -240,16 +250,20 @@ export function takeRanges(): Map<string, PriceRange> {
 /** Stores one price. False when it is older than the one already held, which it never replaces. */
 function accept(h: HubState, symbol: string, price: number, eventAt?: number): boolean {
   if (!(Number.isFinite(price) && price > 0)) return false;
+  const now = Date.now();
+  if (!acceptablePriceTime(eventAt, now)) return false;
   const cur = h.prices.get(symbol);
-  if (eventAt && cur?.eventAt && eventAt < cur.eventAt) {
+  if (eventAt !== undefined && cur?.eventAt !== undefined && eventAt < cur.eventAt) {
     h.outOfOrder++;
     return false;
   }
-  const now = Date.now();
-  // A price that was long under way is as old as the exchange says, not as new as its arrival.
-  const updatedAt = eventAt && now - eventAt > STALE_MS ? eventAt : now;
+  // Preserve observation age; delayed quotes must not keep a socket healthy or feed trade ranges.
+  const updatedAt = Math.min(now, eventAt ?? now);
+  const fresh = now - updatedAt <= STALE_MS;
+  if (!fresh && cur) return false;
   h.prices.set(symbol, { ...pointFrom(symbol, price, cur, updatedAt, h.provider), eventAt: eventAt ?? cur?.eventAt });
-  if (updatedAt === now) h.lastMessageAt = now;
+  if (!fresh) return false;
+  h.lastMessageAt = now;
   if (!h.desired.size || h.desired.has(symbol)) {
     const range = h.ranges.get(symbol);
     if (!range) h.ranges.set(symbol, { provider: h.provider, since: now, open: price, high: price, low: price });
@@ -456,6 +470,7 @@ async function connect() {
   try {
     // The exchange may change while this waits, so it is read last, and only one connection is opened.
     const active = (await getRegistry()).active.id;
+    if (!h.started) return;
     // Prices only ever come from the exchange whose candles produced the signals.
     if (h.provider !== active) forget(h, active);
     if (active === "BINANCE") connectBinance(h);
@@ -504,7 +519,7 @@ async function fillGaps(h: HubState, id: string) {
   if (now - h.gapsFilledAt < every || ![...h.desired].some(old)) return;
   h.gapsFilledAt = now;
   for (const r of await allPrices(id)) {
-    if (h.provider === id && h.desired.has(r.symbol) && old(r.symbol) && r.price > 0) accept(h, r.symbol, r.price);
+    if (h.provider === id && h.desired.has(r.symbol) && old(r.symbol) && r.price > 0) accept(h, r.symbol, r.price, r.time);
   }
 }
 
@@ -522,10 +537,11 @@ function noticeSilence(h: HubState) {
 /** REST prices, used on exchanges without a socket here and whenever the socket is silent. */
 async function pollOnce() {
   const h = hub();
-  if (h.pollBusy) return;
+  if (!h.started || h.pollBusy) return;
   h.pollBusy = true;
   try {
     const { active, activeStatus } = await getRegistry();
+    if (!h.started) return;
     if (h.provider !== active.id) {
       forget(h, active.id);
       void connect();
@@ -541,12 +557,15 @@ async function pollOnce() {
       h.transport = "NONE";
       return;
     }
-    const rows = active.id === "BINANCE" ? (await restPrices()).map((p) => ({ symbol: p.symbol, lastPrice: p.price })) : await active.listTickers();
-    if (h.provider !== active.id) return; // the exchange changed while its answer was under way
-    for (const t of rows) if (!h.desired.size || h.desired.has(t.symbol)) accept(h, t.symbol, t.lastPrice);
-    h.connected = true;
-    h.messages++;
-    h.transport = "REST_POLL";
+    const rows = await allPrices(active.id);
+    if (!h.started || h.provider !== active.id) return; // the exchange changed while its answer was under way
+    let fresh = false;
+    for (const t of rows) if (!h.desired.size || h.desired.has(t.symbol)) fresh = accept(h, t.symbol, t.price, t.time) || fresh;
+    if (fresh) {
+      h.connected = true;
+      h.messages++;
+      h.transport = "REST_POLL";
+    }
   } catch {
     /* staleness detection covers a failed poll */
   } finally {
@@ -564,6 +583,14 @@ export function startPriceHub(symbols?: string[]) {
   h.pollTimer = setInterval(() => void pollOnce(), 5000);
   void pollOnce();
   return priceHubStats();
+}
+
+export function stopPriceHub() {
+  const h = hub();
+  h.started = false;
+  clearInterval(h.pollTimer);
+  h.pollTimer = undefined;
+  forget(h, "");
 }
 
 /** Keepalive + stale detection loop. Returns updated stats. */

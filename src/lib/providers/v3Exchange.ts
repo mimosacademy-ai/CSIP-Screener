@@ -1,9 +1,9 @@
 /**
  * Real public exchange V3 microstructure adapters (V3.1 P0-A).
  *
- * Covers Binance USD-M Futures and Bybit V5 linear perpetuals. All requests
- * route through the governed transport (`governedFetchJson`), never use
- * authenticated trading endpoints, and carry explicit provenance, timestamps,
+ * Covers Binance USD-M Futures and Bybit V5 linear perpetuals. REST requests
+ * route through the governed transport (`governedFetchJson`); liquidation events
+ * use public WebSockets. Neither uses authenticated endpoints. Observations carry provenance, timestamps,
  * staleness and gap/skew validation. Missing feeds return null/empty rather
  * than fabricated values.
  */
@@ -16,6 +16,7 @@ import type { BookLevel } from "@/lib/v3/executionV3";
 import type { TimestampedValue } from "@/lib/v3/types";
 import type { LiquidationRow } from "@/lib/v3/microstructure";
 import type { MarketProvider } from "./types";
+import { BINANCE_LIQUIDATION_WS, LIQUIDATION_MAX_AGE_MS, NativeLiquidationStream } from "./v3LiquidationStream";
 
 export type V3Transport = <T>(opts: GovernedFetchOptions) => Promise<T>;
 
@@ -63,11 +64,27 @@ export type OrderBookResult = {
 export type SpotReferenceResult = {
   price: number; observationMs: number | null; marketType: "SPOT"; meta: V3ObservationMeta;
 };
-export type LiquidationResult = { rows: LiquidationRow[]; meta: V3ObservationMeta };
+export type LiquidationResult = { rows: LiquidationRow[]; connectedAtMs: number; meta: V3ObservationMeta };
+
+export const NATIVE_APPROVAL_SOURCES = {
+  BINANCE: { openInterest: "BINANCE:/futures/data/openInterestHist", aggressorFlow: "BINANCE:fapi/v1/aggTrades", liquidations: "BINANCE:WS:/market/!forceOrder@arr" },
+  BYBIT: { openInterest: "BYBIT:/v5/market/open-interest", aggressorFlow: "BYBIT:/v5/market/recent-trade", liquidations: "BYBIT:WS:allLiquidation" },
+} as const;
+
+function liquidationObservation(stream: NativeLiquidationStream, exchange: "BINANCE" | "BYBIT", symbol: string): LiquidationResult | null {
+  stream.start(symbol);
+  const sample = stream.sample(symbol);
+  if (!sample) return null;
+  const { rows, connectedAtMs, observationMs, receivedAtMs } = sample;
+  return {
+    rows, connectedAtMs,
+    meta: meta({ exchange, instrumentId: symbol, source: NATIVE_APPROVAL_SOURCES[exchange].liquidations, observationMs, receivedAtMs, maxAgeMs: LIQUIDATION_MAX_AGE_MS }),
+  };
+}
 
 const DEFAULT_TTL_MS = 30_000;
 const TTL_BY_FEATURE: Record<string, number> = {
-  oi: 60_000, flow: 15_000, book: 5_000, spot: 15_000, liq: 15_000,
+  oi: 60_000, flow: 15_000,
 };
 
 function makeCache(config: V3AdapterConfig) {
@@ -129,63 +146,69 @@ export function createBinanceV3Adapter(config: V3AdapterConfig = {}) {
   const host = config.host ?? BINANCE_FAPI;
   const spotHost = config.spotHost ?? BINANCE_SPOT_API;
   const now = config.now ?? Date.now;
-  const EX: ExchangeId = "BINANCE";
-  const call = <T>(path: string, query: Record<string, string | number | undefined>, endpoint: string, opts: { spot?: boolean } = {}) =>
+  const EX = "BINANCE";
+  const liquidationStream = new NativeLiquidationStream({ venue: EX, url: config.wsUrl ?? BINANCE_LIQUIDATION_WS, socketFactory: config.socketFactory, now });
+  const call = <T>(path: string, query: Record<string, string | number | undefined>, endpoint: string, opts: { spot?: boolean; weight?: number } = {}) =>
     transport<T>({
       host: opts.spot ? spotHost : host,
       limitGroup: opts.spot ? "BINANCE_SPOT" : "Binance futures",
-      path, query, exchange: EX, endpoint, weight: 2, rateLimitPerSecond: 6,
+      path, query, exchange: EX, endpoint, weight: opts.weight ?? 2, rateLimitPerSecond: 6,
       timeoutMs: 12_000, maxAttempts: 3,
     });
 
-  /** Binance USD-M historical OI: /fapi/v1/openInterestHist (weight 1). */
-  async function getOpenInterestHistory(args: { symbol: string; limit?: number }): Promise<TimestampedValue[]> {
+  /** Binance USD-M historical OI: /futures/data/openInterestHist (weight 1). */
+  async function getOpenInterestObservation(args: { symbol: string; limit?: number }): Promise<OpenInterestResult> {
     const limit = Math.max(1, Math.min(500, Math.floor(args.limit ?? 100)));
     const key = `oi:${args.symbol}:${limit}`;
     const hit = cache.get(key) as OpenInterestResult | undefined;
-    if (hit) return hit.rows;
-    const rows = await call<Array<{ t: number; sumOpenInterest: string; sumOpenInterestValue: string }>>(
-      "/fapi/v1/openInterestHist",
+    if (hit) return hit;
+    const rows = await call<Array<{ symbol: string; timestamp: number; sumOpenInterest: string }>>(
+      "/futures/data/openInterestHist",
       { symbol: args.symbol, period: BINANCE_OI_PERIOD["1h"], limit },
       "openInterestHist",
     );
     const received = now();
     const parsed = (Array.isArray(rows) ? rows : [])
-      .map((r) => ({ value: Number(r.sumOpenInterest), timestampMs: Number(r.t) }))
+      .filter((r) => r.symbol === args.symbol)
+      .map((r) => ({ value: Number(r.sumOpenInterest), timestampMs: Number(r.timestamp) }))
       .filter((r) => finite(r.value) && r.value > 0 && finite(r.timestampMs))
       .sort((a, b) => a.timestampMs - b.timestampMs);
     if (parsed.length) checkSkew(parsed.at(-1)!.timestampMs, received);
-    cache.set(key, {
+    const result: OpenInterestResult = {
       rows: parsed,
       unit: "CONTRACTS",
-      meta: meta({ exchange: EX, instrumentId: args.symbol, source: "BINANCE:fapi/v1/openInterestHist", observationMs: parsed.at(-1)?.timestampMs ?? null, receivedAtMs: received, maxAgeMs: 15 * 60_000 }),
-    } satisfies OpenInterestResult, TTL_BY_FEATURE.oi);
-    return parsed;
+      meta: meta({ exchange: EX, instrumentId: args.symbol, source: NATIVE_APPROVAL_SOURCES[EX].openInterest, observationMs: parsed.at(-1)?.timestampMs ?? null, receivedAtMs: received, maxAgeMs: 2 * 3_600_000 }),
+    };
+    cache.set(key, result, TTL_BY_FEATURE.oi);
+    return result;
   }
 
-  /** Binance USD-M native aggressor sides from /fapi/v1/aggTrades (weight 4). */
-  async function getAggressorFlow(args: { symbol: string; limit?: number }) {
+  /** Binance USD-M native aggressor sides from /fapi/v1/aggTrades (weight 20). */
+  async function getAggressorFlowObservation(args: { symbol: string; limit?: number }): Promise<AggressorFlowResult> {
     const limit = Math.max(1, Math.min(1000, Math.floor(args.limit ?? 500)));
     const key = `flow:${args.symbol}:${limit}`;
     const hit = cache.get(key) as AggressorFlowResult | undefined;
-    if (hit) return hit.rows;
+    if (hit) return hit;
     const raw = await call<Array<{ a: number; p: string; q: string; T: number; m: boolean }>>(
-      "/fapi/v1/aggTrades", { symbol: args.symbol, limit }, "aggTrades",
+      "/fapi/v1/aggTrades", { symbol: args.symbol, limit }, "aggTrades", { weight: 20 },
     );
     const received = now();
     const list = Array.isArray(raw) ? raw : [];
+    const seen = new Set<number>();
     const rows = bucketFlow(list.flatMap((t) => {
-      const qty = Number(t.q), timestampMs = Number(t.T);
-      if (!finite(qty) || qty <= 0 || !finite(timestampMs)) return [];
+      const qty = Number(t?.q), timestampMs = t?.T;
+      if (!finite(qty) || qty <= 0 || !finite(timestampMs) || timestampMs <= 0 || timestampMs > received
+        || typeof t.m !== "boolean" || !Number.isSafeInteger(t.a) || seen.has(t.a)) return [];
+      seen.add(t.a);
       // m = buyer is maker: true -> seller is aggressor (taker sell); false -> buyer is taker.
       return [{ timestampMs, buy: t.m === false ? qty : 0, sell: t.m === true ? qty : 0 }];
     }), EX, args.symbol);
-    if (rows.length) checkSkew(rows.at(-1)!.timestampMs, received);
-    cache.set(key, {
+    const result: AggressorFlowResult = {
       rows,
-      meta: meta({ exchange: EX, instrumentId: args.symbol, source: "BINANCE:fapi/v1/aggTrades", observationMs: rows.at(-1)?.timestampMs ?? null, receivedAtMs: received, maxAgeMs: 60_000 }),
-    } satisfies AggressorFlowResult, TTL_BY_FEATURE.flow);
-    return rows;
+      meta: meta({ exchange: EX, instrumentId: args.symbol, source: NATIVE_APPROVAL_SOURCES[EX].aggressorFlow, observationMs: rows.at(-1)?.timestampMs ?? null, receivedAtMs: received, maxAgeMs: 60_000 }),
+    };
+    cache.set(key, result, TTL_BY_FEATURE.flow);
+    return result;
   }
 
   /** Multi-level futures order book: /fapi/v1/depth (weight depends on limit). */
@@ -232,36 +255,7 @@ export function createBinanceV3Adapter(config: V3AdapterConfig = {}) {
     };
   }
 
-  /** Native liquidation force orders: /fapi/v1/allForceOrders (weight 40). */
-  async function getLiquidations(args: { symbol: string; limit?: number }) {
-    const limit = Math.max(1, Math.min(100, Math.floor(args.limit ?? 100)));
-    const key = `liq:${args.symbol}:${limit}`;
-    const hit = cache.get(key) as LiquidationResult | undefined;
-    if (hit) return hit.rows;
-    const raw = await call<Array<{ side: string; origQty: string; averagePrice: string; time: number; status: string }>>(
-      "/fapi/v1/allForceOrders", { symbol: args.symbol, limit }, "allForceOrders",
-    );
-    const received = now();
-    // A liquidated LONG is closed by a SELL force order; a liquidated SHORT by BUY.
-    const rows: LiquidationRow[] = (Array.isArray(raw) ? raw : [])
-      .filter((r) => r.status === "FILLED" && (r.side === "SELL" || r.side === "BUY"))
-      .map((r) => {
-        const qty = Number(r.origQty), px = Number(r.averagePrice), timestampMs = Number(r.time);
-        return {
-          timestampMs, price: px,
-          longLiquidationUsd: r.side === "SELL" && finite(qty) && finite(px) && px > 0 ? qty * px : 0,
-          shortLiquidationUsd: r.side === "BUY" && finite(qty) && finite(px) && px > 0 ? qty * px : 0,
-        };
-      })
-      .filter((r) => finite(r.timestampMs) && r.longLiquidationUsd + r.shortLiquidationUsd > 0)
-      .sort((a, b) => a.timestampMs - b.timestampMs);
-    if (rows.length) checkSkew(rows.at(-1)!.timestampMs, received);
-    cache.set(key, {
-      rows,
-      meta: meta({ exchange: EX, instrumentId: args.symbol, source: "BINANCE:fapi/v1/allForceOrders", observationMs: rows.at(-1)?.timestampMs ?? null, receivedAtMs: received, maxAgeMs: 60_000 }),
-    } satisfies LiquidationResult, TTL_BY_FEATURE.liq);
-    return rows;
-  }
+  const getLiquidationObservation = async ({ symbol }: { symbol: string }) => liquidationObservation(liquidationStream, EX, symbol);
 
   return {
     venuePin: (symbol: string, signalCreatedAtMs: number): VenuePin => pinVenue({
@@ -274,11 +268,18 @@ export function createBinanceV3Adapter(config: V3AdapterConfig = {}) {
       signalCreatedAtMs,
     }),
     fundingIntervalMs: 8 * 3_600_000,
-    getOpenInterestHistory,
-    getAggressorFlow,
+    getOpenInterestHistory: async (args: Parameters<typeof getOpenInterestObservation>[0]) => (await getOpenInterestObservation(args)).rows,
+    getAggressorFlow: async (args: Parameters<typeof getAggressorFlowObservation>[0]) => (await getAggressorFlowObservation(args)).rows,
     getOrderBook,
     getSpotReference,
-    getLiquidations,
+    getLiquidations: async (args: { symbol: string; limit?: number }) => {
+      const sample = await getLiquidationObservation(args);
+      return sample ? sample.rows.slice(-Math.max(1, Math.floor(args.limit ?? sample.rows.length))) : null;
+    },
+    getOpenInterestObservation,
+    getAggressorFlowObservation,
+    getLiquidationObservation,
+    liquidationStream,
     invalidate: () => cache.clear(),
     meta: { cacheStats: () => cache.stats },
   };
@@ -290,96 +291,16 @@ export function createBinanceV3Adapter(config: V3AdapterConfig = {}) {
 
 export const BYBIT_API = process.env.BYBIT_API_HOST ?? "https://api.bybit.com";
 export const BYBIT_WS = process.env.BYBIT_WS_URL ?? "wss://stream.bybit.com/v5/public/linear";
-const BYBIT_OI_INTERVAL: Record<string, string> = { "5m": "5", "15m": "15", "1h": "60", "4h": "240", "1d": "D" };
+const BYBIT_OI_INTERVAL = "1h";
 
-/**
- * Bounded public WebSocket liquidation buffer with reconnect/backoff and
- * gap detection. Never fabricates data when the stream is disconnected.
- */
-export class BybitLiquidationStream {
-  private buffer: LiquidationRow[] = [];
-  private socket: V3SocketLike | null = null;
-  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-  private attempts = 0;
-  private closed = false;
-  private connectedAtMs: number | null = null;
-  private lastMessageMs: number | null = null;
-  private readonly url: string;
-  private readonly socketFactory: (url: string) => V3SocketLike;
-  private readonly now: () => number;
-
+/** Compatibility wrapper; production adapters share one socket per venue. */
+export class BybitLiquidationStream extends NativeLiquidationStream {
+  private symbol = "";
   constructor(opts: { url?: string; socketFactory?: (url: string) => V3SocketLike; now?: () => number } = {}) {
-    this.url = opts.url ?? BYBIT_WS;
-    this.socketFactory = opts.socketFactory ?? ((url: string) => new WebSocket(url) as unknown as V3SocketLike);
-    this.now = opts.now ?? Date.now;
+    super({ ...opts, venue: "BYBIT", url: opts.url ?? BYBIT_WS });
   }
-
-  get state() {
-    return {
-      connected: this.connectedAtMs !== null,
-      attempts: this.attempts,
-      bufferedRows: this.buffer.length,
-      connectedAtMs: this.connectedAtMs,
-      lastMessageMs: this.lastMessageMs,
-    };
-  }
-
-  start(symbol: string): void {
-    this.closed = false;
-    const socket = this.socketFactory(this.url);
-    this.socket = socket;
-    socket.onopen = () => {
-      this.attempts = 0;
-      this.connectedAtMs = this.now();
-      socket.send(JSON.stringify({ op: "subscribe", args: [`allLiquidation.${symbol}`] }));
-    };
-    socket.onmessage = (event) => {
-      try {
-        const msg = JSON.parse(String(event.data)) as {
-          topic?: string; data?: Array<{ S?: string; v?: string; p?: string; T?: number }>;
-        };
-        if (msg.topic !== `allLiquidation.${symbol}` || !Array.isArray(msg.data)) return;
-        this.lastMessageMs = this.now();
-        for (const d of msg.data) {
-          const qtyUsd = Number(d.v), px = Number(d.p), ts = Number(d.T);
-          if (!finite(qtyUsd) || qtyUsd <= 0 || !finite(ts)) continue;
-          const long = d.S === "Sell" ? qtyUsd : 0;
-          const short = d.S === "Buy" ? qtyUsd : 0;
-          this.buffer.push({ timestampMs: ts, price: finite(px) && px > 0 ? px : undefined, longLiquidationUsd: long, shortLiquidationUsd: short });
-        }
-        // Bounded ring buffer; drop oldest observations.
-        if (this.buffer.length > 500) this.buffer = this.buffer.slice(-500);
-      } catch {
-        // Malformed frame is ignored, never converted into synthetic liquidations.
-      }
-    };
-    socket.onerror = () => { /* close event drives reconnect */ };
-    socket.onclose = () => {
-      this.socket = null;
-      this.connectedAtMs = null;
-      if (this.closed) return;
-      this.attempts++;
-      const backoff = Math.min(60_000, 1000 * 2 ** Math.min(this.attempts, 6)) * (0.8 + Math.random() * 0.4);
-      this.reconnectTimer = setTimeout(() => { if (!this.closed) this.start(symbol); }, backoff);
-      this.reconnectTimer.unref?.();
-    };
-  }
-
-  snapshot(maxAgeMs = 60_000): LiquidationRow[] | null {
-    if (this.connectedAtMs === null || this.buffer.length === 0) return null;
-    const cutoff = this.now() - maxAgeMs;
-    const fresh = this.buffer.filter((r) => r.timestampMs >= cutoff);
-    if (fresh.length < this.buffer.length && this.lastMessageMs !== null && this.now() - this.lastMessageMs > maxAgeMs) return null;
-    return fresh;
-  }
-
-  stop(): void {
-    this.closed = true;
-    if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
-    this.socket?.close();
-    this.socket = null;
-    this.connectedAtMs = null;
-  }
+  start(symbol: string): void { this.symbol = symbol; super.start(symbol); }
+  snapshot(maxAgeMs = 60_000): LiquidationRow[] | null { return this.sample(this.symbol, maxAgeMs)?.rows ?? null; }
 }
 
 export function createBybitV3Adapter(config: V3AdapterConfig = {}) {
@@ -387,55 +308,59 @@ export function createBybitV3Adapter(config: V3AdapterConfig = {}) {
   const cache = makeCache(config);
   const host = config.host ?? BYBIT_API;
   const now = config.now ?? Date.now;
-  const EX: ExchangeId = "BYBIT";
-  const streams = new Map<string, BybitLiquidationStream>();
+  const EX = "BYBIT";
+  const liquidationStream = new NativeLiquidationStream({ venue: EX, url: config.wsUrl ?? BYBIT_WS, socketFactory: config.socketFactory, now });
 
   const call = <T>(path: string, query: Record<string, string | number | undefined>, endpoint: string, opts: { weight?: number } = {}) =>
     transport<T>({ host, limitGroup: "BYBIT", path, query, exchange: EX, endpoint, weight: opts.weight ?? 2, rateLimitPerSecond: 8, timeoutMs: 12_000, maxAttempts: 3 });
 
-  async function getOpenInterestHistory(args: { symbol: string; limit?: number }) {
+  async function getOpenInterestObservation(args: { symbol: string; limit?: number }): Promise<OpenInterestResult> {
     const limit = Math.max(1, Math.min(200, Math.floor(args.limit ?? 100)));
     const key = `oi:${args.symbol}:${limit}`;
     const hit = cache.get(key) as OpenInterestResult | undefined;
-    if (hit) return hit.rows;
-    const res = await call<{ retCode: number; retMsg: string; result: { list: Array<{ openInterestValue: string; timestamp: string }> } }>(
-      "/v5/market/open-interest", { category: "linear", symbol: args.symbol, intervalTime: BYBIT_OI_INTERVAL["1h"], limit }, "openInterest",
+    if (hit) return hit;
+    const res = await call<{ retCode: number; retMsg: string; result: { symbol: string; category: string; list: Array<{ openInterest: string; timestamp: string }> } }>(
+      "/v5/market/open-interest", { category: "linear", symbol: args.symbol, intervalTime: BYBIT_OI_INTERVAL, limit }, "openInterest",
     );
-    if (res.retCode !== 0) throw new Error(`Bybit open-interest error: ${res.retMsg}`);
+    if (res.retCode !== 0 || res.result?.symbol !== args.symbol || res.result.category !== "linear") throw new Error("Bybit open-interest response unavailable or identity mismatch");
     const received = now();
-    const rows = (res.result?.list ?? [])
-      .map((r) => ({ value: Number(r.openInterestValue), timestampMs: Number(r.timestamp) }))
-      .filter((r) => finite(r.value) && r.value > 0 && finite(r.timestampMs))
+    const rows = (res.result.list ?? [])
+      .map((r) => ({ value: Number(r?.openInterest), timestampMs: Number(r?.timestamp) }))
+      .filter((r) => finite(r.value) && r.value > 0 && finite(r.timestampMs) && r.timestampMs > 0)
       .sort((a, b) => a.timestampMs - b.timestampMs);
     if (rows.length) checkSkew(rows.at(-1)!.timestampMs, received);
-    cache.set(key, {
-      rows, unit: "USD",
-      meta: meta({ exchange: EX, instrumentId: args.symbol, source: "BYBIT:/v5/market/open-interest", observationMs: rows.at(-1)?.timestampMs ?? null, receivedAtMs: received, maxAgeMs: 15 * 60_000 }),
-    } satisfies OpenInterestResult, TTL_BY_FEATURE.oi);
-    return rows;
+    const result: OpenInterestResult = {
+      rows, unit: "CONTRACTS",
+      meta: meta({ exchange: EX, instrumentId: args.symbol, source: NATIVE_APPROVAL_SOURCES[EX].openInterest, observationMs: rows.at(-1)?.timestampMs ?? null, receivedAtMs: received, maxAgeMs: 2 * 3_600_000 }),
+    };
+    cache.set(key, result, TTL_BY_FEATURE.oi);
+    return result;
   }
 
-  async function getAggressorFlow(args: { symbol: string; limit?: number }) {
+  async function getAggressorFlowObservation(args: { symbol: string; limit?: number }): Promise<AggressorFlowResult> {
     const limit = Math.max(1, Math.min(1000, Math.floor(args.limit ?? 500)));
     const key = `flow:${args.symbol}:${limit}`;
     const hit = cache.get(key) as AggressorFlowResult | undefined;
-    if (hit) return hit.rows;
-    const res = await call<{ retCode: number; retMsg: string; result: { list: Array<{ side: string; size: string; timestamp: string }> } }>(
+    if (hit) return hit;
+    const res = await call<{ retCode: number; retMsg: string; result: { category: string; list: Array<{ execId: string; symbol: string; side: string; size: string; time: string }> } }>(
       "/v5/market/recent-trade", { category: "linear", symbol: args.symbol, limit }, "recentTrade",
     );
-    if (res.retCode !== 0) throw new Error(`Bybit recent-trade error: ${res.retMsg}`);
+    if (res.retCode !== 0 || res.result?.category !== "linear") throw new Error("Bybit recent-trade response unavailable or identity mismatch");
     const received = now();
-    const rows = bucketFlow((res.result?.list ?? []).flatMap((t) => {
-      const size = Number(t.size), timestampMs = Number(t.timestamp);
-      if (!finite(size) || size <= 0 || !finite(timestampMs) || (t.side !== "Buy" && t.side !== "Sell")) return [];
+    const seen = new Set<string>();
+    const rows = bucketFlow((res.result.list ?? []).flatMap((t) => {
+      const size = Number(t?.size), timestampMs = Number(t?.time);
+      if (!finite(size) || size <= 0 || !finite(timestampMs) || timestampMs <= 0 || timestampMs > received
+        || t.symbol !== args.symbol || (t.side !== "Buy" && t.side !== "Sell") || !t.execId || seen.has(t.execId)) return [];
+      seen.add(t.execId);
       return [{ timestampMs, buy: t.side === "Buy" ? size : 0, sell: t.side === "Sell" ? size : 0 }];
     }), EX, args.symbol);
-    if (rows.length) checkSkew(rows.at(-1)!.timestampMs, received);
-    cache.set(key, {
+    const result: AggressorFlowResult = {
       rows,
-      meta: meta({ exchange: EX, instrumentId: args.symbol, source: "BYBIT:/v5/market/recent-trade", observationMs: rows.at(-1)?.timestampMs ?? null, receivedAtMs: received, maxAgeMs: 60_000 }),
-    } satisfies AggressorFlowResult, TTL_BY_FEATURE.flow);
-    return rows;
+      meta: meta({ exchange: EX, instrumentId: args.symbol, source: NATIVE_APPROVAL_SOURCES[EX].aggressorFlow, observationMs: rows.at(-1)?.timestampMs ?? null, receivedAtMs: received, maxAgeMs: 60_000 }),
+    };
+    cache.set(key, result, TTL_BY_FEATURE.flow);
+    return result;
   }
 
   async function getOrderBook(args: { symbol: string; depth?: number }): Promise<OrderBookResult> {
@@ -485,15 +410,7 @@ export function createBybitV3Adapter(config: V3AdapterConfig = {}) {
   }
 
   /** Bybit has no REST liquidation history; public allLiquidation WebSocket only. */
-  async function getLiquidations(args: { symbol: string }): Promise<LiquidationRow[] | null> {
-    let stream = streams.get(args.symbol);
-    if (!stream) {
-      stream = new BybitLiquidationStream({ socketFactory: config.socketFactory, now });
-      streams.set(args.symbol, stream);
-      stream.start(args.symbol);
-    }
-    return stream.snapshot();
-  }
+  const getLiquidationObservation = async ({ symbol }: { symbol: string }) => liquidationObservation(liquidationStream, EX, symbol);
 
   return {
     venuePin: (symbol: string, signalCreatedAtMs: number): VenuePin => pinVenue({
@@ -506,16 +423,26 @@ export function createBybitV3Adapter(config: V3AdapterConfig = {}) {
       signalCreatedAtMs,
     }),
     fundingIntervalMs: 8 * 3_600_000,
-    getOpenInterestHistory,
-    getAggressorFlow,
+    getOpenInterestHistory: async (args: Parameters<typeof getOpenInterestObservation>[0]) => (await getOpenInterestObservation(args)).rows,
+    getAggressorFlow: async (args: Parameters<typeof getAggressorFlowObservation>[0]) => (await getAggressorFlowObservation(args)).rows,
     getOrderBook,
     getSpotReference,
-    getLiquidations,
-    liquidationStreams: streams,
+    getLiquidations: async (args: { symbol: string; limit?: number }) => {
+      const sample = await getLiquidationObservation(args);
+      return sample ? sample.rows.slice(-Math.max(1, Math.floor(args.limit ?? sample.rows.length))) : null;
+    },
+    getOpenInterestObservation,
+    getAggressorFlowObservation,
+    getLiquidationObservation,
+    liquidationStream,
     invalidate: () => cache.clear(),
     meta: { cacheStats: () => cache.stats },
   };
 }
+
+// Shared by the pure public-data loader and the registry; never open a socket until requested.
+export const binanceV3Observations = createBinanceV3Adapter();
+export const bybitV3Observations = createBybitV3Adapter();
 
 /** Attach optional V3 methods to an existing MarketProvider without replacing it. */
 export function attachV3Adapter<T extends MarketProvider>(provider: T, adapter: ReturnType<typeof createBinanceV3Adapter> | ReturnType<typeof createBybitV3Adapter>): T {
@@ -527,5 +454,8 @@ export function attachV3Adapter<T extends MarketProvider>(provider: T, adapter: 
     getOrderBook: adapter.getOrderBook,
     getSpotReference: adapter.getSpotReference,
     getLiquidations: adapter.getLiquidations,
+    getOpenInterestObservation: adapter.getOpenInterestObservation,
+    getAggressorFlowObservation: adapter.getAggressorFlowObservation,
+    getLiquidationObservation: adapter.getLiquidationObservation,
   });
 }

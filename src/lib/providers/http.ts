@@ -101,7 +101,9 @@ export function pauseFor(status: number, retryAfter: string | null, body: string
   const tooFrequent = status === 403 && /too frequent/i.test(body); // Bybit
   if (status !== 418 && status !== 429 && !tooFrequent) return null;
   const until = Number(/banned until (\d{13})/.exec(body)?.[1] ?? NaN) - now;
-  const asked = Math.max(retryAfter ? Number(retryAfter) * 1000 || 0 : 0, until > 0 ? until : 0);
+  const headerDelay = retryAfter === null ? 0 : Number.isFinite(Number(retryAfter))
+    ? Number(retryAfter) * 1000 : Date.parse(retryAfter) - now;
+  const asked = Math.max(0, Number.isFinite(headerDelay) ? headerDelay : 0, until > 0 ? until : 0);
   const usual = tooFrequent ? 10 * 60_000 : status === 418 ? 5 * 60_000 : Math.min(5 * 60_000, 5_000 * 2 ** hits);
   return Math.min(MAX_PAUSE_MS, asked > 0 ? asked + 1_000 : usual);
 }
@@ -152,7 +154,8 @@ export async function fetchJsonDirect<T>(opts: FetchOptions): Promise<T> {
     if (v !== undefined && v !== null && v !== "") url.searchParams.set(k, String(v));
   }
   const retries = opts.retries ?? 3;
-  const group = opts.limitGroup ?? url.host;
+  const bybit = (opts.exchange ?? inferExchange(url.hostname)) === "BYBIT";
+  const group = opts.limitGroup ?? (bybit ? "BYBIT" : url.host);
   let lastErr: unknown;
   for (let attempt = 0; attempt <= retries; attempt++) {
     await recalled();
@@ -200,8 +203,20 @@ export async function fetchJsonDirect<T>(opts: FetchOptions): Promise<T> {
       if (!text.trim().startsWith("{") && !text.trim().startsWith("[")) {
         throw new Error(`Non-JSON response from ${url.host}${url.pathname}: ${text.slice(0, 120)}`);
       }
-      limit.hits = 0;
-      return JSON.parse(text) as T;
+      const data = JSON.parse(text) as T & { retCode?: number };
+      if (bybit && data?.retCode === 10006) {
+        const reset = Number(res.headers.get("x-bapi-limit-reset-timestamp"));
+        const now = Date.now();
+        if (limit.pausedUntil <= now) limit.hits++;
+        const fallback = pauseFor(429, null, "", limit.hits, now) ?? WAIT_OUT_MS;
+        limit.pausedUntil = Math.max(limit.pausedUntil, now + fallback, Math.min(now + MAX_PAUSE_MS, reset + 1000) || 0);
+        limit.status = 429;
+        counters.rateLimited++;
+        if (limit.pausedUntil - now > WAIT_OUT_MS) keepPauses();
+        throw new RateLimitedError(group, limit.pausedUntil);
+      }
+      if (limit.pausedUntil <= Date.now()) limit.hits = 0;
+      return data;
     } catch (err) {
       lastErr = err;
       counters.requestFailures++;

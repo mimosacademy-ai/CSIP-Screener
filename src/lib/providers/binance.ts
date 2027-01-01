@@ -29,6 +29,7 @@ import { createFundingPagination } from "./fundingPagination";
 import { marketOf, type ContractMarket } from "@/lib/markets";
 import { fetchJson, isPaused, pausedUntil, RateLimitedError, sleep } from "./http";
 import { getGovernedHook } from "./v3Governor";
+import { lastClosedOpen, quantityRules, soundUtcCandle } from "./linearIntegrity";
 import { parseKlineCsv, readZip, type CsvRow } from "./zip";
 import {
   type Candle,
@@ -188,7 +189,7 @@ type ExchangeInfo = {
     contractType: string;
     underlyingType?: string;
     pricePrecision: number;
-    filters: Array<{ filterType: string; tickSize?: string }>;
+    filters: Array<{ filterType: string; tickSize?: string; stepSize?: string; minQty?: string; maxQty?: string; notional?: string }>;
     onboardDate?: number;
   }>;
 };
@@ -257,13 +258,17 @@ async function restInstruments(): Promise<InstrumentInfo[]> {
     if (s.contractType !== "PERPETUAL") continue;
     if (s.quoteAsset !== "USDT") continue;
     if (s.status !== "TRADING") continue;
-    const tick = s.filters.find((f) => f.filterType === "PRICE_FILTER")?.tickSize;
+    const tick = Number(s.filters.find((f) => f.filterType === "PRICE_FILTER")?.tickSize);
+    const lot = s.filters.find((f) => f.filterType === "MARKET_LOT_SIZE");
+    const minNotional = s.filters.find((f) => f.filterType === "MIN_NOTIONAL")?.notional;
+    if (!Number.isFinite(tick) || tick <= 0) continue;
     out.push({
       symbol: s.symbol,
       providerSymbol: s.symbol,
       baseCoin: s.baseAsset,
       quoteCoin: s.quoteAsset,
-      tickSize: Number(tick ?? "0.0001") || 0.0001,
+      tickSize: tick,
+      quantityRules: quantityRules(lot?.stepSize, lot?.minQty, lot?.maxQty, minNotional),
       pricePrecision: s.pricePrecision ?? 4,
       status: s.status === "TRADING" ? "Trading" : s.status,
       listedAt: s.onboardDate ?? null,
@@ -279,9 +284,8 @@ export type RestPrice = { symbol: string; price: number; time: number };
 /** All-symbols latest price snapshot (/fapi/v1/ticker/price, request weight 2). */
 export async function restPrices(): Promise<RestPrice[]> {
   const rows = await fapiFetch<Array<{ symbol: string; price: string; time: number }>>("/fapi/v1/ticker/price", {}, 6);
-  const ts = Date.now();
   return rows
-    .map((r) => ({ symbol: r.symbol, price: Number(r.price), time: Number(r.time) || ts }))
+    .map((r) => ({ symbol: r.symbol, price: Number(r.price), time: Number(r.time) }))
     .filter((r) => Number.isFinite(r.price) && r.price > 0);
 }
 
@@ -305,7 +309,8 @@ async function restKlines(args: { symbol: string; tf: Timeframe; startMs?: numbe
   let startTime = args.startMs;
   let guard = 0;
   const step = TF_MS[args.tf];
-  while (out.length < args.limit && guard < 10) {
+  const endTime = Math.min(args.endMs ?? Infinity, lastClosedOpen(args.tf, Date.now()));
+  while (out.length < args.limit && guard < 10 && (startTime === undefined || startTime <= endTime)) {
     guard++;
     // Weighs more the more candles are asked for, so the pace alone does not keep it
     // under the limit; fetchJson watches the weight Binance reports.
@@ -313,7 +318,7 @@ async function restKlines(args: { symbol: string; tf: Timeframe; startMs?: numbe
       symbol: args.symbol,
       interval: BINANCE_INTERVAL[args.tf],
       startTime,
-      endTime: args.endMs,
+      endTime,
       limit: Math.min(1000, args.limit - out.length),
     }, 12);
     if (!rows.length) break;
@@ -336,7 +341,7 @@ async function restKlines(args: { symbol: string; tf: Timeframe; startMs?: numbe
     await sleep(15);
   }
   // In-progress candles are never returned: only CLOSED candles may feed analysis.
-  return validateCandles(out.slice(0, args.limit), args.tf).filter((c) => c.closeTimeMs <= Date.now());
+  return validateCandles(out.filter((c) => soundUtcCandle(c, args.tf) && c.openTimeMs <= endTime && c.openTimeMs >= (args.startMs ?? 0)), args.tf).slice(0, args.limit);
 }
 
 // ---------------------------------------------------------------------------
@@ -623,7 +628,7 @@ async function getFlow(symbol: string): Promise<MarketFlow> {
   return {
     exchange: "BINANCE", instrument: "USDT_PERPETUAL", symbol, ...readBook(levels(book.bids), levels(book.asks)),
     fundingRate: finite(premium?.lastFundingRate), turnover24h: null, openInterestUsd: mark !== null && contracts !== null ? mark * contracts : null,
-    exchangeTimeMs: finite(book.E), receivedAtMs: Date.now(),
+    exchangeTimeMs: finite(book.E), fundingObservationMs: finite(premium?.time), receivedAtMs: Date.now(),
   };
 }
 

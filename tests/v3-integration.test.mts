@@ -7,7 +7,7 @@ import "./env.mts";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { suite, near } from "./v3-helpers.mts";
+import { suite, near, syntheticRiskHistory } from "./v3-helpers.mts";
 import { evaluateApproval, type ApprovalInput } from "../src/lib/v3/approval";
 import { buildMicrostructure } from "../src/lib/v3/microstructure";
 import { pinVenue, assertSameVenue } from "../src/lib/v3/venue";
@@ -194,7 +194,8 @@ const candidate = (id: string, timeframe: string): ReplayCandidate => ({
     funding: { observations: approvalBase.funding.observations, predicted: undefined, maxUncertainWindows: 0 },
     blended: approvalBase.blended, minBlendedNetRR: approvalBase.minBlendedNetRR,
   },
-  plan, quantity: 100, forwardBars: bars, costPct: 0.25, regime: "TREND",
+  plan, quantity: 2, riskHistory: syntheticRiskHistory(at, approvalBase.pin.symbol),
+  forwardBars: bars.map((b) => ({ ...b, openTimeMs: b.openMs, closeTimeMs: b.closeMs })), costPct: 0.25, regime: "TREND",
 });
 const replay = await runPortfolioReplay({
   candidates: [candidate("h1-ok", "1h"), candidate("m15-blocked", "15m")],

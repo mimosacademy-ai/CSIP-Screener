@@ -1,6 +1,6 @@
 /** V3.1 P0-H: deterministic multi-position replay consistency, real-adapter fees, no look-ahead. */
 import "./env.mts";
-import { suite, near } from "./v3-helpers.mts";
+import { suite, near, syntheticRiskHistory } from "./v3-helpers.mts";
 import { runPortfolioReplay, type ReplayCandidate } from "../src/lib/v3/replayEngine";
 import { validateStrategy, tradeStats, type ValidationTrade } from "../src/lib/v3/quantValidation";
 import { VenueFeeProvider } from "../src/lib/providers/venueFees";
@@ -63,7 +63,8 @@ const makeApproval = (ts: number): Omit<ApprovalInput, "atMs" | "risk" | "fundin
 
 const plan = { direction: "LONG" as const, entry: 100, zoneLow: 99, zoneHigh: 101, stop: 97, tp: [103, 106, 109] as [number, number, number], confirmedMs: at, entryExpiresMs: at + 3 * H, maxHoldMs: 7 * 86_400_000 };
 const cand = (id: string, offsetMs: number, futureBars: ReplayCandidate["forwardBars"]): ReplayCandidate => ({
-  id, atMs: at + offsetMs, timeframe: "1h", pin, approval: makeApproval(at + offsetMs), plan, quantity: 100,
+  id, atMs: at + offsetMs, timeframe: "1h", pin, approval: makeApproval(at + offsetMs), plan, quantity: 2,
+  riskHistory: syntheticRiskHistory(at + offsetMs, pin.symbol),
   costPct: quote.fee.ratePct / 100, regime: "TRENDING", expectedHoldingMs: 2 * H, forwardBars: futureBars,
 });
 const bar = (t0: number, high: number, low: number, close: number) => ({ openTimeMs: t0, closeTimeMs: t0 + H, open: 100, high, low, close, volume: 1000 });
@@ -72,9 +73,9 @@ const baseArgs = { datasetId: "v3.1-replay-consistency", initialEquity: 10_000, 
 const multi = await runPortfolioReplay({
   ...baseArgs,
   candidates: [
-    cand("c1", 0, [bar(at, 104, 99, 103.5)]),
-    cand("c2", H, [bar(at + H, 104, 99, 103.5)]),
-    cand("c3", 2 * H, [bar(at + 2 * H, 104, 99, 103.5)]),
+    cand("c1", 0, [bar(at, 110, 99, 109.5)]),
+    cand("c2", H, [bar(at + H, 110, 99, 109.5)]),
+    cand("c3", 2 * H, [bar(at + 2 * H, 110, 99, 109.5)]),
   ],
 });
 const timedEvents = multi.events.filter((e) => typeof e.timestampMs === "number");
@@ -82,16 +83,22 @@ t.check("multi-position replay produces deterministic ordered events", timedEven
 t.check("multi-position replay records all three venue-pinned candidates", new Set(multi.ledger.map((r) => r.venue)).size === 1 && multi.ledger.length === 3, multi.ledger.length);
 
 // No look-ahead: earlier candidate only sees bars after its own timestamp
-const firstOnly = await runPortfolioReplay({ ...baseArgs, candidates: [cand("c1", 0, [bar(at, 104, 99, 103.5)])] });
+const firstOnly = await runPortfolioReplay({ ...baseArgs, candidates: [cand("c1", 0, [bar(at, 110, 99, 109.5)])] });
 const sameFirst = multi.ledger.find((r) => r.id === "c1");
 const singleFirst = firstOnly.ledger.find((r) => r.id === "c1");
 t.check("earlier trade identical when later candidates are removed (no look-ahead)", JSON.stringify(sameFirst) === JSON.stringify(singleFirst));
 const repeated = await runPortfolioReplay({ ...baseArgs, candidates: [
-  cand("c1", 0, [bar(at, 104, 99, 103.5)]),
-  cand("c2", H, [bar(at + H, 104, 99, 103.5)]),
-  cand("c3", 2 * H, [bar(at + 2 * H, 104, 99, 103.5)]),
+  cand("c1", 0, [bar(at, 110, 99, 109.5)]),
+  cand("c2", H, [bar(at + H, 110, 99, 109.5)]),
+  cand("c3", 2 * H, [bar(at + 2 * H, 110, 99, 109.5)]),
 ] });
 t.check("replay is deterministic across identical runs", JSON.stringify(multi.ledger) === JSON.stringify(repeated.ledger));
+const overlap = await runPortfolioReplay({ ...baseArgs, candidates: [
+  cand("prior", 0, [bar(at, 110, 99, 109.5)]),
+  cand("overlap", H / 2, []),
+] });
+t.check("a future candle cannot free the current reservation or same-symbol slot", overlap.decisions[1]?.status === "REJECTED" &&
+  overlap.vetoes.some((v) => v.id === "overlap" && v.reason.includes("One position per pair")), overlap.vetoes);
 
 // Venue fee difference propagates into replay costs
 const publicSchedule = fees.load({ exchange: "BINANCE", accountTierId: "UNKNOWN" }).schedule;

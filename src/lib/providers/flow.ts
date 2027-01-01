@@ -10,6 +10,8 @@ export type MarketFlow = FlowInput & {
   openInterestUsd: number | null;
   /** Time on the exchange's own clock; null when it does not send one. */
   exchangeTimeMs: number | null;
+  /** Funding endpoint's own timestamp, not the order-book timestamp. */
+  fundingObservationMs?: number | null;
   receivedAtMs: number;
 };
 
@@ -18,7 +20,11 @@ export const DEPTH_BAND = 0.0025;
 
 type Level = [price: number, size: number];
 export const levels = (rows: Array<[string, string]> | undefined): Level[] =>
-  (rows ?? []).map(([p, q]): Level => [Number(p), Number(q)]).filter(([p, q]) => p > 0 && q > 0);
+  (Array.isArray(rows) ? rows : []).flatMap((row): Level[] => {
+    if (!Array.isArray(row)) return [];
+    const [p, q] = row.map(Number);
+    return p > 0 && q > 0 && Number.isFinite(p) && Number.isFinite(q) && Number.isFinite(p * q) ? [[p, q]] : [];
+  });
 
 export function spreadPct(bid: number, ask: number): number | null {
   return bid > 0 && ask >= bid ? ((ask - bid) / ((ask + bid) / 2)) * 100 : null;

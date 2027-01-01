@@ -34,9 +34,9 @@ services:
     region: singapore
     plan: standard
     buildCommand: npm ci --include=dev
-    # Reviewed-only: apply drizzle/0001_v3_venue_pin_and_kill_switch.sql to the
-    # dedicated database before starting workers. Never point at the protected
-    # Supabase project mimos-chief-of-staff.
+    # Keep database migrations out of build/start commands. For the allowlisted
+    # fresh Supabase staging project only, see rebuild/README.md for the separate
+    # operator procedure before starting services. Never target protected data.
     startCommand: npx tsx scripts/v3-worker.mts
     envVars:
       # Recommended for staging review (enable only after fee tiers are configured):

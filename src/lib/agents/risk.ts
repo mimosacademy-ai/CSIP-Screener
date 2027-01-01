@@ -71,14 +71,22 @@ export function decideRisk(snap: Snapshot, account: AccountState, s: AppSettings
   const size = setup.stop === null || costProblem ? null : positionSize(account.equity, riskPct, worst, setup.stop, cost);
   check("Position size", size !== null && size.leverage <= s.risk.maxLeverage, size === null ? "Cannot be sized" : `${size.leverage.toFixed(1)}x of equity, at most ${s.risk.maxLeverage}x`);
 
+  checks.push(...accountRiskChecks(account, s, snap.symbol, snap.direction, riskPct));
+  return { allowed: checks.every((c) => c.pass), overLimit: onlyOverLimit(checks), checks, size, riskPct, account };
+}
+
+/** The same account rules apply when reserving capacity and when consuming that reservation. */
+export function accountRiskChecks(account: AccountState, s: AppSettings, symbol: string, direction: string, riskPct: number): RiskCheck[] {
+  const checks: RiskCheck[] = [];
+  const check = (name: string, pass: boolean, detail: string) => checks.push({ name, pass, detail });
   const lossPct = account.dayStartEquity > 0 ? (-account.dayPnl / account.dayStartEquity) * 100 : 100;
   check("Daily loss limit", lossPct < s.risk.dailyLossLimitPct, `${Math.max(0, lossPct).toFixed(2)}% lost today, limit ${s.risk.dailyLossLimitPct}%`);
   check("Positions at once", account.open.length < s.risk.maxConcurrent, `${account.open.length} of ${s.risk.maxConcurrent} in use`);
   const total = account.open.reduce((a, p) => a + p.riskPct, 0) + riskPct;
   check("Total risk", total <= s.risk.maxTotalRiskPct + 1e-9, `${total.toFixed(2)}% with this one, limit ${s.risk.maxTotalRiskPct}%`);
-  const side = account.open.filter((p) => p.direction === snap.direction).length;
-  check("Positions on one side", s.maxOpenPerSide === 0 || side < s.maxOpenPerSide, s.maxOpenPerSide === 0 ? "No limit set" : `${side} of ${s.maxOpenPerSide} ${snap.direction.toLowerCase()}s in use`);
-  check("One position per pair", !account.open.some((p) => p.symbol === snap.symbol) && !account.signalled?.includes(snap.symbol), "Two positions in one pair would be one larger bet");
-
-  return { allowed: checks.every((c) => c.pass), overLimit: onlyOverLimit(checks), checks, size, riskPct, account };
+  const side = account.open.filter((p) => p.direction === direction).length;
+  check("Positions on one side", s.maxOpenPerSide === 0 || side < s.maxOpenPerSide, s.maxOpenPerSide === 0 ? "No limit set" : `${side} of ${s.maxOpenPerSide} ${direction.toLowerCase()}s in use`);
+  const sameSymbol = (other: string) => other.trim().toUpperCase() === symbol.trim().toUpperCase();
+  check("One position per pair", !account.open.some((p) => sameSymbol(p.symbol)) && !account.signalled?.some(sameSymbol), "Two positions in one pair would be one larger bet");
+  return checks;
 }
