@@ -36,4 +36,4 @@ None of these staging steps were executed here.
 
 ## 4. Review caveat
 
-The current monitor worker heartbeat is not a source of market-data freshness. It must not be used as a candle/book/funding observation timestamp. Live venue-health monitoring remains incomplete until the worker consumes actual provider telemetry; see the follow-up review comment on PR #23.
+The monitor worker now polls the configured Binance or Bybit V3 adapter for a timestamped order book and recent aggressor-flow observations. It derives book freshness, flow freshness, cross-source skew, spread, provider availability and the venue circuit state from those results. Missing or stale observations are reported as degraded/missing microstructure; worker heartbeat time is never substituted for market-data time. Candle and funding freshness are not currently claimed by this monitor, and venues other than Binance/Bybit are rejected explicitly. Live public-exchange behaviour remains unverified until a separately approved live probe.
