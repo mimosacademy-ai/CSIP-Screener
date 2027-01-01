@@ -101,7 +101,8 @@ export class VenueFeeProvider {
     overrides?: VenueFeeSchedule["accountOverrides"];
   }): LoadedFeeSchedule {
     const exchange = args.exchange.toUpperCase();
-    const key = `${exchange}|${args.accountTierId ?? ""}|${args.instrumentId ?? ""}`;
+    const overrideKey = JSON.stringify(args.overrides ?? {});
+    const key = `${exchange}|${args.accountTierId ?? ""}|${args.instrumentId ?? ""}|${overrideKey}`;
     const cached = this.cache.get(key);
     if (cached) return cached;
 
