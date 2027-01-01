@@ -10,12 +10,47 @@ export type ProductionVenueEvidence = {
 
 const pending = new Map<string, Promise<ProductionVenueEvidence>>();
 
+/**
+ * Deterministic, explicitly labelled seam for offline E2E fixtures. Test code
+ * may install a transport that returns venue-shaped observations, but the seam
+ * can never supply `LIVE_PROVIDER` evidence: fixture data stays labelled
+ * `SYNTHETIC_FIXTURE`/`RECORDED_PROVIDER` and the approval path evaluates it in
+ * research mode. Production code never installs a seam.
+ */
+export type VenueEvidenceSeam = (args: { exchange: string; symbol: string }) => Promise<ProductionVenueEvidence | null> | ProductionVenueEvidence | null;
+
+let venueEvidenceSeam: VenueEvidenceSeam | null = null;
+
+export function setVenueEvidenceSeamForTests(seam: VenueEvidenceSeam | null): void {
+  if (seam !== null && process.env.CSIP_E2E_FIXTURE_EVIDENCE !== "1") {
+    throw new Error("The deterministic venue-evidence seam is disabled unless CSIP_E2E_FIXTURE_EVIDENCE=1");
+  }
+  venueEvidenceSeam = seam;
+}
+
 async function readObservation<T>(read: () => Promise<T> | undefined): Promise<T | null> {
   try { return await read() ?? null; } catch { return null; }
 }
 
 /** One snapshot per in-flight venue/contract; constituent feeds fail independently. */
-export function loadProductionVenueEvidence({ exchange, symbol }: { exchange: string; symbol: string }): Promise<ProductionVenueEvidence> {
+export function loadProductionVenueEvidence(args: { exchange: string; symbol: string }): Promise<ProductionVenueEvidence> {
+  if (venueEvidenceSeam) {
+    return Promise.resolve()
+      .then(() => venueEvidenceSeam!(args))
+      .then((evidence) => {
+        if (evidence) {
+          if (evidence.origin === "LIVE_PROVIDER") {
+            throw new Error("A fixture evidence seam cannot impersonate LIVE_PROVIDER observations");
+          }
+          return evidence;
+        }
+        return loadLiveProductionVenueEvidence(args);
+      });
+  }
+  return loadLiveProductionVenueEvidence(args);
+}
+
+function loadLiveProductionVenueEvidence({ exchange, symbol }: { exchange: string; symbol: string }): Promise<ProductionVenueEvidence> {
   const key = `${exchange}:${symbol}`;
   const inFlight = pending.get(key);
   if (inFlight) return inFlight;

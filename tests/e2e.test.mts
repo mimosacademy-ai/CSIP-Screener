@@ -49,6 +49,11 @@ type MarketFlow = import("../src/lib/providers/flow").MarketFlow;
 globalThis.fetch = async () => { throw new Error("Network disabled in E2E fixture"); };
 globalThis.WebSocket = class { constructor() { throw new Error("Network disabled in E2E fixture"); } } as unknown as typeof WebSocket;
 
+// Deterministic, explicitly labelled SYNTHETIC_FIXTURE venue observations feed
+// the real approval gate. This is not live evidence and is never relabelled.
+const { installE2eVenueEvidenceSeam } = await import("./v3-32-e2e-evidence.mts");
+installE2eVenueEvidenceSeam();
+
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 let passed = 0;
 let failed = 0;
@@ -62,11 +67,25 @@ await db.execute(sql`truncate signals, signal_candidates, market_snapshots, agen
 
 /* ---------- a stand-in exchange ---------- */
 const VENUE = "BYBIT";
-const candle = (symbol: string, tf: Timeframe, open: number): Candle => {
-  const phase = [...symbol].reduce((sum, ch) => sum + ch.charCodeAt(0), 0) / 41;
-  const at = (x: number) => 100 + 4 * Math.sin(x / 7e7 + phase) + Math.sin(x / 9e6 - phase);
-  const [a, b] = [at(open), at(open + TF_MS[tf])];
-  return { openTimeMs: open, closeTimeMs: open + TF_MS[tf] - 1, open: a, close: b, high: Math.max(a, b) + 0.2, low: Math.min(a, b) - 0.2, volume: 1000 + (open / TF_MS[tf]) % 7, turnover: 100_000 };
+// Deterministic, gently trending fixture market. The newest closed bar is
+// pinned near 100 (the fixture entry); older bars trend down, with a small
+// pullback every fifth bar. This gives the real MTF/regime analysis a coherent
+// LONG structure and benign return/beta series. It is synthetic fixture data,
+// not a claim about any live market. `indexFromEnd` is 0 for the newest bar.
+const candle = (tf: Timeframe, open: number, indexFromEnd: number): Candle => {
+  const step = TF_MS[tf];
+  const bar = Math.round(open / step);
+  const closeTrend = Math.exp(-indexFromEnd * 0.0022);
+  const closePull = bar % 5 === 4 ? 0.9975 : 1;
+  const close = 100 * closeTrend * closePull;
+  const openTrend = Math.exp(-(indexFromEnd + 1) * 0.0022);
+  const openPull = (bar - 1) % 5 === 4 ? 0.9975 : 1;
+  const openPx = 100 * openTrend * openPull;
+  return {
+    openTimeMs: open, closeTimeMs: open + step - 1, open: openPx, close,
+    high: Math.max(openPx, close) * 1.0008, low: Math.min(openPx, close) * 0.9992,
+    volume: 1000 + (bar % 7), turnover: 100_000,
+  };
 };
 const stub = {
   id: VENUE, label: "Stand-in", exchange: VENUE,
@@ -74,7 +93,8 @@ const stub = {
     const step = TF_MS[tf];
     const end = Math.min(endMs ?? Date.now(), Date.now());
     const first = startMs === undefined ? Math.floor(end / step) * step - limit * step : Math.ceil(startMs / step) * step;
-    return Array.from({ length: limit }, (_, i) => candle(symbol, tf, first + i * step)).filter((c) => c.closeTimeMs < end);
+    return Array.from({ length: limit }, (_, i) => candle(tf, first + i * step, limit - 1 - i))
+      .filter((c) => c.closeTimeMs < end);
   },
   listTickers: async () => [], listInstruments: async () => [],
 };
@@ -85,8 +105,19 @@ connect(stub);
 bybitProvider.getKlines = (args) => stub.getKlines(args); // The recovery monitor looks up the pinned venue by ID.
 const price = (symbol: string, p: number, age = 0) => livePrices().set(symbol, { symbol, price: p, prevPrice: p, direction: "FLAT", updatedAt: Date.now() - age, provider: VENUE });
 
-async function setup(symbol: string, change: (snap: Snapshot) => void = () => {}, tf: ProductionFrame = "1h") {
+type PlanOverrides = Partial<{
+  entryPrice: number; triggerPrice: number; entryZoneLow: number; entryZoneHigh: number;
+  stopLoss: number; invalidationLevel: number; tp1: number; tp2: number; tp3: number;
+  rrTp1: number; rrTp2: number; rrTp3: number; netRr: number;
+}>;
+
+async function setup(symbol: string, change: (snap: Snapshot) => void = () => {}, tf: ProductionFrame = "1h", plan: PlanOverrides = {}) {
   const settings = await getEffectiveSettings(tf);
+  // The synthetic levels use a tight ~1% stop. At the default 0.5% risk that
+  // sizes a ~45%-of-equity notional, and the real BTC beta-exposure cap (25%)
+  // then vetoes the fixture. Use a stricter, conservative fixture risk so the
+  // same levels size realistically; no guard, threshold or cap is relaxed.
+  settings.risk.riskPerTradePct = 0.2;
   const { id: presetId, config: preset } = presetForTimeframe(tf);
   const row: UniverseRow = {
     symbol, baseCoin: symbol.slice(0, -4), exchange: VENUE, provider: VENUE, status: "Trading", historyOk: true,
@@ -99,10 +130,14 @@ async function setup(symbol: string, change: (snap: Snapshot) => void = () => {}
   // No stored approval, measured venue history, or approval override is fabricated.
   const rec = {
     ...base, setup: true, score: 88, rating: "A" as const, anchorMs: mtf.analyses[tf].openTimeMs, entryPrice: 100, triggerPrice: 100, entryZoneLow: 99.9, entryZoneHigh: 100.1,
-    stopLoss: 99, invalidationLevel: 99, tp1: 101, tp2: 102, tp3: 103, rrTp1: 1, rrTp2: 2, rrTp3: 3, netRr: 2.2, stopAtr: 1.5, atrPct: 0.5, missing: [], gates: base.gates.map((x) => ({ ...x, pass: true })),
+    // 2-unit stop with a 1/3/5R target ladder: wide enough for the conservative
+    // V3 blended-RR/probability model while the lifecycle still fills at 100
+    // and stops on a deterministic print below 98.
+    stopLoss: 98, invalidationLevel: 98, tp1: 102, tp2: 106, tp3: 110, rrTp1: 1, rrTp2: 3, rrTp3: 5, netRr: 4.6, stopAtr: 1.5, atrPct: 0.5, missing: [], gates: base.gates.map((x) => ({ ...x, pass: true })),
+    ...plan,
   };
   const now = Date.now();
-  const flow: MarketFlow = { exchange: VENUE, instrument: "USDT_PERPETUAL", symbol, bid: 99.99, ask: 100.01, spreadPct: 0.02, imbalance: 0.3, depthUsd: 1e6, fundingRate: 0.0001, openInterestUsd: 1e8, turnover24h: 1e9, exchangeTimeMs: now, receivedAtMs: now };
+  const flow: MarketFlow = { exchange: VENUE, instrument: "USDT_PERPETUAL", symbol, bid: 99.99, ask: 100.01, spreadPct: 0.02, imbalance: 0.3, depthUsd: 1e6, fundingRate: 0.0001, openInterestUsd: 1e8, turnover24h: 1e9, exchangeTimeMs: now, fundingObservationMs: now - 1000, receivedAtMs: now };
   const view = { regime4h: "TRENDING_UP", regime1h: "TRENDING_UP", side4h: 1, side1h: 1, atrRank1h: 0.5 } as const;
   const snap = buildSnapshot({ symbol, exchange: VENUE, tf, rec, mtf, flow, market: { btc: view, eth: view }, settings });
   for (const f of Object.values(snap.frames)) {
@@ -117,7 +152,15 @@ const path = async (id: string) => (await db.select({ to: t.lifecycleEvents.toSt
 const paperOf = async (id: string) => (await db.select().from(t.paperTrades).where(eq(t.paperTrades.signalId, id)))[0];
 const count = async (table: never) => (await db.select({ n: sql<number>`count(*)::int` }).from(table))[0].n;
 type Fixture = Awaited<ReturnType<typeof setup>>;
-const publish = (x: Fixture) => publishSignal(x.ctx, x.rec, x.tf, x.flow);
+const publish = (x: Fixture) => {
+  // The stand-in book is re-quoted at publication time so the 30s freshness
+  // guard measures a live-looking fixture book; prices/levels are unchanged.
+  const now = Date.now();
+  x.flow.exchangeTimeMs = now;
+  x.flow.fundingObservationMs = now - 1000;
+  x.flow.receivedAtMs = now;
+  return publishSignal(x.ctx, x.rec, x.tf, x.flow);
+};
 const panel = (x: Fixture, settings = x.ctx.settings) => consider(x.id, x.snap, x.ctx.presetId, settings, x.anchor);
 const clearFixture = async (...ids: string[]) => {
   for (const table of [t.signalIndicatorSnapshots, t.paperTrades, t.lifecycleEvents, t.riskDecisions, t.agentAssessments, t.agentDebates, t.marketSnapshots, t.signalCandidates, t.signals]) {
@@ -127,7 +170,8 @@ const clearFixture = async (...ids: string[]) => {
 
 console.log("Production publication fixtures (synthetic screen and book; real approval and database writes)");
 const a = await setup("AAAUSDT");
-const h4 = await setup("HH4USDT", undefined, "4h");
+// The shared 1/3/5R ladder and netRr 4.6 clear the H4 swing preset's 2.5R too.
+const h4 = await setup("HH4USDT", () => {}, "4h");
 check("a caller cannot opt M15 into production", await publishSignal(
   { ...a.ctx, settings: { ...a.ctx.settings, signalTimeframes: ["15m", "1h", "4h"] } },
   a.rec, "15m", a.flow,
@@ -141,8 +185,11 @@ for (const x of [h4, a]) {
   const paper = await paperOf(x.id);
   const published = panelApproved && publication === "NEW" && row?.entryTf === x.tf && paper?.status === "PLANNED";
   const missing = !panelApproved || publication === "NOT_APPROVED";
+  const [candidateRow] = await db.select({ decision: t.signalCandidates.decision, reasons: t.signalCandidates.reasons, consensus: t.signalCandidates.consensus })
+    .from(t.signalCandidates).where(eq(t.signalCandidates.signalId, x.id));
   check(`${x.tf} publication and pending paper reserve through the real gate`, published,
-    { panelApproved, publication, candidatePath: await path(x.id), dataProblems: x.snap.problems, paperStatus: paper?.status });
+    { panelApproved, publication, candidatePath: await path(x.id), dataProblems: x.snap.problems, paperStatus: paper?.status,
+      candidateDecision: candidateRow?.decision, candidateReasons: candidateRow?.reasons, consensus: candidateRow?.consensus });
   if (missing) {
     check(`${x.tf} non-approved fixture leaves no signal or reservation`, !row && !paper);
     console.error(`BLOCKED: ${x.tf} fixture did not clear the production gates. No approval or native venue evidence was substituted.`);
@@ -168,7 +215,7 @@ console.log("From the panel to a closed paper trade");
   await monitorEntryValidity(s);
   check("in the zone the paper trade opens", (await paperOf(a.id)).status === "OPEN");
   check("a filled signal cannot be cancelled", !(await endWaiting(a.id, "CANCELLED", "test")));
-  price("AAAUSDT", 98.9);
+  price("AAAUSDT", 97.9);
   await monitorEntryValidity(s);
   const done = await paperOf(a.id);
   check("at the stop it closes with a loss after costs", done.status === "CLOSED" && (done.realizedR as number) < -1 && (done.netPnl as number) < 0, done);
@@ -192,7 +239,7 @@ console.log("Between two looks");
   price("MMMUSDT", 100.5);
   await publish(m);
   const waiting = await card(m.id, 100.5);
-  check("the reading carries what a card shows", waiting.r.score === 88 && waiting.r.rating === "A" && waiting.r.entry === 100 && waiting.r.firstStop === 99 && waiting.r.rr.join() === "1,2,3" && waiting.r.indicators.length === 11 && waiting.r.timeframe === m.tf && waiting.r.checkedAt !== null, waiting.r);
+  check("the reading carries what a card shows", waiting.r.score === 88 && waiting.r.rating === "A" && waiting.r.entry === 100 && waiting.r.firstStop === 98 && waiting.r.rr.join() === "1,3,5" && waiting.r.indicators.length === 11 && waiting.r.timeframe === m.tf && waiting.r.checkedAt !== null, waiting.r);
   check("a waiting signal is a waiting card", waiting.c.status === "WAITING FOR TRIGGER" && waiting.c.open && !waiting.c.enter, waiting.c);
   move("MMMUSDT", 100.5, 100.5, 98, "OTHER");
   await monitorEntryValidity(s);
@@ -202,7 +249,7 @@ console.log("Between two looks");
   await monitorEntryValidity(s);
   check("a touch of the zone between two looks opens the trade", (await paperOf(m.id)).status === "OPEN", (await paperOf(m.id)).status);
   await wait(5);
-  move("MMMUSDT", 100.5, 100.6, 98.9);
+  move("MMMUSDT", 100.5, 100.6, 97.9);
   await monitorEntryValidity(s);
   const [hit] = await rankedSignals({ status: "ALL", signalId: m.id });
   check("a spike to the stop between two looks closes it", (await paperOf(m.id)).outcome === "STOP_LOSS_HIT" && cardState(hit, 100.5, Date.now()).status === "STOP LOSS HIT", hit.entryStatus);

@@ -806,7 +806,13 @@ export async function publishSignal(ctx: SignalContext, rec: CandidateEvaluation
     });
     if (published === null) log("warn", "v3-publication-withheld", {
       signalId: id, symbol: row.symbol, tf, status: approval.outcome.status,
-      vetoes: approval.outcome.vetoes.slice(0, 8).map((v) => `${v.gate}: ${v.reason}`),
+      approvalMode: approval.outcome.approvalMode, evidenceOrigin: approval.outcome.evidenceOrigin,
+      v3Score: approval.outcome.result?.score?.score ?? null,
+      measuredWeightPct: approval.outcome.result?.score
+        ? Math.round(approval.outcome.result.score.families.reduce((a, f) => a + (f.provenance === "MEASURED" ? f.weight : 0), 0))
+        : null,
+      families: approval.outcome.result?.score?.families.map((f) => `${f.family}:${f.provenance}${f.value === null ? "" : `=${f.value}`}`) ?? [],
+      vetoes: approval.outcome.vetoes.slice(0, 12).map((v) => `${v.gate}: ${v.reason}`),
     });
     return published === null ? null : published.length ? { kind: "NEW", overLimit } as const : { kind: "PUBLISHED" } as const;
   });

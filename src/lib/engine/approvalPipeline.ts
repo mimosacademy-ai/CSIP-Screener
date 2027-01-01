@@ -184,6 +184,13 @@ export async function evaluateSignalApproval(args: SignalApprovalArgs): Promise<
   const factors = market.factors ?? { btc: [], eth: [] };
   const candles = market.candlesBySymbol.get(row.symbol) ?? [];
   const { venueEvidence } = market;
+  // Live provider observations run the production timeframe policy. Recorded
+  // or explicitly labelled fixture observations run the same engine, score and
+  // thresholds in research mode (the same rule the replay harness uses). The
+  // live loader always labels its result LIVE_PROVIDER, so production behaviour
+  // is unchanged; a fixture can never be relabelled as live.
+  const approvalMode: ProductionApprovalFacts["mode"] =
+    venueEvidence && venueEvidence.origin !== "LIVE_PROVIDER" ? "RESEARCH" : "PRODUCTION";
   const leg = mtf.analyses[tf]?.legs[rec.direction];
   if (!leg) {
     // No entry leg means there is nothing valid to approve.
@@ -193,13 +200,15 @@ export async function evaluateSignalApproval(args: SignalApprovalArgs): Promise<
       vetoes: [{ gate: "PIPELINE", reason: "Entry-timeframe leg state unavailable; cannot approve" }],
       result: undefined as unknown as ProductionApprovalOutcome["result"],
       input: undefined as unknown as ProductionApprovalOutcome["input"],
+      evidenceOrigin: venueEvidence?.origin ?? null,
+      approvalMode,
     };
     return { outcome, facts: undefined as unknown as ProductionApprovalFacts, pin, candles: candles ?? [] };
   }
   const facts: ProductionApprovalFacts = {
     atMs,
     timeframe: tf,
-    mode: "PRODUCTION",
+    mode: approvalMode,
     exchange: row.exchange,
     symbol: row.symbol,
     instrumentId: `${row.symbol}-PERP`,

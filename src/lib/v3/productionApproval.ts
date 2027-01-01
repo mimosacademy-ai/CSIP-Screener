@@ -472,6 +472,10 @@ export type ProductionApprovalOutcome = {
   vetoes: ApprovalVeto[];
   result: ApprovalResult;
   input: ApprovalInput;
+  /** Provenance label of the venue evidence that drove this decision. */
+  evidenceOrigin: ProductionVenueEvidence["origin"] | null;
+  /** Effective timeframe mode; RESEARCH only for labelled recorded/fixture evidence. */
+  approvalMode: "PRODUCTION" | "RESEARCH";
 };
 
 /**
@@ -480,10 +484,12 @@ export type ProductionApprovalOutcome = {
  */
 export async function evaluateProductionApproval(facts: ProductionApprovalFacts): Promise<ProductionApprovalOutcome> {
   let input: ApprovalInput | null = null;
+  const evidenceOrigin = facts.venueEvidence?.origin ?? null;
+  const approvalMode = facts.mode ?? "PRODUCTION";
   try {
     input = buildProductionApprovalInput(facts);
     const result = await evaluateApproval(input);
-    return { approved: result.approved && result.status === "APPROVED", status: result.status, vetoes: result.vetoes, result, input };
+    return { approved: result.approved && result.status === "APPROVED", status: result.status, vetoes: result.vetoes, result, input, evidenceOrigin, approvalMode };
   } catch (err) {
     const reason = `Production approval failed closed: ${(err as Error).message}`;
     const veto: ApprovalVeto = { gate: "PIPELINE", reason };
@@ -495,6 +501,8 @@ export async function evaluateProductionApproval(facts: ProductionApprovalFacts)
       vetoes: [veto],
       result: undefined as unknown as ApprovalResult,
       input: input as ApprovalInput,
+      evidenceOrigin,
+      approvalMode,
     };
   }
 }
@@ -548,6 +556,10 @@ export function buildDecisionContext(args: {
     strategyVersion: args.strategyVersion,
     generationTimestampMs: args.atMs,
     generationTimestamp: new Date(args.atMs).toISOString(),
+    // Explicit provenance so a fixture/research decision can never be read as
+    // a live production approval after persistence.
+    approvalMode: outcome.approvalMode,
+    evidenceOrigin: outcome.evidenceOrigin,
     currentStatus: args.status,
     referencePrice: args.referencePrice,
     entryTriggerType: rec.triggerType,
