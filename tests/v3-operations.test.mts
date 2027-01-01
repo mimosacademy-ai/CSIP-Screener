@@ -3,7 +3,7 @@ import "./env.mts";
 import { suite, near } from "./v3-helpers.mts";
 import { RequestGovernor, classifyFailure, DEFAULT_GOVERNOR_CONFIG } from "../src/lib/v3/rateGovernance";
 import { BoundedCache, RequestDeduplicator, scanPooled, benchmarkWorkload } from "../src/lib/v3/scannerPerformance";
-import { pinVenue, sameVenue, assertSameVenue, checkVenueConsistency, evaluateVenueHealth } from "../src/lib/v3/venue";
+import { pinVenue, sameVenue, assertSameVenue, checkVenueConsistency, evaluateVenueHealth, isVenueSnapshotReady } from "../src/lib/v3/venue";
 import { checkTimeframe, filterTimeframes, settingsViolateProductionTimeframePolicy, productionSignalTimeframes } from "../src/lib/v3/timeframePolicy";
 import { DEFAULT_SETTINGS } from "../src/lib/config";
 
@@ -97,6 +97,12 @@ const staleBook = evaluateVenueHealth("BYBIT", 1_000_000, {
 });
 t.check("stale order book and stale flow evidence cannot report healthy", staleBook.status === "DEGRADED"
   && staleBook.alarms.includes("STALE_ORDER_BOOK") && staleBook.alarms.includes("MISSING_MICROSTRUCTURE"));
+
+t.check("monitor readiness accepts only recent healthy market snapshots",
+  isVenueSnapshotReady({ status: "HEALTHY", atMs: 999_000 }, 1_000_000, 30_000)
+  && !isVenueSnapshotReady({ status: "DEGRADED", atMs: 999_000 }, 1_000_000, 30_000)
+  && !isVenueSnapshotReady({ status: "HEALTHY", atMs: 900_000 }, 1_000_000, 30_000)
+  && !isVenueSnapshotReady(null, 1_000_000, 30_000));
 
 const futureBook = evaluateVenueHealth("BINANCE", 1_000_000, {
   lastBookMs: 1_000_000 + 120_000,
