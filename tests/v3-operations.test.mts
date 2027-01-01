@@ -98,6 +98,11 @@ const staleBook = evaluateVenueHealth("BYBIT", 1_000_000, {
 t.check("stale order book and stale flow evidence cannot report healthy", staleBook.status === "DEGRADED"
   && staleBook.alarms.includes("STALE_ORDER_BOOK") && staleBook.alarms.includes("MISSING_MICROSTRUCTURE"));
 
+const futureBook = evaluateVenueHealth("BINANCE", 1_000_000, {
+  lastBookMs: 1_000_000 + 120_000,
+});
+t.check("future order-book timestamp is a clock-skew alarm", futureBook.status === "UNHEALTHY" && futureBook.alarms.includes("CLOCK_SKEW"));
+
 // Timeframe policy
 t.check("production allows H1 and H4", productionSignalTimeframes().join() === "1h,4h");
 t.check("H1/H4 allowed in production", checkTimeframe("1h").allowed && checkTimeframe("4h").allowed);
