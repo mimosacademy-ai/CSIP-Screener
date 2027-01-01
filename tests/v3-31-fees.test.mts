@@ -62,3 +62,4 @@ t.check("invalidated Binance schedule reloads without disturbing Bybit override 
   reloadedBinance.origin === "CONFIGURED_ACCOUNT_TIER"
   && feeFor(perQuoteA.schedule, { exchange: "BYBIT", instrumentId: "BTCUSDT", classification: "MARKET" }).ratePct === 0.09
   && feeFor(perQuoteB.schedule, { exchange: "BYBIT", instrumentId: "BTCUSDT", classification: "MARKET" }).ratePct === 0.12);
+t.done();
