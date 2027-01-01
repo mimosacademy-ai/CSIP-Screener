@@ -175,6 +175,9 @@ const tick = (): Promise<void> => {
       ticks++;
       log("heartbeat", { ticks, errors, lastTickMs });
     } catch (err) {
+      if (ROLE === "monitor") {
+        marketHealth = { status: "UNHEALTHY", atMs: Date.now(), alarms: ["MONITOR_TICK_FAILED"] };
+      }
       errors++;
       lastError = (err as Error).message.slice(0, 300);
       recentErrors.push({ at: new Date().toISOString(), error: lastError });
