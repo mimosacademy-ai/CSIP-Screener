@@ -26,6 +26,12 @@ export type Challenger = { id: string; tf: SignalTimeframe; against: string; for
 
 const judge = (trades: number, low: number | null, high: number | null): Verdict => (trades < ENOUGH || low === null || high === null ? "TOO_FEW" : high < 0 ? "LOSES" : low > 0 ? "WINS" : "UNPROVEN");
 
+/** What waits for the operator on one timeframe. M15 is measured for research only, so nobody is asked to approve anything there. */
+const waiting = (challengers: Challenger[], tf: SignalTimeframe) => {
+  const mine = challengers.filter((c) => c.tf === tf);
+  return { watched: mine.length, ready: (tf === "15m" ? [] : mine.filter((c) => c.problem === null)).map((c) => ({ id: c.id, against: c.against, forward: c.forward })) };
+};
+
 export function buildDigest(live: LiveRow[], state: Pick<LabState, "trials">, challengers: Challenger[]) {
   const trials = state.trials.filter((t) => t.rules === LAB_RULES);
   return SIGNAL_TIMEFRAMES.map((tf) => {
@@ -38,15 +44,13 @@ export function buildDigest(live: LiveRow[], state: Pick<LabState, "trials">, ch
       return { id: x.strategy, trades: x.n, winRate: x.wins / x.n, ...g, verdict, history, past: t && past !== "TOO_FEW" ? { trades: t.trades, average: t.expectancy, verdict: past } : null };
     }).sort((a, b) => a.average - b.average);
     const best = trials.filter((t) => t.tf === tf && t.verdict === "BETTER" && t.tried.expectancy !== null).sort((a, b) => (b.tried.expectancy as number) - (a.tried.expectancy as number))[0];
-    // M15 is measured for research only, so nobody is asked to approve anything there.
-    const ready = tf === "15m" ? [] : challengers.filter((c) => c.tf === tf && c.problem === null);
     return {
       tf, trades: n, winRate: n ? sum("wins") / n : null, average: n ? sum("r") / n : null, low: all?.low ?? null, high: all?.high ?? null, verdict: judge(n, all?.low ?? null, all?.high ?? null),
       week: { trades: sum("weekN"), average: sum("weekN") ? sum("weekR") / sum("weekN") : null },
       judged: strategies.length,
       weakest: strategies[0] && strategies[0].average < 0 ? strategies[0] : null, strongest: (strategies.at(-1)?.average ?? 0) > 0 ? strategies.at(-1) ?? null : null,
       idea: best ? { kind: best.kind, group: best.group, text: best.idea, trades: best.tried.trades, average: best.tried.expectancy as number, running: best.running.expectancy, profitable: (best.tried.low ?? -1) > 0 } : null,
-      watched: challengers.filter((c) => c.tf === tf).length, ready: ready.map((c) => ({ id: c.id, against: c.against, forward: c.forward })),
+      ...waiting(challengers, tf),
     };
   });
 }
@@ -80,18 +84,21 @@ export function digestAlert(d: Digest): { title: string; message: string } {
   const lines = d.map((f) => `${NAME[f.tf]}: ${SAYS[f.verdict]}${f.average === null ? "" : `, ${((f.winRate ?? 0) * 100).toFixed(1)}% menang, ${r3(f.average)} daripada ${f.trades} isyarat`}`);
   return {
     title: ready.length ? `Laporan mingguan: ${ready.length} preset menunggu keputusan anda` : "Laporan mingguan: tiada keputusan diperlukan",
-    message: [...lines, ready.length ? `Sedia untuk diluluskan: ${ready.join(", ")}. Buka halaman Research.` : "Tiada tetapan berubah."].join("\n"),
+    message: [...lines, ready.length ? `Sedia untuk diluluskan: ${ready.join(", ")}. Buka halaman Research.` : "Laporan ini tidak mengubah tetapan."].join("\n"),
   };
 }
 
 const WEEK = 7 * 86_400_000;
-/** The newest stored report. Until the first one is written, the same report over the last seven days, marked as not stored. */
+/** The newest stored report; what waits for a decision is read anew, because it may have been decided since. Until the first one is written, the same report over the last seven days, marked as not stored. */
 export const digestNow = () => sharedAnswer("weekly-digest", async () => {
   const [row] = await db.select({ to: agentMemory.periodTo, results: agentMemory.results }).from(agentMemory)
     .where(and(eq(agentMemory.kind, "RESULT"), eq(agentMemory.agent, "CHIEF"), sql`${agentMemory.results} -> 'digest' is not null`)).orderBy(sql`${agentMemory.periodTo} desc`).limit(1);
   const stored = row?.to ? (row.results as { digest: Digest }).digest : null;
   const to = stored && row.to ? row.to.getTime() : Date.now();
-  const digest = stored ?? await makeDigest(await getSettings(), to - WEEK, to);
+  const s = await getSettings();
+  let digest = stored;
+  if (digest) { const now = await challengersNow(s); digest = digest.map((f) => ({ ...f, ...waiting(now, f.tf) })); }
+  else digest = await makeDigest(s, to - WEEK, to);
   return { stored: stored !== null, from: to - WEEK, to, digest };
 });
 export type WeeklyDigest = Awaited<ReturnType<typeof digestNow>>;

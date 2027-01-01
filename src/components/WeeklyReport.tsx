@@ -48,7 +48,7 @@ export function Report({ data }: { data: Data }) {
       <h2>Laporan mingguan</h2>
       <p className="max-w-[90ch]">
         <strong>{ready.length ? `${ready.length} preset menunggu keputusan anda.` : "Tiada keputusan diperlukan."}</strong>{" "}
-        {data.stored ? `Minggu ${date(data.from)} hingga ${date(data.to - 1)}.` : "Laporan pertama ditulis pada hari Isnin. Ini pratonton bagi tujuh hari terakhir."} Ejen hanya mencadangkan. Tiada tetapan berubah tanpa kelulusan anda.
+        {data.stored ? `Minggu ${date(data.from)} hingga ${date(data.to - 1)}.` : "Laporan pertama ditulis pada hari Isnin. Ini pratonton bagi tujuh hari terakhir."} Laporan ini tidak mengubah tetapan.
       </p>
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-3 items-start">
         {data.digest.map((f) => <Card key={f.tf} f={f} />)}
@@ -70,7 +70,7 @@ function Card({ f }: { f: Frame }) {
         <Line k="Paling lemah">{f.weakest ? <Evidence x={f.weakest} /> : f.judged ? "Tiada strategi yang rugi." : NONE}</Line>
         <Line k="Paling kuat">{f.strongest ? <Evidence x={f.strongest} /> : f.judged ? "Tiada strategi yang untung." : NONE}</Line>
         <Line k="Idea terbaik yang diuji">
-          {f.idea ? <>{f.idea.kind === "STRATEGY" && f.idea.group ? `Guna ${strategy(f.idea.group)} sahaja` : IDEA[f.idea.text] ?? <span lang="en">{f.idea.text}</span>}<span className="block text-note text-muted">{r3(f.idea.average)} berbanding {r3(f.idea.running)} sekarang, daripada {count(f.idea.trades)} trade sejarah. {f.idea.profitable ? "Untung pada sejarah, perlu kajian penuh." : f.idea.average < 0 ? "Kurang rugi, belum untung." : "Lebih baik, tetapi untung belum pasti."}</span></> : "Belum ada perubahan yang lebih baik daripada peraturan sekarang."}
+          {f.idea ? <>{f.idea.kind === "STRATEGY" && f.idea.group ? `Guna ${strategy(f.idea.group)} sahaja` : IDEA[f.idea.text] ?? <span lang="en">{f.idea.text}</span>}<span className="block text-note text-muted">{r3(f.idea.average)} berbanding {r3(f.idea.running)} bagi peraturan asal, daripada {count(f.idea.trades)} trade sejarah. {f.idea.profitable ? "Untung pada sejarah, perlu kajian penuh." : f.idea.average < 0 ? "Kurang rugi, belum untung." : "Lebih baik, tetapi untung belum pasti."}</span></> : "Belum ada perubahan yang lebih baik daripada peraturan asal."}
         </Line>
         <Line k="Keputusan anda">
           {f.ready.length ? f.ready.map((c) => <span key={c.id} className="block"><strong>{c.id}</strong> sedia menggantikan {c.against}: {r3(c.forward?.average)} berbanding {r3(c.forward?.running)} daripada {count(c.forward?.trades ?? 0)} trade baharu. <a className="link" href="#control">Lulus atau tolak</a></span>)

@@ -273,6 +273,10 @@ if (!new URL(process.env.DATABASE_URL).pathname.endsWith("_test")) {
     forgetAnswers();
     const shown = await digestNow();
     check("the page reads the stored report", shown.stored && shown.to === weeks[0].periodTo?.getTime() && JSON.stringify(shown.digest) === JSON.stringify((weeks[0].results as { digest: unknown }).digest));
+    const old = weeks[0].results as { digest: ReturnType<typeof buildDigest> };
+    await db.update(agentMemory).set({ results: { ...old, digest: old.digest.map((f) => (f.tf === "1h" ? { ...f, watched: 1, ready: [{ id: "H1.1", against: "H1.0", forward: null }] } : f)) } }).where(eq(agentMemory.key, weeks[0].key));
+    forgetAnswers();
+    check("a decision that was made since is no longer asked for", (await digestNow()).digest.every((f) => f.ready.length === 0 && f.watched === 0));
     await db.delete(agentMemory).where(eq(agentMemory.key, weeks[0].key));
     forgetAnswers();
     const early = await digestNow();
