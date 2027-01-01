@@ -6,7 +6,7 @@
 
 | Capability | Implementation |
 |---|---|
-| Startup validation | `V3_WORKER_ROLE` ∈ {scanner, maintenance, monitor}; valid `V3_WORKER_PORT`; `DATABASE_URL` required; protected DB markers rejected |
+| Startup validation | `V3_WORKER_ROLE` ∈ {scanner, maintenance, monitor}; valid `V3_WORKER_PORT`; `DATABASE_URL` and exact `V3_DATABASE_HOST` hostname pin required before opening a DB connection; protected production project markers rejected |
 | Role separation | scanner optionally enables `ensureScheduler()` (unless `DISABLE_SCHEDULER=1`); maintenance runs `workOnce`; monitor evaluates venue health alarms; interleaved ticks are prevented by single-flight |
 | Duplicate-job prevention | Per-role PostgreSQL `pg_try_advisory_lock` on a dedicated client plus in-process lease guard; startup fails (exit 1) if another worker holds the lease |
 | Liveness / readiness | `/health` (200 while alive), `/ready` (200 only after startup validation, lease acquisition, DB connection and first tick), `/diagnostics` (bounded to 30 req/min, secret-free `governorDiagnostics()` + last 25 errors) |
@@ -32,3 +32,8 @@
 6. Run a supervised staging rehearsal of the full pipeline using public read-only exchange data before considering any always-on operation.
 
 None of these staging steps were executed here.
+
+
+## 4. Review caveat
+
+The current monitor worker heartbeat is not a source of market-data freshness. It must not be used as a candle/book/funding observation timestamp. Live venue-health monitoring remains incomplete until the worker consumes actual provider telemetry; see the follow-up review comment on PR #23.
