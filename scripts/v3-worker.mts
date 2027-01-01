@@ -201,11 +201,11 @@ const http = createServer(async (req: IncomingMessage, res: ServerResponse) => {
   const alive = !stopping;
   if (path === "/health") return send(res, alive ? 200 : 503, { status: alive ? "OK" : "UNAVAILABLE", role: ROLE, ticks, errors, leaseHeld });
   if (path === "/ready") {
-    const mh = marketHealth as { status?: string; atMs?: number } | null;
-    const marketReady = ROLE !== "monitor" || Boolean(
-      mh && mh.status === "HEALTHY" && typeof mh.atMs === "number"
-      && Date.now() - mh.atMs <= HEARTBEAT_MS * 2 && mh.atMs <= Date.now() + 30_000,
-    );
+    let marketReady = true;
+    if (ROLE === "monitor") {
+      const { isVenueSnapshotReady } = await import("../src/lib/v3/venue");
+      marketReady = isVenueSnapshotReady(marketHealth as { status: "HEALTHY" | "DEGRADED" | "UNHEALTHY"; atMs: number } | null, Date.now(), HEARTBEAT_MS * 2);
+    }
     const ok = alive && ready && leaseHeld && dbConnected && marketReady;
     return send(res, ok ? 200 : 503, { status: ok ? "OK" : "UNAVAILABLE", role: ROLE, ready, marketReady, leaseHeld, dbConnected, lastTickMs, marketHealth, lastError });
   }
