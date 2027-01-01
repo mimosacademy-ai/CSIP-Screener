@@ -66,9 +66,9 @@ export class PostgresKillSwitchStore implements KillSwitchStore {
 
   /** Fail-open method used by legacy callers; prefer loadStrict() for any entry decision. */
   async load(): Promise<KillSwitchState | null> {
-    const res = await this.db.query<Row>("SELECT * FROM v3_kill_switch_state WHERE id = 1");
-    if (res.rows.length === 0) return null;
-    return stateFromRow(res.rows[0]);
+    const state = await this.loadStrict();
+    this._token = state.activationToken;
+    return state;
   }
 
   /** Fail-closed read: malformed or missing state must never permit new entries. */
@@ -101,7 +101,17 @@ export class PostgresKillSwitchStore implements KillSwitchStore {
       `INSERT INTO v3_kill_switch_state
          (id, active, day_utc, reason, activated_at_ms, triggering_equity, activation_token, updated_at_ms)
        VALUES (1, TRUE, $1, $2, $3, $4::jsonb, $5, $6)
-       ON CONFLICT (id) DO NOTHING
+       ON CONFLICT (id) DO UPDATE SET
+         active = TRUE,
+         day_utc = EXCLUDED.day_utc,
+         reason = EXCLUDED.reason,
+         activated_at_ms = EXCLUDED.activated_at_ms,
+         triggering_equity = EXCLUDED.triggering_equity,
+         reset_at_ms = NULL,
+         reset_authorized_by = NULL,
+         activation_token = EXCLUDED.activation_token,
+         updated_at_ms = EXCLUDED.updated_at_ms
+       WHERE v3_kill_switch_state.active = FALSE
        RETURNING *`,
       [dayUtc, input.reason, input.activatedAtMs, JSON.stringify(input.triggeringEquity ?? null), token, input.activatedAtMs],
     );
@@ -150,13 +160,20 @@ export class PostgresKillSwitchStore implements KillSwitchStore {
       });
       return;
     }
-    await this.db.query(
-      `UPDATE v3_kill_switch_state
-          SET active = FALSE, day_utc = $1, reset_at_ms = $2, reset_authorized_by = $3,
-              activation_token = NULL, updated_at_ms = $2
-        WHERE id = 1`,
-      [state.dayUtc ?? utcDayStartMs(state.resetAtMs ?? Date.now()), state.resetAtMs ?? Date.now(), state.resetAuthorisedBy],
-    );
+    const current = await this.loadStrict();
+    if (!current.active) return;
+    const token = this._token ?? current.activationToken;
+    if (!token) throw new Error("Kill-switch reset refused: activation token unavailable");
+    if (!state.resetAuthorisedBy || !state.resetAtMs) {
+      throw new Error("Kill-switch reset requires explicit authorisation metadata");
+    }
+    await this.reset({
+      expectedActivationToken: token,
+      authorisedBy: state.resetAuthorisedBy,
+      reason: state.reason ?? "Authorised recovery",
+      resetAtMs: state.resetAtMs,
+      dayUtc: state.dayUtc ?? undefined,
+    });
   }
 }
 
