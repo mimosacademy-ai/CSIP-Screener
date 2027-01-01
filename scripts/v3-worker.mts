@@ -31,6 +31,8 @@ let dbConnected = false;
 let leaseHeld = false;
 let tickInFlight: Promise<void> | null = null;
 let lastTickMs: number | null = null;
+// Worker heartbeat and market-data observations are deliberately tracked separately.
+let marketHealth: Record<string, unknown> | null = null;
 let ticks = 0;
 let errors = 0;
 const recentErrors: Array<{ at: string; error: string }> = [];
@@ -117,9 +119,47 @@ const tick = (): Promise<void> => {
         const { workOnce } = await import("../src/lib/ops/clock");
         await workOnce(DEFAULT_SETTINGS);
       } else if (ROLE === "monitor") {
-        const { evaluateVenueHealth } = await import("../src/lib/v3/venue");
-        const health = evaluateVenueHealth(process.env.V3_PRIMARY_VENUE ?? "BINANCE", Date.now(), { lastCandleMs: lastTickMs });
-        if (health.alarms.length) log("venue-alarms", { alarms: health.alarms, status: health.status });
+        const exchange = (process.env.V3_PRIMARY_VENUE ?? "BINANCE").toUpperCase();
+        if (exchange !== "BINANCE" && exchange !== "BYBIT") {
+          throw new Error(`Monitor adapter is not implemented for venue ${exchange}`);
+        }
+        const symbol = (process.env.V3_MONITOR_SYMBOL ?? "BTCUSDT").toUpperCase();
+        const [{ createBinanceV3Adapter, createBybitV3Adapter }, { evaluateVenueHealth }, { governorDiagnostics }] = await Promise.all([
+          import("../src/lib/providers/v3Exchange"),
+          import("../src/lib/v3/venue"),
+          import("../src/lib/providers/v3Governor"),
+        ]);
+        const adapter = exchange === "BINANCE" ? createBinanceV3Adapter() : createBybitV3Adapter();
+        const [bookResult, flowResult] = await Promise.allSettled([
+          adapter.getOrderBook({ symbol, depth: 20 }),
+          adapter.getAggressorFlow({ symbol, limit: 100 }),
+        ]);
+        const nowMs = Date.now();
+        const book = bookResult.status === "fulfilled" ? bookResult.value : null;
+        const flow = flowResult.status === "fulfilled" ? flowResult.value : null;
+        const flowObservedAt = flow?.length ? flow[flow.length - 1].timestampMs : null;
+        const bookObservedAt = book?.observationMs ?? null;
+        const governor = governorDiagnostics().exchanges[exchange as "BINANCE" | "BYBIT"];
+        const topBid = book?.bids[0]?.price ?? null;
+        const topAsk = book?.asks[0]?.price ?? null;
+        const spreadPct = topBid !== null && topAsk !== null && topBid > 0
+          ? ((topAsk - topBid) / ((topAsk + topBid) / 2)) * 100 : null;
+        const observationTimes = [bookObservedAt, flowObservedAt].filter((v): v is number => typeof v === "number" && Number.isFinite(v));
+        const crossSourceSkewMs = observationTimes.length > 1 ? Math.abs(observationTimes[0] - observationTimes[1]) : null;
+        const providerUnavailable = !book && !flow;
+        const health = evaluateVenueHealth(exchange as "BINANCE" | "BYBIT", nowMs, {
+          providerUnavailable,
+          circuitOpen: governor.circuit === "OPEN",
+          lastSuccessMs: Math.max(book?.meta.receivedAtMs ?? 0, flow ? nowMs : 0) || null,
+          lastBookMs: bookObservedAt,
+          crossSourceSkewMs,
+          spreadPct,
+          maxSpreadPct: Number(process.env.V3_MONITOR_MAX_SPREAD_PCT ?? 1),
+          missingFamilies: [!book ? "ORDER_BOOK" : null, !flow ? "AGGRESSOR_FLOW" : null].filter((v): v is string => v !== null),
+        });
+        marketHealth = { ...health, symbol, flowObservedAtMs: flowObservedAt, lastCandleMs: null,
+          checks: { orderBook: bookResult.status, aggressorFlow: flowResult.status } };
+        if (health.alarms.length) log("venue-alarms", { alarms: health.alarms, status: health.status, exchange, symbol });
       }
       lastTickMs = Date.now();
       ticks++;
@@ -152,7 +192,7 @@ const http = createServer(async (req: IncomingMessage, res: ServerResponse) => {
   if (path === "/health") return send(res, alive ? 200 : 503, { status: alive ? "OK" : "UNAVAILABLE", role: ROLE, ticks, errors, leaseHeld });
   if (path === "/ready") {
     const ok = alive && ready && leaseHeld && dbConnected;
-    return send(res, ok ? 200 : 503, { status: ok ? "OK" : "UNAVAILABLE", role: ROLE, ready, leaseHeld, dbConnected, lastTickMs, lastError });
+    return send(res, ok ? 200 : 503, { status: ok ? "OK" : "UNAVAILABLE", role: ROLE, ready, leaseHeld, dbConnected, lastTickMs, marketHealth, lastError });
   }
   if (path === "/diagnostics") {
     const now = Date.now();
