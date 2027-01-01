@@ -25,10 +25,6 @@ export function presetDefinitions(): PresetConfig[] {
   return Object.values(PRESETS);
 }
 
-export function builtinIds(): PresetId[] {
-  return BUILTIN_IDS;
-}
-
 export function activePresetId(): PresetId | "custom" {
   return activePreset;
 }

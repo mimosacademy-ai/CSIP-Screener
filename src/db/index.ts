@@ -1,11 +1,11 @@
 import { drizzle } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
 import { counters } from "@/lib/metrics";
-import { databaseUrl as readUrl } from "./url";
+import { databaseConnection } from "./url";
 
-const databaseUrl = readUrl();
+const connection = databaseConnection();
 
-if (!databaseUrl) {
+if (!connection) {
   throw new Error("DATABASE_URL is required");
 }
 
@@ -17,7 +17,7 @@ const globalForDb = globalThis as typeof globalThis & {
 export const pool =
   globalForDb.__arenaNextJsPostgresqlPool ??
   new Pool({
-    connectionString: databaseUrl,
+    ...connection,
     // Free databases allow about 20 connections, and during a deploy two copies of the app are open.
     max: 5,
   });

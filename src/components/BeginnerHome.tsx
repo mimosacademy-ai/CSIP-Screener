@@ -4,7 +4,7 @@
 import { useEffect, useState } from "react";
 import dynamic from "next/dynamic";
 import Link from "next/link";
-import { EVIDENCE } from "@/lib/evidence";
+import { EVIDENCE, LONGER_EVIDENCE } from "@/lib/evidence";
 import type { CoverageBrief } from "@/lib/coverage";
 import type { overview } from "@/lib/queries";
 import { startPriceStream, stopPriceStream } from "@/lib/stream/priceStore";
@@ -51,7 +51,7 @@ export function BeginnerHome() {
             <p>
               <strong>Isyarat di sini belum terbukti untung.</strong>
               <span className="block mt-2">
-                Dalam ujian {EVIDENCE.trades.toLocaleString("en-US")} dagangan lalu, strategi ini rugi purata {Math.abs(EVIDENCE.averageR).toFixed(2)} USDT bagi setiap 1 USDT yang dirisikokan. Gunakan untuk berlatih, bukan dengan duit sebenar.
+                Dalam ujian carta 15 minit, strategi ini rugi purata {Math.abs(EVIDENCE.averageR).toFixed(2)} USDT bagi setiap 1 USDT yang dirisikokan. Pada carta 1 jam ia rugi {Math.abs(LONGER_EVIDENCE[0].averageR).toFixed(2)} USDT. Carta 4 jam untung {LONGER_EVIDENCE[1].averageR.toFixed(2)} USDT, tetapi daripada {LONGER_EVIDENCE[1].trades} dagangan sahaja, jadi ia mungkin kebetulan. Gunakan untuk berlatih, bukan dengan duit sebenar.
               </span>
             </p>
             <Link className="btn mt-4" href="/belajar">
