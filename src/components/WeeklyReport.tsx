@@ -2,6 +2,7 @@
 
 /** The weekly report, in the operator's language: per timeframe the problem, its evidence live and on history, and the decision that is needed. */
 import type { WeeklyDigest } from "@/lib/ops/digest";
+import { FRAME_MS, IDEA_MS } from "@/lib/ops/malay";
 import { type Json, useApi } from "@/lib/useApi";
 import { STRATEGY } from "./Opportunities";
 import { signed, tone } from "./ui";
@@ -9,24 +10,9 @@ import { signed, tone } from "./ui";
 type Data = Json<WeeklyDigest>;
 type Frame = Data["digest"][number];
 type Strategy = NonNullable<Frame["weakest"]>;
-const FRAME: Record<string, string> = { "15m": "M15", "1h": "H1", "4h": "H4" };
 const VERDICT: Record<Frame["verdict"], [string, string]> = { LOSES: ["bear", "Rugi"], WINS: ["bull", "Untung"], UNPROVEN: ["neutral", "Belum terbukti"], TOO_FEW: ["pending", "Data belum cukup"] };
 const PAST: Record<Strategy["history"], string> = {
   AGREES: "Sejarah bersetuju", OPPOSITE: "Sejarah bercanggah, jadi jangan bertindak atas hasil live", UNCLEAR: "Belum cukup jelas untuk bertindak. Sejarah", NOT_TESTED: "Belum diuji pada sejarah",
-};
-/** The ideas of lab/diagnose.ts. One that is not here is shown as it was written. */
-const IDEA: Record<string, string> = {
-  "Take fewer trades with more room, so that costs weigh less": "Kurangkan trade dan jauhkan stop, supaya kos kurang membebankan",
-  "Widen the stop until costs are at most 6% of the risk": "Jauhkan stop sehingga kos paling banyak 6% daripada risiko",
-  "Keep the stop at least 2.5 ATR away": "Letak stop sekurang-kurangnya 2.5 ATR jauhnya",
-  "Refuse a stop further than 4 ATR": "Tolak stop yang lebih jauh daripada 4 ATR",
-  "Start nothing against the trend": "Jangan buka isyarat melawan trend",
-  "Start nothing in a quiet market": "Jangan buka isyarat semasa pasaran tenang",
-  "Start nothing in a very volatile market": "Jangan buka isyarat semasa pasaran terlalu bergejolak",
-  "Start nothing in a sideways market": "Jangan buka isyarat semasa pasaran mendatar",
-  "Keep each strategy out of the markets in which it lost": "Jauhkan setiap strategi daripada keadaan pasaran yang merugikannya",
-  "Show nothing with a score under 70": "Sembunyikan isyarat dengan skor bawah 70",
-  "Show nothing with a score under 80": "Sembunyikan isyarat dengan skor bawah 80",
 };
 const r3 = (v: number | null | undefined) => signed(v, 3, "R");
 const NONE = "Belum ada strategi dengan 100 isyarat.";
@@ -61,7 +47,7 @@ export function Report({ data }: { data: Data }) {
 function Card({ f }: { f: Frame }) {
   return (
     <article className="panel p-4 space-y-3">
-      <h3 className="font-semibold">{FRAME[f.tf]}{f.tf === "15m" && <span className="text-note text-muted"> kajian sahaja</span>} <span className={`badge badge-${VERDICT[f.verdict][0]}`}>{VERDICT[f.verdict][1]}</span></h3>
+      <h3 className="font-semibold">{FRAME_MS[f.tf]}{f.tf === "15m" && <span className="text-note text-muted"> kajian sahaja</span>} <span className={`badge badge-${VERDICT[f.verdict][0]}`}>{VERDICT[f.verdict][1]}</span></h3>
       <p>
         <span className={tone(f.average)}>{r3(f.average)}</span>, {pct(f.winRate)} menang daripada {count(f.trades)} isyarat.
         <span className="block text-note text-muted">{f.week.trades ? `Minggu ini ${r3(f.week.average)} daripada ${count(f.week.trades)} isyarat.` : "Tiada isyarat tamat minggu ini."}</span>
@@ -70,10 +56,10 @@ function Card({ f }: { f: Frame }) {
         <Line k="Paling lemah">{f.weakest ? <Evidence x={f.weakest} /> : f.judged ? "Tiada strategi yang rugi." : NONE}</Line>
         <Line k="Paling kuat">{f.strongest ? <Evidence x={f.strongest} /> : f.judged ? "Tiada strategi yang untung." : NONE}</Line>
         <Line k="Idea terbaik yang diuji">
-          {f.idea ? <>{f.idea.kind === "STRATEGY" && f.idea.group ? `Guna ${strategy(f.idea.group)} sahaja` : IDEA[f.idea.text] ?? <span lang="en">{f.idea.text}</span>}<span className="block text-note text-muted">{r3(f.idea.average)} berbanding {r3(f.idea.running)} bagi peraturan asal, daripada {count(f.idea.trades)} trade sejarah. {f.idea.profitable ? "Untung pada sejarah, perlu kajian penuh." : f.idea.average < 0 ? "Kurang rugi, belum untung." : "Lebih baik, tetapi untung belum pasti."}</span></> : "Belum ada perubahan yang lebih baik daripada peraturan asal."}
+          {f.idea ? <>{f.idea.kind === "STRATEGY" && f.idea.group ? `Guna ${strategy(f.idea.group)} sahaja` : IDEA_MS[f.idea.text] ?? <span lang="en">{f.idea.text}</span>}<span className="block text-note text-muted">{r3(f.idea.average)} berbanding {r3(f.idea.running)} bagi peraturan asal, daripada {count(f.idea.trades)} trade sejarah. {f.idea.profitable ? "Untung pada sejarah, perlu kajian penuh." : f.idea.average < 0 ? "Kurang rugi, belum untung." : "Lebih baik, tetapi untung belum pasti."}</span></> : "Belum ada perubahan yang lebih baik daripada peraturan asal."}
         </Line>
         <Line k="Keputusan anda">
-          {f.ready.length ? f.ready.map((c) => <span key={c.id} className="block"><strong>{c.id}</strong> sedia menggantikan {c.against}: {r3(c.forward?.average)} berbanding {r3(c.forward?.running)} daripada {count(c.forward?.trades ?? 0)} trade baharu. <a className="link" href="#control">Lulus atau tolak</a></span>)
+          {f.ready.length ? f.ready.map((c) => <span key={c.id} className="block"><strong>{c.id}</strong> sedia menggantikan {c.against}: {r3(c.forward?.average)} berbanding {r3(c.forward?.running)} daripada {count(c.forward?.trades ?? 0)} trade baharu. <a className="link" href="#cadangan">Lulus atau tolak</a></span>)
             : f.tf === "15m" ? "Tiada. M15 untuk kajian sahaja." : f.watched ? `Tiada. ${f.watched} calon masih dipantau.` : "Tiada minggu ini."}
         </Line>
       </dl>

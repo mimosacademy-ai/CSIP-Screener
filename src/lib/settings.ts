@@ -115,10 +115,6 @@ export async function saveSettings(patch: unknown): Promise<AppSettings> {
   return next;
 }
 
-export function invalidateSettingsCache() {
-  g.__settings = null;
-}
-
 export function validateWeights(weights: AppSettings["scoreWeights"]): string[] {
   const total = Object.values(weights).reduce((a, b) => a + b, 0);
   return total === 100 ? [] : [`Scoring weights must sum to 100 (currently ${total}).`];

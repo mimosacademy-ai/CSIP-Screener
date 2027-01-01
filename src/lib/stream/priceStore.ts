@@ -257,7 +257,3 @@ export function useStreamMeta(): StreamMeta {
 /** What this page may call its prices at `now`. */
 export const stateAt = (m: StreamMeta, now: number): FeedState =>
   pageState({ now, server: m.state, linked: m.connected, heardAt: m.lastMessageAt, sinceAt: m.sinceAt, staleMs: STALE_MS });
-
-export function getPriceCacheSize(): number {
-  return state().prices.size;
-}

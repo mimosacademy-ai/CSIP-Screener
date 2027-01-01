@@ -26,6 +26,11 @@ export const tested = (timeframe: string, version: string) => version === EVIDEN
 const cents = Math.abs(EVIDENCE.averageR).toFixed(2);
 
 /** The same rules on longer candles: 100 OKX pairs, June 2024 to December 2026 (docs/KAJIAN-STRATEGI.md, study 5). Neither passed. */
+/** The same figures for a page: trades, net result per trade and where they come from. */
+export const LONGER_EVIDENCE = [
+  { timeframe: "1h", trades: 2508, averageR: -0.04, note: "rugi selepas kos" },
+  { timeframe: "4h", trades: 192, averageR: 0.17, note: "sampel kecil dari 2021 hingga 2024, masih boleh berlaku secara kebetulan" },
+] as const;
 const LONGER: Record<string, { ms: string; en: string }> = {
   "1h": { ms: "Pada carta 1 jam strategi ini belum lulus ujian: ia rugi purata 0.04 USDT bagi setiap 1 USDT yang dirisikokan dalam 2,508 dagangan lalu.", en: "Unproven: on 1h it lost 0.04R per trade on average over 2,508 past trades. For practice only." },
   "4h": { ms: "Pada carta 4 jam strategi ini belum lulus ujian: 192 dagangan dari 2021 hingga 2024 untung purata 0.17 USDT bagi setiap 1 USDT yang dirisikokan, tetapi itu masih boleh berlaku secara kebetulan.", en: "Unproven: on 4h it made 0.17R per trade over 192 trades from 2021 to 2024, which can still be chance. For practice only." },

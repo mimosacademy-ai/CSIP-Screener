@@ -414,13 +414,6 @@ export const DEFAULT_SETTINGS = {
   /** Alerts */
   alerts: {
     enabled: true,
-    minAlertScore: 80,
-    notifyTp1: true,
-    notifyTp2: true,
-    notifyTp3: true,
-    notifySl: true,
-    notifyInvalidation: true,
-    telegram: false,
     /** Alert when no scan has finished for this many minutes, 0 for never. */
     staleScanMinutes: 15,
     /** Send a restorable copy of the records to Telegram once a day. */

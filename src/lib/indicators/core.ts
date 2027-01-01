@@ -16,11 +16,6 @@ export function last<T>(arr: T[]): T | undefined {
   return arr.length ? arr[arr.length - 1] : undefined;
 }
 
-export function lastNum(arr: number[]): number {
-  const v = last(arr);
-  return isNum(v) ? v : NaN;
-}
-
 /**
  * Simple moving average. Warm-up bars (na in Pine) are skipped, so the average is
  * only emitted once `len` VALID observations exist inside the window. This mirrors

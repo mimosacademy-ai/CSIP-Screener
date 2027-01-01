@@ -20,7 +20,7 @@ const day = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 const range = (s: Pick<Summary, "low" | "high"> | null | undefined) => (s?.low == null || s.high == null ? "" : `${r3(s.low)} to ${r3(s.high)}`);
 const strategy = (k: string) => STRATEGY.en[k as keyof typeof STRATEGY.en] ?? words(k);
 const VERDICT: Record<string, [string, string]> = {
-  VALIDATED: ["bull", "Validated"], LOSES_LESS: ["pending", "Loses less"], REJECTED: ["bear", "Rejected"], INSUFFICIENT: ["pending", "Too few trades"], KEEP_CURRENT: ["neutral", "Kept the running rules"], BASELINE: ["neutral", "The rules in the code"],
+  VALIDATED: ["bull", "Validated"], LOSES_LESS: ["pending", "Loses less"], WATCH_ONLY: ["neutral", "Watched only"], REJECTED: ["bear", "Rejected"], INSUFFICIENT: ["pending", "Too few trades"], KEEP_CURRENT: ["neutral", "Kept the running rules"], BASELINE: ["neutral", "The rules in the code"],
 };
 const Verdict = ({ v }: { v: string }) => <span className={`badge badge-${VERDICT[v]?.[0] ?? "neutral"}`}>{VERDICT[v]?.[1] ?? words(v)}</span>;
 const ADVICE: Record<string, [string, string]> = { KEEP: ["neutral", "Keep"], REDUCE: ["bear", "Be careful"], WATCH: ["pending", "Watching"], UNKNOWN: ["neutral", "Not known"] };

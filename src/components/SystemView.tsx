@@ -1,5 +1,6 @@
 "use client";
 
+import type { ReactNode } from "react";
 import type { systemHealth } from "@/lib/queries";
 import { type Json, useApi } from "@/lib/useApi";
 import { ago, Figure, utc, words } from "./ui";
@@ -17,7 +18,7 @@ function headline(s: System): string {
   return "Everything is running";
 }
 
-export function SystemView() {
+export function SystemView({ alerts }: { alerts?: ReactNode }) {
   const { data, error } = useApi<System>("/api/system", 15_000);
   if (!data) return <div className="page text-muted">{error ?? "Loading…"}</div>;
   const { coverage: c, process: p, prices, exchange, freshness: f } = data;
@@ -87,6 +88,7 @@ export function SystemView() {
           {!data.ai.enabled ? "Claude is switched off in Settings. " : !data.ai.configured ? "The server has no key for Claude, so it cannot cost anything. " : ""}Scanning, signals, scheduled tasks and research work by fixed rules and use no AI.
         </p>
       </section>
+      {alerts}
       <section>
         <h2 className="mb-2">Changes of state</h2>
         {data.events.length === 0 && <p className="text-muted">None recorded yet.</p>}

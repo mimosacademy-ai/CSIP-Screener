@@ -19,6 +19,9 @@ docker compose up -d
 cp .env.example .env && npm install && npm run db:push
 ```
 ```bash
+docker compose exec -T postgres psql -U postgres -d app_db < drizzle/0001_v3_venue_pin_and_kill_switch.sql
+```
+```bash
 npm run build && npm start
 ```
 
@@ -298,7 +301,7 @@ database in `.env`.
 - **Uptime monitor.** Only for an app that should never sleep, because its visits keep the app awake. `/api/health?scan=1` answers 503 when scans have stopped and needs no password. A server that is down cannot send its own warning, so let an outside monitor check this.
 - **Backup.** Settings downloads a file that a new, empty database can be restored from, with the panel, paper and learning records. With Telegram connected, a copy is sent there every day. History exports CSV.
 - **The research lab.** `.github/workflows/lab.yml` diagnoses the signals every day, tries new ideas on past years every week, and studies new rules every month, on free GitHub runners. It starts once the file is on `main`; the first run can be started by hand under Actions. It writes to the branch `lab` and has no key to anything. A configuration that passes is only watched until you approve it on the Research page. GitHub switches schedules off after 60 days without activity in the repository. Details: [docs/SISTEM-KECERDASAN.md](docs/SISTEM-KECERDASAN.md). By hand: `npm run lab -- study --tf 4h`.
-- **Database changes.** The checked-in Render build (`npm ci --include=dev && npm run build`) and start (`npm start`) do not apply migrations. Apply reviewed schema changes separately before starting services; `npm run db:push` is for local development, not a deploy command. The [V3.2 staging rebuild](deploy/v3/rebuild/README.md) is a separate, explicitly authorized operation for one empty staging database, not a production upgrade.
+- **Database changes.** The checked-in Render build (`npm ci --include=dev && npm run build`) and start (`npm start`) do not apply migrations. Apply reviewed schema changes separately before starting services; `npm run db:push` is for local development, not a deploy command. Run `npm run db:check` with the address of the database first: it only reads, and names every table or column the version still needs. `/api/health` answers 503 while something is missing, so a host that waits for its health check keeps the old version running. The [V3.2 staging rebuild](deploy/v3/rebuild/README.md) is a separate, explicitly authorized operation for one empty staging database, not a production upgrade.
 
 ## Limits
 

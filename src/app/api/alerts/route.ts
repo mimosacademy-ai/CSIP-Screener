@@ -2,7 +2,6 @@ import { NextResponse } from "next/server";
 import { desc, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { alerts } from "@/db/schema";
-import { getSettings } from "@/lib/settings";
 import { operatorProblem } from "@/lib/operator";
 import { countUnread, listAlerts, markAlertsRead, sendTelegram } from "@/lib/engine/alerts";
 
@@ -10,7 +9,7 @@ export const dynamic = "force-dynamic";
 
 export async function GET(req: Request) {
   const url = new URL(req.url);
-  const limit = Math.min(200, Number(url.searchParams.get("limit") ?? 60));
+  const limit = Math.min(200, Math.max(1, Math.trunc(Number(url.searchParams.get("limit") ?? 60)) || 60));
   const unreadOnly = url.searchParams.get("unread") === "1";
   const rows = await listAlerts(limit, unreadOnly);
   return NextResponse.json({ rows, unread: await countUnread() });
@@ -29,8 +28,7 @@ export async function POST(req: Request) {
   } else if (body.ids?.length) {
     await markAlertsRead(body.ids);
   }
-  const settings = await getSettings();
-  return NextResponse.json({ ok: true, unread: await countUnread(), telegram: settings.alerts.telegram });
+  return NextResponse.json({ ok: true, unread: await countUnread() });
 }
 
 export async function DELETE(req: Request) {

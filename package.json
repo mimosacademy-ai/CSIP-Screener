@@ -7,6 +7,7 @@
     "start": "next start",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
+    "db:check": "tsx scripts/db-check.mts",
     "db:push": "tsx scripts/db-connect-diagnostic.mts && drizzle-kit push",
     "db:v3-32:staging-rebuild": "tsx scripts/v3-32-staging-rebuild.mts",
     "test:v3-32-staging-security": "tsx --test tests/v3-32-staging-security.test.mts",

@@ -23,14 +23,13 @@ import { allSignalsAccount } from "@/lib/engine/allSignals";
 import { signalResults } from "@/lib/engine/signalResults";
 import { traderAccount } from "@/lib/engine/trader";
 import { ratingPerformance, signalHistory } from "@/lib/engine/analytics";
-import { listPresets, activePresetConfig } from "@/lib/engine/presets";
+import { listPresets, activePresetConfig, getEffectiveSettings } from "@/lib/engine/presets";
 import { getRegistry, getBinanceHealth, binanceTurnoverSource } from "@/lib/providers/registry";
 import { priceHubStats } from "@/lib/stream/priceHub";
 import { scheduleInfo } from "@/lib/engine/scheduler";
 import { getUniverse } from "@/lib/engine/universe";
 import { signals as signalsTable, instruments, signalIndicatorSnapshots } from "@/db/schema";
 import { and, desc, eq, sql, inArray } from "drizzle-orm";
-import { getSettings } from "@/lib/settings";
 import { withSide } from "@/lib/indicators/side";
 import { crewReport } from "@/lib/ops/view";
 import { agentCentre, dossier, freshness, learning, overview, performance, rankedSignals, systemHealth } from "@/lib/queries";
@@ -474,7 +473,7 @@ const impls: Record<string, (args: Record<string, unknown>) => Promise<unknown>>
     const rows = await db.select().from(instruments).where(eq(instruments.symbol, symbol)).limit(1);
     if (!rows.length) throw new Error(`Pair ${symbol} is not in the screening universe`);
     const { analyzeMultiTimeframe } = await import("@/lib/engine/mtf");
-    const settings = await getSettings();
+    const settings = await getEffectiveSettings();
     const mtf = await analyzeMultiTimeframe(symbol, settings, {});
     const a = mtf.analyses[tf];
     if (!a) throw new Error(`No analysis available for ${symbol} on ${tf}`);
@@ -536,7 +535,7 @@ const impls: Record<string, (args: Record<string, unknown>) => Promise<unknown>>
       priceHub: { ...hub, priceAgeMs: hub.lastMessageAt ? now - hub.lastMessageAt : null, stale: hub.lastMessageAt ? now - hub.lastMessageAt > hub.staleThresholdMs : true },
       scheduler: { scanning: schedule.scanning, nextScanAt: schedule.nextScanAt, lastScanCompletedAt: schedule.lastScanCompletedAt, lastScanStatus: schedule.lastScanStatus, lastError: schedule.lastScanError },
       dataIntegrity: {
-        rule: "Binance is primary; Bybit/OKX are standby fallbacks. Datasets are never blended — every candle and indicator value is stamped with its provider id.",
+        rule: "Binance is primary; Bybit, OKX, Bitget, Gate and Pionex are standby fallbacks. Datasets are never blended — every candle and indicator value is stamped with its provider id.",
       },
     };
   },

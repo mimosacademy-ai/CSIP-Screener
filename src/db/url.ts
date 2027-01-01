@@ -32,6 +32,22 @@ export function databaseUrl(env: Record<string, string | undefined> = process.en
   return raw;
 }
 
+/**
+ * How to connect. With the certificate of the provider's own authority in DATABASE_CA (the PEM text from the Aiven
+ * console) the server has to prove who it is. Without it the connection is encrypted but the server is not checked.
+ */
+export function databaseConnection(env: Record<string, string | undefined> = process.env): { connectionString: string; ssl?: { ca: string; rejectUnauthorized: true } } | undefined {
+  const url = databaseUrl(env);
+  if (!url) return undefined;
+  // Hosts often store a value on one line.
+  const ca = env.DATABASE_CA?.trim().replace(/\\n/g, "\n");
+  if (!ca || databaseHost(url) !== "aiven") return { connectionString: url };
+  const plain = new URL(url);
+  // The driver lets sslmode win over `ssl`, so it has to go.
+  for (const k of ["sslmode", "sslrootcert", "uselibpqcompat"]) plain.searchParams.delete(k);
+  return { connectionString: plain.toString(), ssl: { ca, rejectUnauthorized: true } };
+}
+
 /** Whose database it is, without giving the address away. */
 export function databaseHost(url = databaseUrl()): "aiven" | "render" | "supabase" | "other" {
   let host = "";
