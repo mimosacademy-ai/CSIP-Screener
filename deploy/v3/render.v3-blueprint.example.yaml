@@ -25,6 +25,8 @@ services:
         sync: false
       - key: DATABASE_URL
         sync: false
+      - key: V3_DATABASE_HOST
+        sync: false
 
   - type: worker
     name: csip-v3-scanner
@@ -50,6 +52,8 @@ services:
         value: "0"
       - key: DATABASE_URL
         sync: false
+      - key: V3_DATABASE_HOST
+        sync: false
 
   - type: worker
     name: csip-v3-monitor
@@ -67,6 +71,8 @@ services:
         value: "1"
       - key: DATABASE_URL
         sync: false
+      - key: V3_DATABASE_HOST
+        sync: false
 
   - type: worker
     name: csip-v3-maintenance
@@ -83,6 +89,8 @@ services:
       - key: DISABLE_SCHEDULER
         value: "1"
       - key: DATABASE_URL
+        sync: false
+      - key: V3_DATABASE_HOST
         sync: false
 
 databases:
