@@ -1,6 +1,6 @@
 /** Runs configurations over the history of one pair with the same finder the live board uses. */
 import { type AppSettings, type SignalTimeframe, type Timeframe, TF_MS } from "@/lib/config";
-import { buildSeries, ENTRY_FRAME, HTF_CONTEXT } from "@/lib/engine/confluence";
+import { buildSeries, ENTRY_FRAME, HTF_CONTEXT, type StrategySeries } from "@/lib/engine/confluence";
 import { findOpportunities, type FollowedOpportunity, regimesOf, sideOf } from "@/lib/engine/opportunity";
 import { htfLookup } from "@/lib/engine/replay";
 import type { CandleLike } from "@/lib/indicators/core";
@@ -53,7 +53,10 @@ export function observe(o: FollowedOpportunity, symbol: string, tf: Timeframe): 
   };
 }
 
-export function runJob(pair: PairHistory, job: Job): JobResult {
+/** Sees every counted signal with the candles it came from. For studies that need more than its result. */
+export type Visit = (o: FollowedOpportunity, on: { candles: CandleLike[]; series: StrategySeries; settings: AppSettings; /** Whether a signal at this time would be counted. */ inside: (ms: number) => boolean }) => void;
+
+export function runJob(pair: PairHistory, job: Job, visit?: Visit): JobResult {
   const { tf } = job;
   const base = baseSettings(tf);
   const out: JobResult = Object.fromEntries(job.patches.map((p) => [patchKey(p), { tally: {}, signals: 0, ...(job.detail ? { list: [] } : {}) }]));
@@ -83,6 +86,7 @@ export function runJob(pair: PairHistory, job: Job): JobResult {
         mine.signals++;
         if (o.state.fill !== null && o.state.r !== null) addTrade(mine.tally, at, o.state.r, (Math.abs(o.trigger - o.plan.stop) / o.trigger) * 100);
         mine.list?.push(observe(o, pair.symbol, tf));
+        if (visit && ready.series) visit(o, { candles, series: ready.series, settings: s, inside });
       }
     }
   }

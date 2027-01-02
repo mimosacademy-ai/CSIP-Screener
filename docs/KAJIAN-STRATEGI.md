@@ -404,3 +404,83 @@ Soalan dan syarat ditulis sebelum keputusan dilihat. Data: 1 Januari 2023 hingga
 - Skala skor: lantai 80 mengurangkan kerugian (H1 −0.048R, H4 −0.021R) tetapi tidak lulus 95%. Skor bukan peluang menang.
 - M15 dan arah long/short tidak diuji.
 - **Susulan:** stop minimum 4 ATR dipantau pada candle baharu sejak 31 Disember 2026 sebagai H1.101 dan H4.101 (`lab/trials.ts`). Ini untuk mengumpul bukti sahaja: isyarat tidak berubah, dan semakan kelulusan menolaknya walaupun hasilnya baik. Hasil 28 hari cukup sekitar awal Februari 2027 untuk H1 dan pertengahan Februari untuk H4, kerana trade perlu tamat dahulu.
+
+## Kajian 12: isyarat lawan garis asas (2 Januari 2027)
+
+Soalan dan syarat ini ditulis sebelum keputusan dilihat.
+
+**Soalan:** berapa banyak hasil H1 dan H4 datang daripada isyarat, dan berapa banyak daripada bentuk stop dan sasaran sahaja?
+
+**Data:** sama seperti Kajian 10 dan 11: 1 Januari 2023 hingga 25 Jun 2026, 50 pair paling aktif setiap bulan, peraturan semasa, kos 0.19%. Trade yang masih terbuka pada sempadan ditinggalkan. Tempoh terkunci tidak dibuka. Jumlah trade mesti sama dengan Kajian 11 (56,828 dan 14,429), jika tidak kajian ini dihentikan.
+
+**Dua garis asas**, 100 cubaan bagi setiap isyarat, dengan arah, entry, stop, sasaran (dalam ATR), tempoh dan kos yang sama:
+
+- **Tanpa trend:** candle selepas isyarat diganti dengan blok 12 candle daripada 500 candle sebelum isyarat pair itu, diskalakan mengikut ATR, selepas purata gerakan dibuang.
+- **Masa rawak:** pelan yang sama dibuka pada candle rawak pair itu, dalam bulan ia berada dalam senarai 50 pair.
+
+**Syarat lulus**, setiap timeframe:
+
+1. *Ada kelebihan:* isyarat mengatasi kedua-dua garis asas dalam sekurang-kurangnya 98.75% sampel minggu (5% dibahagi empat ujian) dan dalam kedua-dua separuh tempoh.
+2. *Menampung kos:* hujung bawah julat 95% purata bersih melebihi sifar.
+
+Setiap strategi dilaporkan dengan aras 5% dibahagi bilangan strategi dan garis asas. Long/short dan regime ialah huraian sahaja. Funding sebenar dilaporkan berasingan. Kajian ini tidak menukar apa-apa tetapan, walau apa pun hasilnya.
+
+**Keputusan (R setiap trade, selepas kos 0.19%):**
+
+| | Isyarat | Tanpa trend | Kelebihan (julat 95%) | Masa rawak | Kelebihan (julat 95%) |
+| --- | --- | --- | --- | --- | --- |
+| H1 (56,828) | −0.063 | −0.062 | −0.002 (−0.018 hingga +0.015) | −0.044 | −0.019 (−0.035 hingga −0.003) |
+| H4 (14,429) | −0.028 | −0.030 | +0.002 (−0.032 hingga +0.035) | −0.025 | +0.002 (−0.032 hingga +0.036) |
+
+| | Mendahului tanpa trend | Mendahului masa rawak | Perlu | Syarat 1 | Syarat 2 |
+| --- | --- | --- | --- | --- | --- |
+| H1 | 42.4% | 1.1% | 98.75% | GAGAL | GAGAL |
+| H4 | 53.7% | 54.1% | 98.75% | GAGAL | GAGAL |
+
+- **Tiada kelebihan dikesan.** Hasil H1 dan H4 hampir sama dengan membuka trade yang sama bentuk tanpa isyarat. Kadar menang juga: H1 49.3% lawan 49.5%, H4 50.3% lawan 49.2% (tanpa trend).
+- **Kerugian hampir semuanya kos.** Sebelum kos H1 −0.009R dan H4 +0.003R; kos mengambil 0.054R dan 0.032R. Ini menjelaskan Kajian 11: stop yang lebih jauh hanya mengecilkan kos dalam R.
+- **H1 kelihatan lebih teruk daripada masa rawak.** Arah ini bukan syarat yang ditulis dahulu, jadi ia petunjuk sahaja.
+- **Tiada daripada 10 strategi lulus** pada mana-mana timeframe (perlu 99.75%). Yang paling hampir: H1 SR_REACTION 88.9% dan MACD_SHIFT 87.1%, tanpa trend. Paling lemah pada H1: TREND (−0.088R dan −0.110R) dan PULLBACK (−0.023R dan −0.062R) berbanding kedua-dua garis asas.
+- Long, short dan regime: tiada satu pun mengatasi kedua-dua garis asas dengan jelas.
+- Funding sebenar purata 0.0014R (H1) dan 0.0032R (H4) setiap trade, jadi ia tidak mengubah kesimpulan. Seluruh posisi dikira hingga tamat, iaitu sedikit berlebihan. Ini isyarat bergred dalam makmal, bukan caj funding tekanan V3.
+- **Had:** kelebihan H1 yang lebih kecil daripada kira-kira 0.02R, dan H4 kira-kira 0.03R, tidak dapat dikesan. Isyarat sebegitu masih tidak menampung kos. Data funding, order book dan kelulusan V3 tidak diuji di sini. H4 masa rawak meliputi 12,660 trade (88%); selebihnya mempunyai kurang daripada 200 candle yang layak.
+- **Pembetulan selepas larian penuh pertama:** masa rawak H1 memberi angka mustahil, kerana pelan dipindahkan ke candle yang ATR-nya hampir sifar (disimpulkan: pair yang terhenti). Masa rawak kini mengikut had ATR pencari isyarat, dan kosnya dalam R disamakan dengan isyarat. Syarat lulus tidak diubah, dan hasil tanpa trend kekal sama.
+- Tiada tetapan ditukar. Ulang dengan `npx tsx scripts/baseline.mts`; kod dalam `src/lib/lab/baseline.ts`, ujian `npm run test:baseline`.
+
+## Kajian 13: funding dan aliran order sebagai penapis isyarat (2 Januari 2027)
+
+Soalan dan syarat ini ditulis sebelum keputusan dilihat.
+
+**Soalan:** adakah funding atau aliran order pada saat isyarat memisahkan isyarat H1 dan H4 yang baik daripada yang buruk? Kajian sumber pada 31 Disember 2026 menguji data ini sebagai strategi sendiri, bukan sebagai penapis.
+
+**Data:** isyarat, kos dan garis asas Kajian 12, 30 cubaan setiap garis asas. Keputusan trade memakai funding sebenar menggantikan rizab 0.01%. Trade tanpa funding sebenar atau tanpa bacaan yang lengkap ditinggalkan daripada ujian itu.
+
+**Lima bacaan**, dari candle dan bayaran yang sudah tamat sebelum isyarat sahaja, dikira mengikut arah trade (positif bermaksud trade membayar funding, atau taker membeli ke arah trade):
+
+- FUND_1D, FUND_7D: jumlah funding 24 jam dan 7 hari.
+- FLOW_1D, FLOW_7D: bahagian volume yang dibeli taker, −1 hingga 1, dalam 24 jam dan 7 hari.
+- FLOW_SHIFT: FLOW_1D tolak FLOW_7D.
+
+**Ujian:** simpan sepertiga tertinggi atau sepertiga terendah bagi setiap bacaan: 10 penapis setiap timeframe, 20 semuanya. Had sepertiga dikira daripada tempoh reka bentuk sahaja.
+
+1. *Reka bentuk, 5 Januari 2023 hingga awal Januari 2025:* penapis diteruskan jika yang disimpan mengatasi yang ditolak dalam sekurang-kurangnya 95% sampel minggu.
+2. *Pengesahan, awal Januari 2025 hingga 25 Jun 2026:* hanya penapis yang diteruskan dibuka. Ia lulus jika, pada aras 5% dibahagi bilangan yang diteruskan, yang disimpan mengatasi yang ditolak **dan** kedua-dua garis asas.
+3. *Menampung kos:* hujung bawah julat 95% purata bersihnya melebihi sifar.
+
+Lulus 2 tanpa 3 bermaksud ada maklumat, tetapi belum untung. Tempoh pengesahan pernah dilihat oleh kajian lain, termasuk kajian sumber, jadi ia bukan data yang benar-benar baharu. Open interest dan order book tidak diuji. Kajian ini tidak menukar apa-apa tetapan.
+
+**Keputusan: tiada penapis lulus.** Lima daripada 20 diteruskan daripada tempoh reka bentuk, jadi arasnya 99%.
+
+| Penapis (sepertiga) | Disimpan, pengesahan | Ditolak | Lawan ditolak | Lawan tanpa trend | Lawan masa rawak | Syarat 2 / 3 |
+| --- | --- | --- | --- | --- | --- | --- |
+| H1 FLOW_7D tertinggi | +0.036R (−0.032 hingga +0.104), 8,213 | −0.093R | 99.9% | 99.5% | 56.5% | GAGAL / GAGAL |
+| H1 FLOW_1D tertinggi | +0.026R (−0.026 hingga +0.079), 8,073 | −0.087R | 100.0% | 99.6% | 67.0% | GAGAL / GAGAL |
+| H1 FUND_1D terendah | −0.007R (−0.065 hingga +0.052), 6,534 | −0.064R | 94.6% | 82.6% | 43.6% | GAGAL / GAGAL |
+| H1 FUND_7D terendah | −0.016R (−0.067 hingga +0.036), 5,478 | −0.058R | 91.3% | 81.8% | 39.6% | GAGAL / GAGAL |
+| H4 FUND_7D terendah | +0.042R (−0.063 hingga +0.146), 1,502 | −0.030R | 88.6% | 71.2% | 66.7% | GAGAL / GAGAL |
+
+- **Penapis flow H1 nampak baik kerana ia memilih short.** Short ialah 86% (FLOW_1D) dan 97% (FLOW_7D) daripada yang disimpan, berbanding 53% daripada semua. Short yang dibuka pada masa rawak pada pair yang sama mendapat hampir sama banyak: kelebihan hanya +0.011R dan +0.006R. Tanpa garis asas masa rawak, ini akan kelihatan seperti penemuan.
+- **Petunjuk, bukan bukti:** dalam kalangan short H1 sahaja, yang disimpan lebih baik daripada yang ditolak untuk keempat-empat penapis dan dalam kedua-dua tempoh, sebanyak 0.04R hingga 0.11R. Pecahan ini dilihat selepas keputusan, jadi ia hanya boleh diuji pada candle baharu. Purata short yang disimpan dalam reka bentuk ialah −0.026R hingga +0.006R, jadi untung pun tidak ditunjukkan.
+- Penapis yang diteruskan semuanya searah: bayar funding lebih rendah, dan ikut arah taker. Mengejar arah yang membayar funding tinggi paling teruk (H1 FUND_7D tertinggi −0.130R dalam reka bentuk).
+- Kadar lulus palsu kaedah ini: 4 daripada 200 kajian buatan tanpa maklumat (2%).
+- Tiada tetapan ditukar, dan FLOW.1 terus dipantau tanpa perubahan. Ulang dengan `npx tsx scripts/baseline.mts --filters`.
