@@ -79,6 +79,9 @@ if (process.argv[2] === "worker") {
       child.on("exit", () => fail(new Error("a worker stopped")));
       give();
     })));
+    // Whole weeks only, as every other study of the lab counts them (`cut` in tally.ts).
+    const whole = rows.filter((x) => weekFloor(x.at) >= fromMs);
+    rows.splice(0, rows.length, ...whole);
     rows.sort((a, b) => a.at - b.at || a.symbol.localeCompare(b.symbol) || +a.long - +b.long);
     const both = (l: Row[]) => ({ trades: l.length, net: l.reduce((a, x) => a + x.r, 0) / l.length, trendless: B.against(l, "trendless", middle), otherTimes: B.against(l, "otherTimes", middle) });
     const by = (f: (x: Row) => string) => Object.fromEntries([...new Set(rows.map(f))].sort().map((k) => [k, both(rows.filter((x) => f(x) === k))]));
