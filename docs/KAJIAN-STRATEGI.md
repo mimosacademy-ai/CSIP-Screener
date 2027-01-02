@@ -446,3 +446,25 @@ Setiap strategi dilaporkan dengan aras 5% dibahagi bilangan strategi dan garis a
 - **Had:** kelebihan H1 yang lebih kecil daripada kira-kira 0.02R, dan H4 kira-kira 0.03R, tidak dapat dikesan. Isyarat sebegitu masih tidak menampung kos. Data funding, order book dan kelulusan V3 tidak diuji di sini. H4 masa rawak meliputi 12,660 trade (88%); selebihnya mempunyai kurang daripada 200 candle yang layak.
 - **Pembetulan selepas larian penuh pertama:** masa rawak H1 memberi angka mustahil, kerana pelan dipindahkan ke candle yang ATR-nya hampir sifar (disimpulkan: pair yang terhenti). Masa rawak kini mengikut had ATR pencari isyarat, dan kosnya dalam R disamakan dengan isyarat. Syarat lulus tidak diubah, dan hasil tanpa trend kekal sama.
 - Tiada tetapan ditukar. Ulang dengan `npx tsx scripts/baseline.mts`; kod dalam `src/lib/lab/baseline.ts`, ujian `npm run test:baseline`.
+
+## Kajian 13: funding dan aliran order sebagai penapis isyarat (2 Januari 2027)
+
+Soalan dan syarat ini ditulis sebelum keputusan dilihat.
+
+**Soalan:** adakah funding atau aliran order pada saat isyarat memisahkan isyarat H1 dan H4 yang baik daripada yang buruk? Kajian sumber pada 31 Disember 2026 menguji data ini sebagai strategi sendiri, bukan sebagai penapis.
+
+**Data:** isyarat, kos dan garis asas Kajian 12, 30 cubaan setiap garis asas. Keputusan trade memakai funding sebenar menggantikan rizab 0.01%. Trade tanpa funding sebenar atau tanpa bacaan yang lengkap ditinggalkan daripada ujian itu.
+
+**Lima bacaan**, dari candle dan bayaran yang sudah tamat sebelum isyarat sahaja, dikira mengikut arah trade (positif bermaksud trade membayar funding, atau taker membeli ke arah trade):
+
+- FUND_1D, FUND_7D: jumlah funding 24 jam dan 7 hari.
+- FLOW_1D, FLOW_7D: bahagian volume yang dibeli taker, −1 hingga 1, dalam 24 jam dan 7 hari.
+- FLOW_SHIFT: FLOW_1D tolak FLOW_7D.
+
+**Ujian:** simpan sepertiga tertinggi atau sepertiga terendah bagi setiap bacaan: 10 penapis setiap timeframe, 20 semuanya. Had sepertiga dikira daripada tempoh reka bentuk sahaja.
+
+1. *Reka bentuk, 5 Januari 2023 hingga awal Januari 2025:* penapis diteruskan jika yang disimpan mengatasi yang ditolak dalam sekurang-kurangnya 95% sampel minggu.
+2. *Pengesahan, awal Januari 2025 hingga 25 Jun 2026:* hanya penapis yang diteruskan dibuka. Ia lulus jika, pada aras 5% dibahagi bilangan yang diteruskan, yang disimpan mengatasi yang ditolak **dan** kedua-dua garis asas.
+3. *Menampung kos:* hujung bawah julat 95% purata bersihnya melebihi sifar.
+
+Lulus 2 tanpa 3 bermaksud ada maklumat, tetapi belum untung. Tempoh pengesahan pernah dilihat oleh kajian lain, termasuk kajian sumber, jadi ia bukan data yang benar-benar baharu. Open interest dan order book tidak diuji. Kajian ini tidak menukar apa-apa tetapan.

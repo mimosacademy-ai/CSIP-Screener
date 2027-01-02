@@ -84,5 +84,38 @@ check("without an edge one is rarely called", called <= 5, `${called} of 100`);
 check("gross is net with the costs put back", !!some && Math.abs(some.gross - some.net - 0.1) < 1e-9);
 check("a baseline that is missing is not counted as zero", B.against(rows(0), "otherTimes", 0) === null);
 
+console.log("4. Funding and order flow as filters");
+const F = await import("../src/lib/lab/filters");
+const DAY = 24 * H, Q = H / 4, T0 = 30 * DAY;
+const flowRows = Array.from({ length: 40 * 96 }, (_, i) => ({ openTimeMs: i * Q, turnover: 100, takerBuy: i * Q >= T0 ? 100 : i * Q >= T0 - DAY ? 75 : 50 }));
+const flow = F.flowOf(flowRows, Q);
+check("taker share of the last day, and nothing after the signal", flow(T0, DAY) === 0.5 && Math.abs((flow(T0, 7 * DAY) ?? 9) - 0.5 / 7) < 1e-9);
+const lastSold = F.flowOf(flowRows.map((c) => (c.openTimeMs === T0 - Q ? { ...c, takerBuy: 0 } : c)), Q);
+check("a candle counts once it has ended, not before", lastSold(T0 - 1, DAY) === 0.5 && (lastSold(T0, DAY) ?? 9) < 0.5);
+check("a window with holes gives no reading", F.flowOf(flowRows.filter((c) => c.openTimeMs < T0 - DAY || c.openTimeMs > T0 - DAY / 2), Q)(T0, DAY) === null);
+const fees = Array.from({ length: 100 }, (_, i) => ({ atMs: i * 8 * H, rate: 0.0001 })), funding = F.fundingOf(fees);
+check("funding of a day is its three payments", Math.abs((funding(T0, DAY) ?? 9) - 0.03) < 1e-9, funding(T0, DAY));
+check("a payment after the signal is not read", Math.abs((F.fundingOf(fees.map((f) => (f.atMs > T0 ? { ...f, rate: 9 } : f)))(T0, DAY) ?? 9) - 0.03) < 1e-9);
+check("no reading without the whole window or when the record stopped", funding(3 * DAY, 7 * DAY) === null && funding(40 * DAY, DAY) === null);
+const L = F.readingsAt(T0, true, flow, funding), Sh = F.readingsAt(T0, false, flow, funding);
+check("a short reads the opposite of a long", F.READINGS.every((k) => L[k] === -(Sh[k] as number)) && (L.FUND_1D ?? 0) > 0);
+function market(edge: (late: boolean) => number, seed: string): import("../src/lib/lab/filters").SignalRow[] {
+  const r = B.dice(seed), base = { n: 30, r: -0.05, wins: 0.5, tp1: 0.5 };
+  return Array.from({ length: 12_000 }, (_, i) => {
+    const t = Math.floor(i / 60) * WEEK + H, v = r() * 2 - 1, result = -0.05 + (v > 1 / 3 ? edge(i >= 6000) : 0) + (r() - 0.5) * 3;
+    return { symbol: "A", long: true, at: t, exit: t + H, r: result, real: result, tp1: true, cost: 0.05, funding: 0, strategy: "X", regime: "BULL", trendless: base, otherTimes: base, readings: { FUND_1D: r(), FUND_7D: r(), FLOW_1D: v, FLOW_7D: r(), FLOW_SHIFT: r() } };
+  });
+}
+const found = (l: ReturnType<typeof market>) => F.decide(F.judgeFilters(l, 100 * WEEK)), name = (t: { reading: string; keep: string }) => `${t.reading} ${t.keep}`;
+const good = found(market(() => 0.25, "good")), passedOnes = good.filter((t) => t.check?.informs);
+check("a filter that works is found, and only that one", passedOnes.length === 1 && name(passedOnes[0]) === "FLOW_1D HIGH" && !!passedOnes[0].check?.pays, passedOnes.map(name));
+const gone = found(market((late) => (late ? 0 : 0.25), "gone")).find((t) => name(t) === "FLOW_1D HIGH");
+check("one that worked only in the design period is looked at and refused", !!gone?.check && !gone.check.informs);
+const luck = Array.from({ length: 12 }, (_, k) => found(market(() => 0, `luck${k}`)));
+// Measured on 200 made-up studies: 4 passed by luck. Three of twelve would happen about once in six hundred times.
+const lucky = luck.filter((l) => l.some((t) => t.check?.informs)).length;
+check("filters without information rarely pass", lucky <= 2, `${lucky} of 12 studies, ${luck.flat().filter((t) => t.check).length} of ${luck.flat().length} filters looked at`);
+check("the later period stays closed without a reason", luck.flat().every((t) => (t.check !== null) === ((t.design.ahead ?? 0) >= 0.95)));
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);
