@@ -14,6 +14,7 @@ import type { Unit } from "../src/lib/lab/history";
 import type { SignalTimeframe } from "../src/lib/config";
 
 process.env.DATABASE_URL ??= "postgres://none:none@127.0.0.1:1/none";
+const { TF_MS } = await import("../src/lib/config");
 const { roundTripCostPct } = await import("../src/lib/engine/trade");
 const { archiveFunding, inParallel, monthlyUniverse, monthOf, monthsBetween, monthStart } = await import("../src/lib/lab/archive");
 const B = await import("../src/lib/lab/baseline");
@@ -27,16 +28,18 @@ type Ask = { unit: Unit; tf: SignalTimeframe; fromMs: number; toMs: number; draw
 async function work({ unit, tf, fromMs, toMs, draws }: Ask): Promise<Row[]> {
   const pair = await loadPair(unit);
   if (!pair) return [];
-  const rows: Array<Row & { filled: number }> = [], cost = roundTripCostPct(baseSettings(tf)), held = new Map<unknown, number[]>();
+  const s = baseSettings(tf), cost = roundTripCostPct(s), rows: Array<Row & { filled: number }> = [], held = new Map<unknown, number[]>();
+  // The limits of `assess` in opportunity.ts, carried over to this timeframe in the same way.
+  const wide = Math.sqrt(TF_MS[tf] / TF_MS[s.preferredTimeframe]), limits: [number, number] = [s.minAtrPctOfPrice * wide, s.maxAtrPctOfPrice * wide];
   runJob(pair, { tf, patches: [{}], fromMs, toMs, borders: [toMs], detail: false }, (o, { candles, series, inside }) => {
     const { state: st, plan, index } = o;
     if (st.fill === null || st.r === null || st.filledMs === null) return;
-    const where = held.get(candles) ?? B.places(candles, series.atr, inside, B.roomFor(plan, tf), toMs);
+    const where = held.get(candles) ?? B.places(candles, series.atr, limits, inside, B.roomFor(plan, tf), toMs);
     held.set(candles, where);
     const key = `${pair.symbol}|${tf}|${o.direction}|${plan.confirmedMs}`;
     rows.push({
       symbol: pair.symbol, long: o.direction === "LONG", at: plan.confirmedMs, exit: st.closedMs as number, filled: st.filledMs, r: st.r, tp1: st.tpHit > 0, cost: (st.fill * cost) / 100 / Math.abs(st.fill - plan.stop), funding: null, strategy: o.strategies[0], regime: o.regime,
-      trendless: B.onTrendless(plan, candles[index].close, B.trendless(candles, series.atr, index), tf, cost, B.dice(`${key}|a`), draws),
+      trendless: B.onTrendless(plan, candles[index].close, B.trendless(candles, series.atr, index, limits[0]), tf, cost, B.dice(`${key}|a`), draws),
       otherTimes: B.atOtherTimes(plan, index, candles, series.atr, o.direction === "LONG" ? series.smc.bearCHoCH : series.smc.bullCHoCH, where, cost, B.dice(`${key}|b`), draws),
     });
   });

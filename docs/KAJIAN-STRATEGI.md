@@ -424,3 +424,25 @@ Soalan dan syarat ini ditulis sebelum keputusan dilihat.
 2. *Menampung kos:* hujung bawah julat 95% purata bersih melebihi sifar.
 
 Setiap strategi dilaporkan dengan aras 5% dibahagi bilangan strategi dan garis asas. Long/short dan regime ialah huraian sahaja. Funding sebenar dilaporkan berasingan. Kajian ini tidak menukar apa-apa tetapan, walau apa pun hasilnya.
+
+**Keputusan (R setiap trade, selepas kos 0.19%):**
+
+| | Isyarat | Tanpa trend | Kelebihan (julat 95%) | Masa rawak | Kelebihan (julat 95%) |
+| --- | --- | --- | --- | --- | --- |
+| H1 (56,828) | −0.063 | −0.062 | −0.002 (−0.018 hingga +0.015) | −0.044 | −0.019 (−0.035 hingga −0.003) |
+| H4 (14,429) | −0.028 | −0.030 | +0.002 (−0.032 hingga +0.035) | −0.025 | +0.002 (−0.032 hingga +0.036) |
+
+| | Mendahului tanpa trend | Mendahului masa rawak | Perlu | Syarat 1 | Syarat 2 |
+| --- | --- | --- | --- | --- | --- |
+| H1 | 42.4% | 1.1% | 98.75% | GAGAL | GAGAL |
+| H4 | 53.7% | 54.1% | 98.75% | GAGAL | GAGAL |
+
+- **Tiada kelebihan dikesan.** Hasil H1 dan H4 hampir sama dengan membuka trade yang sama bentuk tanpa isyarat. Kadar menang juga: H1 49.3% lawan 49.5%, H4 50.3% lawan 49.2% (tanpa trend).
+- **Kerugian hampir semuanya kos.** Sebelum kos H1 −0.009R dan H4 +0.003R; kos mengambil 0.054R dan 0.032R. Ini menjelaskan Kajian 11: stop yang lebih jauh hanya mengecilkan kos dalam R.
+- **H1 kelihatan lebih teruk daripada masa rawak.** Arah ini bukan syarat yang ditulis dahulu, jadi ia petunjuk sahaja.
+- **Tiada daripada 10 strategi lulus** pada mana-mana timeframe (perlu 99.75%). Yang paling hampir: H1 SR_REACTION 88.9% dan MACD_SHIFT 87.1%, tanpa trend. Paling lemah pada H1: TREND (−0.088R dan −0.110R) dan PULLBACK (−0.023R dan −0.062R) berbanding kedua-dua garis asas.
+- Long, short dan regime: tiada satu pun mengatasi kedua-dua garis asas dengan jelas.
+- Funding sebenar purata 0.0014R (H1) dan 0.0032R (H4) setiap trade, jadi ia tidak mengubah kesimpulan. Seluruh posisi dikira hingga tamat, iaitu sedikit berlebihan. Ini isyarat bergred dalam makmal, bukan caj funding tekanan V3.
+- **Had:** kelebihan H1 yang lebih kecil daripada kira-kira 0.02R, dan H4 kira-kira 0.03R, tidak dapat dikesan. Isyarat sebegitu masih tidak menampung kos. Data funding, order book dan kelulusan V3 tidak diuji di sini. H4 masa rawak meliputi 12,660 trade (88%); selebihnya mempunyai kurang daripada 200 candle yang layak.
+- **Pembetulan selepas larian penuh pertama:** masa rawak H1 memberi angka mustahil, kerana pelan dipindahkan ke candle yang ATR-nya hampir sifar (disimpulkan: pair yang terhenti). Masa rawak kini mengikut had ATR pencari isyarat, dan kosnya dalam R disamakan dengan isyarat. Syarat lulus tidak diubah, dan hasil tanpa trend kekal sama.
+- Tiada tetapan ditukar. Ulang dengan `npx tsx scripts/baseline.mts`; kod dalam `src/lib/lab/baseline.ts`, ujian `npm run test:baseline`.

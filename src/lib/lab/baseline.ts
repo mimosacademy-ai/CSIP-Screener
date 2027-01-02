@@ -44,14 +44,14 @@ export type Move = [o: number, h: number, l: number, c: number];
 
 /**
  * The candles before a signal as moves of the size that was normal at the signal, shifted so that the price goes nowhere
- * on average. Only candles up to the signal are read.
+ * on average. Only candles up to the signal are read, and none from a time when the pair stood still (ATR under `least` percent).
  */
-export function trendless(candles: CandleLike[], atr: number[], index: number, past = PAST): Move[] {
+export function trendless(candles: CandleLike[], atr: number[], index: number, least = 0, past = PAST): Move[] {
   const now = atr[index] / candles[index].close;
   const out: Move[] = [];
   for (let k = Math.max(1, index - past + 1); k <= index; k++) {
     const before = candles[k - 1].close, scale = now / (atr[k - 1] / before);
-    if (!Number.isFinite(scale) || scale <= 0) continue;
+    if (!Number.isFinite(scale) || scale <= 0 || (atr[k - 1] / before) * 100 < least) continue;
     const c = candles[k];
     out.push([Math.log(c.open / before) * scale, Math.log(c.high / before) * scale, Math.log(c.low / before) * scale, Math.log(c.close / before) * scale]);
   }
@@ -81,10 +81,14 @@ export function onTrendless(plan: TradePlan, close: number, moves: Move[], tf: T
   return averaged(sum);
 }
 
-/** Candles at which a plan may be opened: inside the study, with a known ATR, and with room to end before `endMs`. */
-export function places(candles: CandleLike[], atr: number[], inside: (ms: number) => boolean, room: number, endMs: number): number[] {
+/**
+ * Candles at which a plan may be opened: inside the study, with room to end before `endMs`, and with an ATR in percent
+ * that the finder accepts. A halted pair stands still in the archive, and a stop sized by its ATR would be no distance.
+ */
+export function places(candles: CandleLike[], atr: number[], [least, most]: [number, number], inside: (ms: number) => boolean, room: number, endMs: number): number[] {
   const out: number[] = [];
-  for (let i = 0; i + room < candles.length; i++) if (atr[i] > 0 && inside(candles[i].closeTimeMs + 1) && candles[i + room].closeTimeMs < endMs) out.push(i);
+  const fits = (i: number) => { const a = (atr[i] / candles[i].close) * 100; return a >= least && a <= most; };
+  for (let i = 0; i + room < candles.length; i++) if (fits(i) && inside(candles[i].closeTimeMs + 1) && candles[i + room].closeTimeMs < endMs) out.push(i);
   return out;
 }
 export const roomFor = (plan: TradePlan, tf: Timeframe) => barsNeeded(plan, TF_MS[tf]);
@@ -98,17 +102,18 @@ export function movedTo(p: TradePlan, from: CandleLike, to: CandleLike, scale: n
   return { ...p, trail: p.trail ? p.trail * scale : null, entry: level(p.entry), zoneLow: level(p.zoneLow), zoneHigh: level(p.zoneHigh), stop, tp, confirmedMs: p.confirmedMs + later, entryExpiresMs: p.entryExpiresMs + later };
 }
 
-/** The plan at other times of the same pair. A waiting entry is withdrawn when the structure turns, as the finder does. */
+/** The plan at other times of the same pair, at the costs in R of the signal: what is compared is the time, not the ATR. A waiting entry is withdrawn when the structure turns, as the finder does. */
 export function atOtherTimes(plan: TradePlan, index: number, candles: CandleLike[], atr: number[], turned: ArrayLike<unknown>, where: number[], costPct: number, rnd: () => number, draws = DRAWS): Draws | null {
   if (where.length < LEAST) return null;
   const sum = empty();
   for (let d = 0; d < draws; d++) {
     const i = where[Math.floor(rnd() * where.length)];
-    const moved = movedTo(plan, candles[index], candles[i], atr[i] / atr[index]);
+    const scale = atr[i] / atr[index], moved = movedTo(plan, candles[index], candles[i], scale);
     if (!moved) continue;
+    const costs = (costPct * scale * candles[index].close) / candles[i].close;
     let st = newTrade();
     for (let j = i + 1; j < candles.length && st.phase !== "CLOSED"; j++) {
-      st = stepTrade(moved, st, barOf(candles[j]), costPct);
+      st = stepTrade(moved, st, barOf(candles[j]), costs);
       if (st.phase === "PENDING" && turned[j]) break;
     }
     add(sum, st);

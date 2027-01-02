@@ -58,11 +58,15 @@ const wide = (m: number[][]) => Math.sqrt(m.reduce((a, x) => a + x[3] ** 2, 0) /
 check("moves grow with the ATR of the signal", Math.abs(wide(B.trendless(up, double, 900)) / wide(moves) - 2) < 0.1);
 
 console.log("2. Other times");
-const all = B.places(up, atrOf(up), () => true, 102, 2500 * H);
+const all = B.places(up, atrOf(up), [0.1, 5], () => true, 102, 2500 * H);
 check("no place whose trade could run past the end", Math.max(...all) + 102 < 2500 && Math.max(...all) + 103 >= 2500, Math.max(...all));
 const none = new Array(3000).fill(false);
 const rising = (long: boolean) => B.atOtherTimes(planAt(up, 900, long), 900, up, atrOf(up), none, all, 0, B.dice("y"), 5000)?.r ?? NaN;
 check("a rising market pays random longs and charges random shorts", rising(true) > 0.1 && rising(false) < -0.1, [+rising(true).toFixed(3), +rising(false).toFixed(3)]);
+const halted = atrOf(up).map((a, i) => (i >= 300 && i < 400 ? a * 1e-9 : a)), open = B.places(up, halted, [0.1, 5], () => true, 102, 2500 * H);
+check("a halted pair is no place to trade", !open.some((i) => i >= 300 && i < 400) && open.length === all.length - 100);
+const calm = atrOf(up).map((a, i) => (i === 900 ? a * 2 : a)), at = (cost: number) => B.atOtherTimes(planAt(up, 900, true), 900, up, calm, none, all, cost, B.dice("z"), 1000)?.r ?? NaN;
+check("at half the ATR the costs in R stay those of the signal", Math.abs(at(0) - at(0.19) - 0.095) < 0.002, +(at(0) - at(0.19)).toFixed(4));
 const p = planAt(up, 900, true), moved = B.movedTo({ ...p, entry: p.entry + 1 }, up[900], up[1200], 2);
 check("a moved plan keeps its distances in ATR", !!moved && Math.abs(moved.entry - up[1200].close - 2) < 1e-9 && Math.abs(moved.tp[0] - up[1200].close - 2 * (p.tp[0] - p.entry)) < 1e-9 && moved.confirmedMs === up[1200].closeTimeMs + 1);
 
