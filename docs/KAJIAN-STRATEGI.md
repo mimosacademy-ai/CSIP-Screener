@@ -468,3 +468,19 @@ Soalan dan syarat ini ditulis sebelum keputusan dilihat.
 3. *Menampung kos:* hujung bawah julat 95% purata bersihnya melebihi sifar.
 
 Lulus 2 tanpa 3 bermaksud ada maklumat, tetapi belum untung. Tempoh pengesahan pernah dilihat oleh kajian lain, termasuk kajian sumber, jadi ia bukan data yang benar-benar baharu. Open interest dan order book tidak diuji. Kajian ini tidak menukar apa-apa tetapan.
+
+**Keputusan: tiada penapis lulus.** Lima daripada 20 diteruskan daripada tempoh reka bentuk, jadi arasnya 99%.
+
+| Penapis (sepertiga) | Disimpan, pengesahan | Ditolak | Lawan ditolak | Lawan tanpa trend | Lawan masa rawak | Syarat 2 / 3 |
+| --- | --- | --- | --- | --- | --- | --- |
+| H1 FLOW_7D tertinggi | +0.036R (−0.032 hingga +0.104), 8,213 | −0.093R | 99.9% | 99.5% | 56.5% | GAGAL / GAGAL |
+| H1 FLOW_1D tertinggi | +0.026R (−0.026 hingga +0.079), 8,073 | −0.087R | 100.0% | 99.6% | 67.0% | GAGAL / GAGAL |
+| H1 FUND_1D terendah | −0.007R (−0.065 hingga +0.052), 6,534 | −0.064R | 94.6% | 82.6% | 43.6% | GAGAL / GAGAL |
+| H1 FUND_7D terendah | −0.016R (−0.067 hingga +0.036), 5,478 | −0.058R | 91.3% | 81.8% | 39.6% | GAGAL / GAGAL |
+| H4 FUND_7D terendah | +0.042R (−0.063 hingga +0.146), 1,502 | −0.030R | 88.6% | 71.2% | 66.7% | GAGAL / GAGAL |
+
+- **Penapis flow H1 nampak baik kerana ia memilih short.** Short ialah 86% (FLOW_1D) dan 97% (FLOW_7D) daripada yang disimpan, berbanding 53% daripada semua. Short yang dibuka pada masa rawak pada pair yang sama mendapat hampir sama banyak: kelebihan hanya +0.011R dan +0.006R. Tanpa garis asas masa rawak, ini akan kelihatan seperti penemuan.
+- **Petunjuk, bukan bukti:** dalam kalangan short H1 sahaja, yang disimpan lebih baik daripada yang ditolak untuk keempat-empat penapis dan dalam kedua-dua tempoh, sebanyak 0.04R hingga 0.11R. Pecahan ini dilihat selepas keputusan, jadi ia hanya boleh diuji pada candle baharu. Purata short yang disimpan dalam reka bentuk ialah −0.026R hingga +0.006R, jadi untung pun tidak ditunjukkan.
+- Penapis yang diteruskan semuanya searah: bayar funding lebih rendah, dan ikut arah taker. Mengejar arah yang membayar funding tinggi paling teruk (H1 FUND_7D tertinggi −0.130R dalam reka bentuk).
+- Kadar lulus palsu kaedah ini: 4 daripada 200 kajian buatan tanpa maklumat (2%).
+- Tiada tetapan ditukar, dan FLOW.1 terus dipantau tanpa perubahan. Ulang dengan `npx tsx scripts/baseline.mts --filters`.
