@@ -404,3 +404,23 @@ Soalan dan syarat ditulis sebelum keputusan dilihat. Data: 1 Januari 2023 hingga
 - Skala skor: lantai 80 mengurangkan kerugian (H1 −0.048R, H4 −0.021R) tetapi tidak lulus 95%. Skor bukan peluang menang.
 - M15 dan arah long/short tidak diuji.
 - **Susulan:** stop minimum 4 ATR dipantau pada candle baharu sejak 31 Disember 2026 sebagai H1.101 dan H4.101 (`lab/trials.ts`). Ini untuk mengumpul bukti sahaja: isyarat tidak berubah, dan semakan kelulusan menolaknya walaupun hasilnya baik. Hasil 28 hari cukup sekitar awal Februari 2027 untuk H1 dan pertengahan Februari untuk H4, kerana trade perlu tamat dahulu.
+
+## Kajian 12: isyarat lawan garis asas (2 Januari 2027)
+
+Soalan dan syarat ini ditulis sebelum keputusan dilihat.
+
+**Soalan:** berapa banyak hasil H1 dan H4 datang daripada isyarat, dan berapa banyak daripada bentuk stop dan sasaran sahaja?
+
+**Data:** sama seperti Kajian 10 dan 11: 1 Januari 2023 hingga 25 Jun 2026, 50 pair paling aktif setiap bulan, peraturan semasa, kos 0.19%. Trade yang masih terbuka pada sempadan ditinggalkan. Tempoh terkunci tidak dibuka. Jumlah trade mesti sama dengan Kajian 11 (56,828 dan 14,429), jika tidak kajian ini dihentikan.
+
+**Dua garis asas**, 100 cubaan bagi setiap isyarat, dengan arah, entry, stop, sasaran (dalam ATR), tempoh dan kos yang sama:
+
+- **Tanpa trend:** candle selepas isyarat diganti dengan blok 12 candle daripada 500 candle sebelum isyarat pair itu, diskalakan mengikut ATR, selepas purata gerakan dibuang.
+- **Masa rawak:** pelan yang sama dibuka pada candle rawak pair itu, dalam bulan ia berada dalam senarai 50 pair.
+
+**Syarat lulus**, setiap timeframe:
+
+1. *Ada kelebihan:* isyarat mengatasi kedua-dua garis asas dalam sekurang-kurangnya 98.75% sampel minggu (5% dibahagi empat ujian) dan dalam kedua-dua separuh tempoh.
+2. *Menampung kos:* hujung bawah julat 95% purata bersih melebihi sifar.
+
+Setiap strategi dilaporkan dengan aras 5% dibahagi bilangan strategi dan garis asas. Long/short dan regime ialah huraian sahaja. Funding sebenar dilaporkan berasingan. Kajian ini tidak menukar apa-apa tetapan, walau apa pun hasilnya.
